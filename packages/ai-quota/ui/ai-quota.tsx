@@ -1,8 +1,8 @@
 import React, {useState,useMemo} from "react";
 import {ChartNoAxesColumn, Settings2, RefreshCw, Check, ArrowUp, ArrowDown, Blocks} from "lucide-react";
-import { Plugin } from "./widgets";
+import { Plugin } from "../../../src/renderer/widgets";
 import "./ai-quota.css";
-import {holdSort} from "./hold-sort";
+import {holdSort} from "../../../src/renderer/hold-sort";
 
 const key="flyOS.ai-quota.v1";
 const defaults={visible:true,chart:true,reset:true,threshold:20,order:[] as string[],hidden:[] as string[],

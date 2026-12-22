@@ -8,7 +8,7 @@
     "build": "vite build src/renderer --outDir ../../dist --emptyOutDir --base ./",
     "start": "npm run build && electron .",
     "pack": "node scripts/pack.cjs",
-    "check": "tsc --noEmit --jsx react-jsx --moduleResolution bundler --module esnext --target es2022 --skipLibCheck src/renderer/src.tsx",
+    "check": "tsc -p tsconfig.json",
     "prebuild": "node scripts/icon-build.mjs",
     "precheck": "node scripts/icon-build.mjs",
     "check:plugins": "node scripts/local-plugin.cjs",
