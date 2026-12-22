@@ -1,6 +1,6 @@
 const fs=require("fs"),p=require("path"),{app}=require("electron");
 const bin=app.isPackaged?p.dirname(process.execPath):__dirname;
-const base=p.resolve(bin,".."), managed=fs.existsSync(p.join(base,"flyos.layout.json"));
+const base=app.isPackaged?p.resolve(bin,".."):bin, managed=fs.existsSync(p.join(base,"flyos.layout.json"));
 const system=managed?p.join(base,"data","system"):app.getPath("userData");
 const logs=p.join(base,"logs"),cache=p.join(base,"cache");
 const plugins=managed?p.join(base,"plugins"):p.join(bin,"plugins");

@@ -1,0 +1,47 @@
+.stationSummary.stationTrend{min-height:245px;flex:1;gap:9px;overflow:visible}
+.stationTrend .stationState{gap:6px;font-size:15px}
+.stationTrend .stationState>svg{width:17px;height:17px}
+.stationTrend .stationState small{font-size:12px;font-weight:400;color:#797c72}
+.stationRanges{display:flex;gap:3px;margin-left:auto}
+.stationTrend .stationRanges button{padding:5px 9px;font-size:13px;color:#75776d;border-radius:6px}
+.stationTrend .stationRanges button[aria-pressed=true]{background:#e8eee4;color:#40553c;font-weight:600}
+.stationChoices{max-height:90px;overflow:auto;flex:none;scrollbar-width:thin}
+.stationTrend .stationChoices button{display:flex;width:100%;min-height:38px;justify-content:flex-start;align-items:center;gap:10px;padding:7px 9px;font-size:15px;text-align:left;white-space:nowrap;background:transparent}
+.stationTrend .stationChoices button[aria-pressed=true]{background:#f4f5ef}
+.stationTrend .stationChoices button:hover{background:#edefe7}
+.stationChoices b{overflow:hidden;text-overflow:ellipsis;font-weight:600}
+.stationTrend .stationChoices small{font-size:12px;color:#73766b;flex:none}
+.stationChoices strong{margin-left:auto;flex:none;font-variant-numeric:tabular-nums;color:#465940}
+.stationPlot{position:relative;flex:1;min-height:92px;max-height:190px;margin:10px 10px 30px 24px;cursor:crosshair;isolation:isolate;font:12px "Segoe UI",sans-serif;color:#73796c;font-variant-numeric:tabular-nums}
+.stationTrend .stationPlot>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
+.stationGuide{position:absolute;width:100%;border-top:1px dashed #dedfd7}
+.stationGuide span{position:absolute;right:calc(100% + 8px);transform:translateY(-55%)}
+.stationAxis{position:absolute;top:calc(100% + 9px);left:-8px;right:-6px;display:flex;justify-content:space-between}
+.stationAxis span{white-space:nowrap;flex:none}
+.stationPlot i{display:block;position:absolute;width:8px;height:8px;background:#526e50;border:1px solid #fffefa;border-radius:50%;transform:translate(-50%,-50%)}
+.stationCursor{position:absolute;top:0;height:100%;border-left:1px dashed #7a8c75;pointer-events:none}
+.stationCursor output{position:absolute;top:2px;border-radius:6px;background:#384834;color:#fffefa;padding:5px 8px;white-space:nowrap}
+.stationBlank{margin:auto;font-size:14px;color:#73796c}
+
+.stationTrend .stationChoices button[aria-expanded=true] svg{transform:rotate(180deg)}
+.stationSummary.stationTrend.withPower{overflow:auto;scrollbar-width:thin;gap:6px}
+.stationTrend.withPower .stationPlot{min-height:75px}
+.stationPower{flex:none;display:grid;gap:5px;font-variant-numeric:tabular-nums;container-type:inline-size}
+.powerHead{display:flex;align-items:center;gap:8px;color:#55654e;font-size:13px;flex-wrap:wrap}
+.powerHead small{margin-left:auto;font-size:12px;color:#73766b}
+.stationTrend .powerHead button{display:grid;place-items:center;padding:4px;background:none;color:inherit}
+.powerGrid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px}
+.powerGrid>div{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:1px 4px;padding:5px 6px;border-radius:7px;background:#edf3e9;color:#466044;font-size:12px}
+.powerGrid b{font-size:13px;text-align:right;white-space:nowrap}
+.powerGrid small{grid-column:1/-1;font-size:11px}
+.powerGrid>div[data-busy=true]{color:#8b592a;background:#faf0df}
+.powerGrid>div[data-off=true]{color:#76766e;background:#f1f0ec}
+@container(max-width:405px){.powerGrid>div{display:flex;flex-direction:column;padding:3px 1px}.powerGrid b{font-size:12px}}
+.stationTrend.withPower .stationPlot{margin-top:6px;margin-bottom:25px}
+.stationTrend.withPower .stationAxis{top:calc(100% + 5px)}
+.stationTrend.withPower .stationChoices button{min-height:32px;padding-block:4px}
+@container(min-width:535px){
+  .powerGrid>div{grid-template-columns:auto 1fr auto;column-gap:3px;padding:5px;min-height:30px}
+  .powerGrid small{grid-row:1;grid-column:2;text-align:center;font-size:10px}
+  .powerGrid b{grid-row:1;grid-column:3;font-size:12px}
+}

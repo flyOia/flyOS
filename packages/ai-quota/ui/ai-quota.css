@@ -1,0 +1,18 @@
+.paperRoot .linear .aiPanel h2 button {padding:4px;margin:0}
+.paperRoot .linear .aiPanel h2 button svg {width:17px;height:17px}
+.aiPanel iframe {display:block;width:100%;height:202px;border:0}
+.aiForm {color:#383e36}
+.aiForm h3 {font-size:13px;color:#687362;margin:15px 0 3px;padding-top:14px;border-top:1px solid var(--edge)}
+.aiForm .aiLine,.aiSource,.aiSource label {display:flex;align-items:center;gap:8px;min-height:42px}
+.aiForm .aiLine {justify-content:space-between}
+.aiSource label {flex:1;cursor:pointer;padding:6px 0}
+.aiSource small {display:block;font-size:12px}
+.aiSource button {padding:6px}
+.aiSource button:disabled {opacity:.25}
+.aiSource svg {width:16px;height:16px}
+.aiForm input[type=checkbox] {width:17px;height:17px;padding:0;accent-color:#52634f;cursor:pointer}
+.aiForm select,.aiManual input {padding:6px 8px;border:1px solid var(--edge);border-radius:7px;background:#faf9f5;color:inherit;font:inherit}
+.aiManual {display:grid;grid-template-columns:1fr 2fr;gap:7px;font-size:13px}
+.aiManual label {min-width:0}
+.aiManual input {display:block;width:100%;margin-top:5px}
+aside small[role=alert] {color:#ad4721}

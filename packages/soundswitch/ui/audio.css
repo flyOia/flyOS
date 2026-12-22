@@ -1,0 +1,26 @@
+.ssAudio{width:100%;min-width:0;flex:none;color:#333730;--tone:#536b55;container-type:inline-size;font:14px/1.4 "Microsoft YaHei UI",sans-serif;text-align:left}
+.ssAudio .ssBand{padding:6px 1px 10px;display:grid;gap:5px}
+.ssAudio .ssBand+.ssBand{padding-top:11px;border-top:1px solid var(--stroke,#e6e6de)}
+.ssAudio .muted{--tone:#b65c39}
+.ssAudio .ssTitle,.ssAudio .ssLevel,.ssAudio .ssTools,.ssAudio button{display:flex;align-items:center;gap:8px}
+.ssAudio .ssTitle{font-weight:600;color:var(--tone);height:27px}
+.ssAudio svg{width:17px;height:17px;flex:none;stroke-width:1.8}
+.ssAudio .ssTitle strong{margin-left:auto;font:600 25px/1 Georgia;font-variant-numeric:tabular-nums}
+.ssAudio .ssTitle small{font:13px Georgia;margin-left:2px}
+.ssAudio em{font:12px "Microsoft YaHei UI";padding:2px 6px;background:#faeee5;border-radius:6px}
+.ssAudio .ssDevice{position:relative;min-width:0}
+.ssAudio .ssDevice svg{position:absolute;right:9px;top:8px;pointer-events:none;color:#696e63}
+.ssAudio select{appearance:none;width:100%;height:33px;background:#f6f6f1;border:1px solid #e5e6dd;border-radius:8px;padding:0 30px 0 10px;font:inherit;color:inherit;text-overflow:ellipsis;cursor:pointer}
+.ssAudio button{padding:0 5px;justify-content:center;background:transparent;border:0;border-radius:7px;color:var(--tone);height:28px;cursor:pointer;font:inherit}
+.ssAudio button:hover,.ssAudio select:hover{background:#ecefe7}
+.ssAudio :focus-visible{outline:2px solid #8aa28c;outline-offset:1px}
+.ssAudio :disabled{opacity:.55;cursor:default}
+.ssAudio .ssLevel input{appearance:none;flex:1;min-width:0;margin:0 5px 0 0;padding:0;height:26px;cursor:pointer;touch-action:pan-y;background:transparent;border:0}
+.ssAudio input::-webkit-slider-runnable-track{height:5px;border-radius:5px;background:linear-gradient(to right,var(--tone) var(--amount),#e4e6de var(--amount))}
+.ssAudio input::-webkit-slider-thumb{appearance:none;margin-top:-5px;width:15px;height:15px;background:#fff;border:2px solid var(--tone);border-radius:50%;box-shadow:0 1px 3px #26312022}
+.ssAudio .ssTools{justify-content:space-between;color:#76796f;font-size:12px}
+.ssAudio .ssTools button{color:inherit;gap:4px}
+.ssAudio .ssTools svg{width:14px;height:14px}
+.ssAudio [role=alert]{color:#ab4f30;overflow-wrap:anywhere;font-size:13px}
+.ssAudio .ssWait{padding:20px 0;color:#74786e}
+@container(max-width:260px){.ssAudio select{font-size:12px}.ssAudio .ssTitle strong{font-size:21px}}

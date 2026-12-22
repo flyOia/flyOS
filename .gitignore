@@ -17,3 +17,14 @@ icon.ico
 *.sqlite*
 *.db
 __pycache__/
+cache/
+*.exe
+*.dll
+*.xml
+*.pyc
+*.sqlite
+*.p12
+**/config.json
+**/credentials.json
+**/tokens.json
+packages/maa/app/

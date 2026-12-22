@@ -1,0 +1,11 @@
+{
+  "apiVersion":1, "id":"homework", "name":"学习通作业", "version":"1.0.0",
+  "icon":"book.svg",
+  "provider":{"type":"python","entry":"provider.py","interval":30},
+  "launch":{"type":"file","path":"sync.cmd"},
+  "widgets":[
+    {"id":"board","name":"作业清单","template":"html","entry":"board.html","size":"4x4"},
+    {"id":"pending","name":"学习通未交","template":"metric","size":"2x2"},
+    {"id":"sync","name":"学习通同步","template":"icon","size":"1x1"}
+  ]
+}

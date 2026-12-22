@@ -1,0 +1,88 @@
+{
+  "endpoint": {
+    "url": "https://www.vcharge.com.cn/arealist/arealist/nearby/list?distance=5&latitude=0&longitude=0",
+    "method": "GET",
+    "headers": {
+      "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.49(0x18003128) NetType/WIFI Language/zh_CN",
+      "Accept": "application/json"
+    },
+    "timeout": 15
+  },
+  "parse": {
+    "list_path": "data",
+    "mode": "aggregate",
+    "name_keys": [
+      "areaName"
+    ],
+    "id_keys": [
+      "areaId"
+    ],
+    "distance_keys": [
+      "distance"
+    ],
+    "distance_unit": "m",
+    "idle_keys": [
+      "portOfflineCount"
+    ],
+    "total_keys": [
+      "portCount"
+    ],
+    "busy_keys": [
+      "portOnlineCount"
+    ]
+  },
+  "stage2": {
+    "enabled": false,
+    "url": "https://www.vcharge.com.cn/devicelists/devicelists/getInfoByAreaNamePost",
+    "method": "POST",
+    "body": "{areaName}",
+    "filter": [],
+    "max_sites": 3,
+    "headers": {
+      "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.49(0x18003128) NetType/WIFI Language/zh_CN",
+      "Content-Type": "application/json;charset=UTF-8",
+      "Accept": "application/json",
+      "Authorization": "Bearer PASTE_TOKEN_HERE"
+    },
+    "id_keys": [
+      "areaId",
+      "id"
+    ],
+    "parse": {
+      "list_path": "data",
+      "mode": "aggregate",
+      "name_keys": [
+        "deviceNote"
+      ],
+      "total_keys": [
+        "iPortNum"
+      ],
+      "busy_keys": [
+        "portOnlineSum"
+      ],
+      "online_keys": [
+        "bCheckOnline"
+      ]
+    }
+  },
+  "watch": [],
+  "notify": {
+    "channels": [
+      "console",
+      "windows"
+    ],
+    "bark_url": "",
+    "bark_group": "充电桩",
+    "bark_level": "timeSensitive",
+    "wecom_webhook": "",
+    "serverchan_url": "",
+    "dingtalk_webhook": "",
+    "telegram": {
+      "bot_token": "",
+      "chat_id": ""
+    }
+  },
+  "poll_seconds": 180,
+  "jitter_seconds": 30,
+  "cooldown_seconds": 900
+}

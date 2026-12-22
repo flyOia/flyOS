@@ -1,0 +1,8 @@
+{
+  "id": "codex",
+  "name": "Codex 额度",
+  "apiVersion": 1,
+  "version": "1.0",
+  "provider": { "type": "python", "entry": "quota.py", "interval": 90 },
+  "widgets": [{ "id": "weekly", "template": "progress", "size": "4x1" }]
+}

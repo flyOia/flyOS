@@ -1,0 +1,1083 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>充电站监控</title>
+<meta name="application-name" content="flyOS charger-monitor">
+<style>
+:root{--ink:#162e30;--muted:#586e72;--line:#dae4e3;--accent:#08695c;--mint:#e1f6ee}
+*{box-sizing:border-box}
+body{margin:0;background:#f3f7f6;color:var(--ink);font:14px/1.55 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1216px;margin:auto;padding:34px 28px 72px}
+header,.row,.field,.bar,.summary,.chip,.top,.nums,summary,button,.foot,.heading{display:flex;align-items:center;gap:10px}
+svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.logo{background:var(--ink);color:#8af1cc;border-radius:13px;padding:9px;width:42px;height:42px}
+header{margin-bottom:24px;flex-wrap:wrap}
+#queueToggle{background:var(--accent);color:white;border:0;padding:0 18px;font-size:15px;font-weight:650}
+#queueToggle[aria-pressed="true"]{background:#b74808}
+#queueToggle:hover{filter:brightness(.92)}
+#queueToggle:disabled{opacity:.75;cursor:wait}
+#queueBanner{margin:-8px 0 16px;padding:6px 10px;border-radius:10px;background:#ffebce;color:#913b08;text-align:center;font-size:13px}
+@media(max-width:600px){#queueToggle{flex-basis:100%;height:44px}}
+h1,h2{margin:0;font-size:21px;letter-spacing:.02em}
+h2{font-size:18px}
+.dot{margin-left:auto;width:7px;height:7px;background:#91a5a3;border-radius:50%}
+.on{background:#0b9d73;box-shadow:0 0 0 4px #dbefe9}
+.off{background:#cf5048}
+#status,.hint,time,.summary,.field{font-size:13px;color:var(--muted)}
+button,input,select{min-width:0;font:inherit;font-variant-numeric:tabular-nums;color:var(--ink);background:white;border:1px solid #ccdada;border-radius:10px;height:40px;padding:0 12px}
+button,select,summary,.switch{cursor:pointer}
+button{justify-content:center;gap:6px;font-size:13px;font-weight:550;white-space:nowrap;transition:background .18s,transform .18s,border-color .18s}
+button:hover{background:#edf5f3;border-color:#91afab}
+button:active{transform:scale(.96)}
+:focus-visible{outline:3px solid #419d9180;outline-offset:2px}
+.panel,.card,.placeholder,details{background:white;border:1px solid var(--line);border-radius:18px;box-shadow:0 3px 10px #153f3605,0 1px 2px #153f3605}
+.panel{padding:18px 20px 14px}
+.bar{gap:14px}
+.site{flex:1;min-width:0;color:var(--accent);position:relative}
+.site svg{position:absolute;left:13px;pointer-events:none}
+select{width:100%;padding-left:40px;font-size:15px;font-weight:600;text-overflow:ellipsis}
+#reload{background:var(--ink);color:white;border:0;padding:0 18px}
+#reload:hover{background:#285451}
+input[type=number]{width:78px}
+.limit{margin-left:12px}
+#threshold{width:64px}
+.switch{margin-left:8px}
+#auto{appearance:none;margin:0;border:none;border-radius:20px;background:#93a5a6;width:40px;height:24px;padding:3px;cursor:pointer;transition:background .2s}
+#auto:checked{background:var(--accent)}
+#auto:before{content:"";display:block;border-radius:50%;width:18px;height:18px;background:white;transition:transform .2s}
+#auto:checked:before{transform:translateX(16px)}
+.summary,.row{flex-wrap:wrap}
+.summary{border-top:1px solid #edf1f1;margin-top:16px;padding-top:13px;gap:8px;min-height:44px}
+#chips{display:contents}
+.chip{background:var(--mint);color:var(--accent);border-radius:20px;padding-left:12px;gap:3px;overflow-wrap:anywhere;max-width:100%}
+.chip button{border:none;background:transparent;color:inherit;border-radius:50%;height:30px;width:30px;font-size:18px}
+.chip button:hover{background:#c7eadd}
+.heading{margin:26px 2px 14px;flex-wrap:wrap}
+time,summary svg:last-child,.nums .secondary{margin-left:auto}
+#grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
+.card{--tone:#087660;--fill:#20b58d;--wash:#e1f7ee;display:flex;flex-direction:column;padding:19px;transition:transform .2s,box-shadow .2s,border-color .2s}
+.card.low{--tone:#a65a07;--fill:#eda435;--wash:#fff2d9}
+.card.full{--tone:#b64442;--fill:#d97069;--wash:#ffedeb}
+@media(hover:hover){.card:hover{transform:translateY(-3px);box-shadow:0 9px 24px #14383310}}
+.top{align-items:flex-start;margin-bottom:auto;justify-content:space-between}
+.name{font-size:16px;font-weight:650;overflow-wrap:anywhere;line-height:1.3;min-height:2.6em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.state{display:flex;align-items:center;gap:4px;color:var(--tone);background:var(--wash);font-size:12px;font-weight:600;padding:4px 8px;border-radius:8px;flex:none}
+.state svg{width:15px;height:15px;stroke-width:2.2}
+.nums{margin:18px 0 14px;align-items:baseline;color:var(--tone);font-weight:600;font-size:17px;gap:7px}
+.nums strong{font-size:48px;letter-spacing:-.04em;line-height:1.08}
+.secondary{font-size:13px;color:var(--muted);font-weight:400;white-space:nowrap}
+.secondary b{font-size:16px;color:var(--ink)}
+.rail{display:flex;gap:3px;height:9px}
+.rail i{flex:1;background:#e4ebeb;border-radius:3px}
+.rail .free{background:var(--fill)}
+.full .rail i{background:#efc6c2}
+.foot{margin-top:18px;justify-content:space-between;color:var(--muted);font-size:12px}
+.foot button{height:34px;border-radius:20px}
+.watched{border-color:#91bdb4}
+.watched button{background:var(--mint);border-color:transparent;color:var(--accent)}
+.watched button:hover{background:#ccefe4}
+details{margin-top:24px;padding:0 20px}
+summary{list-style:none;font-weight:600;padding:17px 0}
+summary::-webkit-details-marker{display:none}
+summary svg:last-child{transition:transform .2s}
+details[open] summary svg:last-child{transform:rotate(180deg)}
+.row{padding-top:14px;border-top:1px solid var(--line);margin-bottom:14px}
+.bark{flex:1;min-width:0}
+#bark{flex:1}
+.placeholder{grid-column:1/-1;text-align:center;padding:46px 16px;overflow-wrap:anywhere}
+.placeholder svg{width:44px;height:44px;background:#edf6f4;color:var(--accent);padding:11px;border-radius:14px}
+.placeholder b{display:block;font-size:16px;margin:8px}
+.placeholder button{margin:16px auto 0}
+#toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,15px);opacity:0;pointer-events:none;transition:.2s;background:var(--ink);color:white;padding:12px 18px;border-radius:12px;width:max-content;max-width:90vw;overflow-wrap:anywhere}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+#toast.err{background:#913b38}
+@keyframes enter{from{opacity:.4;transform:translateY(4px)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+.enter,.row{animation:enter .2s ease-out}
+#reload[aria-busy=true] svg,.loading svg{animation:spin 1s linear infinite}
+@media(max-width:1100px){#grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:850px){
+ main{padding:22px 16px 60px}
+ #grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+ .bar{display:grid;grid-template-columns:1fr auto;gap:12px}
+ .switch,.limit{margin:0}
+ .switch{justify-self:end}
+ .panel,details{padding-inline:14px}
+}
+@media(max-width:560px){
+ #grid{grid-template-columns:1fr}
+ h1{font-size:18px}
+ .logo{width:36px;height:36px;padding:7px}
+ header{margin-bottom:16px}
+ .bark{flex-basis:100%}
+ .field{gap:6px}
+ #reload{padding:0 11px}
+ .card{padding:16px 18px}
+ .nums{margin:10px 0}
+ .foot{margin-top:12px}
+}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+ .finder{position:relative;margin-top:14px;color:var(--accent)}
+.finder svg{position:absolute;left:14px;pointer-events:none}
+#find{width:100%;min-width:0;padding-left:40px;font-size:16px}
+#matches:empty{display:none}
+#matches{margin-top:8px;max-height:190px;overflow:auto;font-size:13px;color:var(--muted)}
+#matches button{width:100%;height:auto;text-align:left;justify-content:flex-start;padding:9px 12px;border:0;background:transparent;white-space:normal;overflow-wrap:anywhere}
+#matches button:hover,#matches button:focus-visible{background:var(--mint)}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+.board{margin-bottom:16px;background:#fff;border:1px solid var(--line);border-radius:16px;padding:12px 18px}
+.board-toggle{background:transparent;border:0;padding:0;height:29px;font:inherit;color:inherit;cursor:pointer}
+.board-toggle:hover{color:var(--accent);background:transparent}
+.board-toggle::before{content:"";width:6px;height:6px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg);margin:0 4px 3px 2px}
+.board-toggle[aria-expanded="false"]::before{transform:rotate(-45deg);margin-bottom:0}
+.board.collapsed{padding-block:6px}
+.board.collapsed .board-head{margin-bottom:0}
+.board.collapsed .ranges,.board.collapsed .chart,.board.collapsed .legend{display:none}
+.board-head{display:flex;align-items:center;gap:12px;margin-bottom:12px;flex-wrap:wrap}
+.board-head h2{font-size:15px;color:var(--muted);font-weight:600;margin:0}
+.board-note{font-size:11.5px;color:var(--muted)}
+.ranges{margin-left:auto;display:flex;gap:6px}
+@media(max-width:600px){
+ .board{padding-inline:12px}
+ .board-head{gap:8px}
+ .ranges{flex-basis:100%;flex-wrap:wrap;margin-left:0}
+}
+.ranges button{height:29px;padding:0 13px;border-radius:8px;border:1px solid var(--line);background:#fff;color:var(--muted);font-size:12px;cursor:pointer;gap:0}
+.ranges button:hover{border-color:#b9cdc9}
+.ranges button.on{background:var(--mint);border-color:#b9e6d7;color:var(--accent);font-weight:600}
+.chart{margin:2px 0 12px}
+.chart svg{width:100%;height:auto;display:block;overflow:visible}
+.chart .grid{stroke:var(--line);stroke-width:1;stroke-dasharray:3 5}
+.chart .axis{font-size:11px;fill:var(--muted)}
+.chart-empty{padding:40px 0;text-align:center;color:var(--muted);font-size:13px;line-height:1.7}
+.legend{display:flex;flex-wrap:wrap;gap:8px 18px}
+.lg{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;color:var(--muted)}
+.lg i{width:10px;height:10px;border-radius:3px;flex:none}
+.lg b{color:var(--ink);font-size:15px;font-weight:650}
+.lg small{color:var(--muted);opacity:.85;font-size:11.5px}
+.card{cursor:pointer}
+.badges{display:grid;justify-items:end;gap:5px;flex:none}
+.badges .blocked{background:#eef1f2;color:var(--muted)}
+body:has(#station[open]){overflow:hidden}
+#station{width:min(620px,94vw);max-width:none;max-height:90vh;max-height:90dvh;overflow:auto;overscroll-behavior:contain;padding:0;border:0;border-radius:22px;color:var(--ink);background:white;box-shadow:0 16px 50px #102c3026}
+#station::backdrop{background:rgba(17,43,47,.33)}
+.stationBody{padding:24px;overflow-wrap:anywhere}
+.stationBody .row{justify-content:space-between;flex-wrap:nowrap;margin:0;padding:0;border:0}
+.stationBody .row>div{min-width:0}
+#portGrid button{width:100%}
+#stationClose{flex:none;width:40px;font-size:22px;border-radius:50%}
+#portGrid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin:20px 0}
+#portGrid:empty{display:none}
+.port{--tone:#087660;--wash:#e1f7ee;--fill:#20b58d;position:relative;height:auto;aspect-ratio:1;min-height:78px;flex-direction:column;gap:0;padding:12px 0 0;color:var(--tone);background:var(--wash);border-color:var(--fill);font-size:12px}
+.port.busy{--tone:#a65a07;--fill:#eda435;--wash:#fff2d9}
+.port.blocked{--tone:var(--muted);--fill:#9aa9ac;--wash:#f5f7f7;border-style:dashed}
+.port b{font-size:22px;line-height:1.3}
+.port.blocked b{text-decoration:line-through}
+.port small{position:absolute;top:2px;right:5px;font-size:10px}
+.port:hover{box-shadow:inset 0 0 0 1px var(--fill)}
+#portMessage{margin:16px 0;color:var(--muted)}
+#portMessage:empty{display:none}
+#portStats{border-top:1px solid var(--line);padding:14px 0;font-size:13px}
+#portReset{background:var(--mint);color:var(--accent);border-color:transparent}
+#portSave{background:var(--accent);color:white;border:0;min-width:96px}
+@media(max-width:600px){
+ .stationBody{padding:16px}
+ #portGrid{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+ #portStats{font-size:12px}
+}
+
+/* flyOS · 纸感工作台 */
+:root{--ink:#33332f;--muted:#706f66;--line:#e3e1d8;--accent:#475946;--mint:#e9ede4;--sheet:#fffefa;--rust:#b15132;--warm:#f6f5ef}
+body{background:var(--sheet);font:15px/1.55 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1270px;padding:0 clamp(22px,4vw,62px) 64px}
+.cover{display:block;width:100%;height:clamp(92px,10vw,156px);overflow:hidden;background:#f3f0e8;border-bottom:1px solid var(--line)}
+.cover img{width:100%;height:100%;display:block;stroke-width:1.2;stroke:#42483f}
+header{padding:26px 0 21px;gap:14px;border-bottom:1px solid var(--line);margin:0}
+.logo{background:none;border-radius:0;color:var(--ink);width:31px;height:32px;padding:1px;stroke-width:1.65}
+h1{font-size:28px;letter-spacing:-.03em;font-weight:700}
+h2{font-size:21px;letter-spacing:0}
+#status,.hint,time,.summary,.field{font-size:14px}
+.dot.on{background:#65805c;box-shadow:none}
+#queueToggle,#reload{font-size:14px;font-weight:550;padding:0 16px;border-radius:7px;background:#414b3d}
+#queueToggle[aria-pressed="true"]{background:#ab5032}
+#queueBanner{background:#faf0e8;color:#904529;border-left:3px solid #d87650;text-align:left;border-radius:3px;margin:16px 0 0;padding:10px 14px;font-size:14px}
+button,input,select{background:var(--sheet);border:1px solid #dbd9d0;border-radius:7px;font-size:14px}
+button:hover,#matches button:hover,.chip button:hover,.watched button:hover{background:#eeede6;border-color:#c7c5b9}
+button:active,.card:hover{transform:none}
+button:focus-visible,select:focus-visible,input:focus-visible,:focus-visible{outline:2px solid #ae785a;outline-offset:3px}
+#auto{background:#b2b4aa}
+#reload:hover{background:#536550}
+.panel,details,.board,.card,.placeholder{box-shadow:none;background:none;border:none;border-radius:0}
+.panel{padding:20px 0 0}
+.bar{gap:13px}
+select{font-size:16px;font-weight:600}
+#find{font-size:15px;background:#f8f7f2;border-color:transparent}
+#find:focus{background:white}
+input::placeholder{color:#848178}
+.finder{margin-top:12px}
+.summary{border:0;margin:0;padding:14px 0 18px;border-bottom:1px solid var(--line)}
+.chip{border-radius:5px;background:#ebeee6;padding-left:9px;font-weight:500}
+.heading{margin:22px 0 16px}
+#overview{font-weight:650;font-size:22px}
+#overview strong{font:normal 38px/1 Georgia,serif;color:var(--accent);padding:0 3px}
+#updated{font-size:14px}
+.board{padding:14px 20px 16px;border:1px solid var(--line);border-radius:10px;margin-bottom:22px}
+.board-head{margin-bottom:8px}
+.board-head h2{font-size:16px;color:var(--ink)}
+.board-note,.lg small{font-size:13px}
+.ranges{padding:3px;gap:1px;background:#f0efe9;border-radius:7px}
+.ranges button,.ranges button:hover{background:none;height:28px;border:none;font-size:13px;border-radius:5px}
+.ranges button.on{background:var(--sheet);color:var(--ink);box-shadow:0 1px 3px #403f351a}
+.chart{overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}
+.chart svg{min-width:560px;overflow:hidden;stroke:none}
+.chart text.axis{stroke:none;fill:var(--muted);font-family:"Segoe UI","Microsoft YaHei UI",sans-serif;font-size:11px;font-weight:400}
+.chart circle{stroke:var(--sheet);stroke-width:1.4}
+.lg{font-size:14px}
+.lg i{border-radius:50%;width:9px;height:9px}
+#grid{gap:0 28px;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr))}
+.card,.card:hover{padding:20px 0 18px;border-top:1px solid var(--line);box-shadow:none;--tone:#4a6347;--fill:#61745b;--wash:#e8ede3}
+.card:hover .name{text-decoration:underline;text-underline-offset:5px;text-decoration-color:#aaa99f}
+.card.low,.port.busy{--tone:#8a5c24;--fill:#bb894d;--wash:#f7edd9}
+.card.full{--tone:#a34831;--fill:#c8785b;--wash:#fae9e2}
+.card.watched{border-top:2px solid #61745b;padding-top:19px}
+.name{font-size:16px;line-height:1.5;min-height:0}
+.state,.badges .blocked{border-radius:4px;padding:3px 6px;font-weight:500;gap:3px}
+.nums{margin:13px 0 14px;font-size:14px;color:var(--muted);font-weight:400}
+.nums strong{font:normal 43px/1.1 Georgia,serif;color:var(--ink)}
+.secondary b{font-weight:500}
+.rail{height:8px}
+.rail i,.full .rail i{background:#e9e8df;border-radius:1px}
+.foot{margin-top:13px;font-size:13px}
+.foot button{border-radius:6px;font-size:13px;height:32px}
+.watched button{background:var(--warm);border-color:var(--line)}
+details{border-block:1px solid var(--line);padding:0}
+.placeholder svg{background:var(--warm)}
+#station{border:1px solid var(--line);border-radius:14px;background:var(--sheet)}
+#station::backdrop{background:#302f264d}
+#stationClose{border-radius:8px}
+.port{--tone:#475946;--fill:#9aac92;--wash:#e9ede4}
+.port.blocked{--wash:#f1efe9;--fill:#bfbaac}
+#toast{border-radius:8px}
+@media(max-width:860px){main{padding:0 20px 44px}header{padding:20px 0}.bar{display:grid;grid-template-columns:1fr auto}.limit,.switch{margin:0}.board{padding-inline:12px}.summary{padding-block:12px}}
+@media(max-width:600px){h1{font-size:22px}.logo{width:25px}header{gap:9px}.heading{gap:6px}#overview{font-size:18px}#overview strong{font-size:29px}#updated,#status{font-size:12px}.ranges{flex-basis:auto;margin:0}.board-note{font-size:12px}#grid{grid-template-columns:1fr}.board-head{gap:6px}.nums strong{font-size:34px}.stationBody{padding:16px}.port{min-height:65px}#portGrid{gap:6px}.cover{height:78px}.summary{font-size:13px}}
+
+
+#finishQueue{width:min(390px,92vw);border:1px solid var(--line);color:var(--ink);background:var(--sheet);border-radius:12px;padding:25px}
+#finishQueue::backdrop{background:#21231c4d}
+#finishQueue .dialogActions{display:flex;gap:12px;justify-content:flex-end;margin-top:22px}
+#finishQueue button[value="yes"]{background:var(--accent);color:white}
+/* A compact cover leaves room for the full plot in the desktop frame. */
+.embedded .cover{height:clamp(68px,8vh,105px)}
+.embedded header{padding-block:15px}
+.embedded .panel{padding-top:15px}
+.embedded .heading{margin-block:14px 10px}
+.embedded .summary{padding-block:10px 13px}
+.embedded #queueBanner{margin-top:12px}
+.embedded .board{margin-bottom:16px}
+.embedded .board-head{margin-bottom:5px}
+.cover{position:relative}.cover::before{content:"";position:absolute;left:68.8%;top:40%;height:49%;aspect-ratio:1;transform:translate(-50%,-50%);border-radius:50%;background:#dc7954}.cover img{position:relative}.embedded .cover{height:clamp(82px,11vh,115px)}
+</style>
+</head>
+<body><script>if(window.self!==window.top)document.documentElement.classList.add("embedded")</script>
+<div class="cover" aria-hidden="true"><img src="paper-hills.svg" alt=""></div>
+<main>
+<header>
+ <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 10-13h-8z" fill="none"/></svg>
+ <h1>充电站监控</h1><span id="dot" class="dot"></span><span id="status" role="status">连接中…</span>
+ <button type="button" id="queueToggle" disabled>
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg>
+  <span id="queueLabel">同步排队状态…</span>
+ </button>
+</header>
+<div id="queueBanner" style="display:none">排队中 · 有空位会立刻通知你 · 已等 <span id="queueMinutes">0</span> 分钟</div>
+<section class="panel" aria-label="站点与监控">
+ <div class="bar">
+  <label class="field site">
+   <svg viewBox="0 0 24 24"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.7"/></svg>
+   <select id="siteSel" aria-label="充电站"><option>正在获取站点…</option></select>
+  </label>
+  <button id="reload"><svg viewBox="0 0 24 24"><path d="M20 5v6h-6M20 11a8 8 0 1 0-2 7"/></svg>刷新</button>
+  <label class="field limit" title="修改后同步到所有监控项">空位阈值<input type="number" id="threshold" min="1" max="50" value="1"></label>
+  <label class="field switch">自动刷新<input id="auto" type="checkbox" role="switch" checked></label>
+ </div>
+ <label class="field finder">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+  <input id="find" type="search" aria-label="搜索站点、本站车棚或设备编号" placeholder="搜索站点、本站车棚或设备编号" autocomplete="off">
+ </label>
+ <div id="matches" aria-live="polite"></div>
+ <div class="summary">
+  <svg viewBox="0 0 24 24"><path d="M5 10a7 7 0 1 1 14 0l2 7H3zM10 20q2 2 4 0"/></svg>
+  正在监控<div id="chips"></div>
+ </div>
+</section>
+<div class="heading"><h2 id="overview" aria-live="polite">车棚空位</h2><time id="updated"></time></div>
+<section class="board" aria-label="空位趋势">
+ <div class="board-head">
+  <h2><button class="board-toggle" type="button" aria-expanded="true" aria-controls="boardRanges chart legend">空位趋势</button></h2>
+  <span class="board-note" id="boardNote"></span>
+  <div class="ranges" id="boardRanges">
+   <button data-hours="6">6 小时</button>
+   <button data-hours="24" class="on">24 小时</button>
+   <button data-hours="72">3 天</button>
+  </div>
+ </div>
+ <div id="chart" class="chart"></div>
+ <div id="legend" class="legend"></div>
+</section>
+<section id="grid" aria-label="各电站空位"></section>
+<details>
+ <summary><svg viewBox="0 0 24 24"><path d="M3 7h4m6 0h8M3 17h9m6 0h3"/><circle cx="10" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>设置<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></summary>
+ <div class="row">
+  <label class="field">检查间隔<input type="number" id="poll" min="5" step="5" value="180">秒</label>
+  <label class="field">提醒冷却<input type="number" id="cool" min="60" step="60" value="900">秒</label>
+  <button id="saveSet">保存</button>
+ </div>
+ <div class="row">
+  <label class="field bark">Bark 地址<input type="password" autocomplete="new-password" id="bark" placeholder="https://api.day.app/你的KEY"></label>
+  <button id="saveBark">保存推送地址</button><button id="toggleBark" hidden>停用推送</button><button id="testBtn" title="发送到 flyOS 和已配置的通知渠道">测试通知</button>
+ </div>
+ <p class="hint" id="barkState" role="status">正在读取推送设置…</p>
+ <p class="hint">页面每 5 秒自动刷新一次（服务端做 4 秒缓存，不会真的每 5 秒打一次充电平台）。后台计划任务每 <span id="pollHint">180</span> 秒检查一次，空位达到阈值时提醒。修改阈值会同步到所有监控项。留空保留已存地址，停用后可随时恢复。监控列表存在 config.json，关掉页面、重启电脑都还在。</p>
+</details>
+</main>
+<dialog id="station" aria-labelledby="stationName">
+  <div class="stationBody">
+    <div class="row">
+      <div><h2 id="stationName"></h2><div class="hint" id="stationCounts"></div></div>
+      <button id="stationClose" aria-label="关闭">×</button>
+    </div>
+    <div id="portMessage" role="status"></div>
+    <div id="portEditor" hidden>
+      <div id="portGrid"></div>
+      <div class="hint">点击端口可屏蔽或恢复，保存后生效。</div>
+      <div id="portStats" aria-live="polite"></div>
+      <div class="row"><button id="portReset">全部恢复</button><button id="portSave">保存</button></div>
+    </div>
+  </div>
+</dialog>
+<dialog id="finishQueue" aria-labelledby="finishLabel">
+<h2 id="finishLabel">确认已经充上电了？</h2>
+<p class="hint">确认后会结束本次排队。</p>
+<div class="dialogActions"><button type="button" value="no">取消</button><button type="button" value="yes">结束排队</button></div>
+</dialog>
+<div id="toast" role="status"></div>
+<script>
+const $ = s => document.querySelector(s);
+let STATE = { sites: [], watch: [], current: "", devices: [], auto: true };
+let timer = null;
+let SEQ = 0;          // 数据请求序号，用于丢弃过期响应
+let pushing = false;  // watch 是否正在提交
+let dirty = false;    // 提交期间又产生了新改动
+let SAVED = [];       // 服务端最后一次确认的 watch
+
+function toast(msg, isErr){
+  const t = $('#toast');
+  t.textContent = msg;
+  t.className = 'show' + (isErr ? ' err' : '');
+  clearTimeout(t._h);
+  t._h = setTimeout(() => t.className = '', 2400);
+}
+
+async function api(path, opt){
+  const r = await fetch(path, opt);
+  const js = await r.json().catch(() => { throw new Error('服务返回了无法识别的数据'); });
+  if (!r.ok) throw new Error(js.error || ('HTTP ' + r.status));
+  return js;
+}
+
+const queueButton = $('#queueToggle');
+let queueState = null, queueSaving = false, queueSeq = 0;
+
+function updateQueueTime(){
+  if (!queueState?.armed) return;
+  const seconds = Math.max(0, Math.floor(Date.now()/1000 - queueState.since));
+  const minutes = Math.floor(seconds/60);
+  const pad = n => String(n).padStart(2, '0');
+  const hours = minutes >= 60 ? Math.floor(minutes/60) + ':' : '';
+  $('#queueLabel').textContent = '排队中 · ' + hours + pad(minutes%60) + ':' + pad(seconds%60);
+  $('#queueMinutes').textContent = minutes;
+}
+
+function renderQueue(){
+  const active = !!queueState?.armed;
+  queueButton.disabled = queueSaving;
+  queueButton.setAttribute('aria-pressed', String(active));
+  queueButton.title = active ? '点击结束排队' : queueState ? '开始排队' : '重新同步排队状态';
+  $('#queueBanner').style.display = active ? 'block' : 'none';
+  if (active) updateQueueTime();
+  else $('#queueLabel').textContent = queueState ? '开始排队' : '重试同步排队状态';
+}
+
+async function syncQueue(){
+  if (queueSaving) return;
+  const seq = ++queueSeq;
+  try {
+    const state = await api('/api/armed');
+    if (seq !== queueSeq) return;
+    queueState = state;
+    renderQueue();
+  } catch(e){
+    if (seq === queueSeq && !queueState) renderQueue();
+  }
+}
+
+document.querySelectorAll('#finishQueue button').forEach(button => {
+  button.addEventListener('click', () => document.getElementById('finishQueue').close(button.value));
+});
+queueButton.onclick = async () => {
+  if (queueButton.disabled) return;
+  if (!queueState){
+    queueButton.disabled = true;
+    return syncQueue();
+  }
+  const previous = queueState;
+  if (previous.armed) {
+    const dialog = $('#finishQueue');
+    dialog.returnValue = 'no';
+    const decision = new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue), {once:true}));
+    dialog.showModal();
+    if ((await decision) !== 'yes') return;
+    if (!queueState.armed || previous.since !== queueState.since) return toast('排队状态已变化，请重新确认');
+  }
+  const armed = !previous.armed;
+  ++queueSeq; // 忽略切换前发出的查询
+  queueSaving = true;
+  queueState = {armed, since: armed ? Math.floor(Date.now()/1000) : 0};
+  renderQueue();
+  try {
+    const result = await api('/api/armed', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({armed})
+    });
+    if (!result.ok || result.armed !== armed) throw new Error(result.error || '服务未确认切换');
+    queueState = result;
+  } catch(e){
+    queueState = previous;
+    toast('排队状态更新失败：' + e.message, true);
+  } finally {
+    queueSaving = false;
+    renderQueue();
+  }
+};
+
+function setDot(ok, text){
+  const d = $('#dot');
+  d.className = 'dot ' + (ok ? 'on' : 'off');
+  $('#status').textContent = text;
+}
+
+function normKey(w){ return w.id || w.match || ''; }
+
+function renderChips(){
+  const box = $('#chips');
+  if (!STATE.watch.length){
+    box.innerHTML = '<span class="hint">还没有监控任何电站，点卡片上的「监控」加入</span>';
+    return;
+  }
+  box.innerHTML = STATE.watch.map((w, i) =>
+    `<span class="chip"><b>${escapeHtml(w.match || w.id)}</b>
+      <button data-i="${i}" title="移除" aria-label="移除 ${escapeHtml(w.match || w.id)}">×</button></span>`).join('');
+  box.querySelectorAll('button[data-i]').forEach(b => {
+    b.onclick = () => { STATE.watch.splice(+b.dataset.i, 1); pushWatch(); renderGrid(); };
+  });
+}
+
+function escapeHtml(s){
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+const paths = {
+  free:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 12l3 3 5-6',
+  low:'M12 3 2 21h20ZM12 10v4m0 3v.2',
+  full:'M7 3h10l4 4v10l-4 4H7l-4-4V7ZM8 12h8',
+  bell:'M5 10a7 7 0 1 1 14 0l2 7H3zM10 20q2 2 4 0',
+  plus:'M5 12h14M12 5v14',
+  loading:'M21 12a9 9 0 1 1-9-9',
+  empty:'M3 6h18v13H3zM3 13h6l1 2h4l1-2h6'
+};
+function icon(key){
+  return `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${paths[key]}"/></svg>`;
+}
+
+let view = 'loading';
+function placeholder(kind, title, detail){
+  view = kind;
+  STATE.devices = [];
+  $('#overview').textContent = '车棚空位';
+  $('#updated').textContent = '';
+  $('#grid').innerHTML = `<div class="placeholder enter ${kind}">
+    ${icon(kind === 'error' ? 'low' : kind)}<b>${title}</b>
+    <div class="hint">${escapeHtml(detail)}</div>
+    ${kind === 'loading' ? '' : '<button>重新加载</button>'}</div>`;
+  const retry = $('#grid button');
+  if (retry) retry.onclick = tick;
+}
+
+function thresholdValue(){
+  return Math.min(50, Math.max(1, Math.floor(+$('#threshold').value || 1)));
+}
+
+const finder = $('#find');
+const compact = value => String(value ?? '').normalize('NFKC').toLowerCase().replace(/\s+/g,'');
+function siteMatches(){
+  const q = compact(finder.value), box = $('#matches');
+  if (box.dataset.query === q && box.sites === STATE.sites) return;
+  box.dataset.query = q;
+  box.sites = STATE.sites;
+  box.replaceChildren();
+  if (!q) return;
+  const sites = STATE.sites.filter(s => compact(s.name).includes(q));
+  box.textContent = sites.length ? '匹配到 ' + sites.length + ' 个站点，点击切换' : '没有匹配的站点';
+  for (const s of sites){
+    const b = document.createElement('button');
+    b.textContent = s.name + (s.distance ? ' · ' + s.distance + ' km' : '');
+    b.onclick = () => {
+      $('#siteSel').value = s.name;
+      $('#siteSel').dispatchEvent(new Event('change'));
+      finder.focus();
+    };
+    box.append(b);
+  }
+}
+finder.oninput = () => {
+  siteMatches();
+  if (view === 'ready') renderGrid();
+};
+finder.onkeydown = e => {
+  if (e.isComposing) return;
+  if (e.key === 'Escape'){ finder.value = ''; finder.oninput(); }
+  if (e.key === 'Enter' && $('#matches').childElementCount === 1) $('#matches button').click();
+};
+function renderGrid(){
+  if (!STATE.devices.length) return;
+  const entering = view !== 'ready';
+  view = 'ready';
+  const g = $('#grid');
+  const th = thresholdValue();
+  const watchedKeys = new Set(STATE.watch.map(normKey));
+  const count = STATE.devices.reduce((sum,d) => sum + Number(d.idle), 0);
+  $('#overview').innerHTML = count ? `本站还有 <strong>${Number(count)}</strong> 个空位` : '本站已满';
+  const q = compact(finder.value);
+  const matches = q ? STATE.devices.filter(d => [d.name,d.key,d.id].some(v => compact(v).includes(q))) : STATE.devices;
+  if (q) $('#overview').textContent = '本站匹配 ' + matches.length + ' / ' + STATE.devices.length + ' 个车棚';
+  const filtered = [...matches].sort((a,b) => Number(watchedKeys.has(b.key))-Number(watchedKeys.has(a.key)));
+  const cards = filtered.map(d => {
+    const isW = watchedKeys.has(d.key);
+    const type = +d.idle === 0 ? 'full' : d.idle < th ? 'low' : 'free';
+    const unavailable = d.offline ? '离线' : d.portSource==='unknown' ? '待更新' : '';
+    const label = unavailable || {full:'已满',low:'紧张',free:'充足'}[type];
+    const slots = Math.min(32, Math.max(1, d.total));
+    const free = d.total ? Math.round(slots * d.idle / d.total) : 0;
+    const rail = Array.from({length:slots}, (_,i) => i < free ? '<i class="free"></i>' : '<i></i>').join('');
+    return `<article class="card ${type} ${isW ? 'watched' : ''}" tabindex="0" aria-haspopup="dialog">
+      <div class="top"><span class="name">${escapeHtml(d.name)}</span>
+        <div class="badges"><span class="state">${icon(type)}${label}</span>
+          ${d.blocked > 0 ? '<span class="state blocked">屏蔽 ' + Number(d.blocked) + '</span>' : ''}</div></div>
+      <div class="nums">闲 <strong>${unavailable?'—':Number(d.idle)}</strong>
+        <span class="secondary">充 <b>${unavailable?'—':Number(d.busy)}</b>　共 <b>${Number(d.total)}</b></span></div>
+      <div class="rail" aria-hidden="true">${rail}</div>
+      <div class="foot"><span>${unavailable || (d.total ? '空闲率 ' + Math.round(d.idle / d.total * 100) + '%' : '暂无端口')}
+        · 有效 ${Number(d.total)}/${Number(d.rawTotal ?? d.total)}</span>
+        <button data-key="${escapeHtml(d.key)}" data-name="${escapeHtml(d.name)}" aria-pressed="${isW}">
+          ${isW ? icon('bell') + '监控中' : icon('plus') + '监控'}
+        </button>
+      </div>
+    </article>`;
+  }).join('');
+  if (!cards){
+    g._cards = '';
+    g.innerHTML = '<div class="placeholder">本站没有匹配的车棚，试试其他关键词或清空搜索。</div>';
+    return;
+  }
+  if (g._cards === cards && !entering) return;
+  g._cards = cards;
+  g.innerHTML = cards;
+  if (entering) g.querySelectorAll('.card').forEach(c => c.classList.add('enter'));
+  g.querySelectorAll('.card').forEach((card,i) => {
+    card.onclick = e => { if (!e.target.closest('button')) openStation(filtered[i]); };
+    card.onkeydown = e => {
+      if (e.target === card && (e.key === 'Enter' || e.key === ' ')){
+        e.preventDefault();
+        openStation(filtered[i]);
+      }
+    };
+  });
+  g.querySelectorAll('button[data-key]').forEach(btn => {
+    btn.onclick = () => toggleWatch(btn.dataset.key, btn.dataset.name);
+  });
+}
+
+const station = $('#station');
+let draft = null;
+
+async function openStation(device){
+  const session = draft = {dev:device.key};
+  $('#stationName').textContent = device.name;
+  $('#stationCounts').textContent = '';
+  $('#portEditor').hidden = true;
+  $('#portMessage').textContent = '正在加载端口…';
+  station.showModal();
+  station.scrollTop = 0;
+  await refreshStation(session);
+}
+
+function portSnapshot(device, data){
+  const ports = data.ports;
+  if (!ports?.length || (device.rawTotal && ports.length !== Number(device.rawTotal)) ||
+      new Set(ports.map(p=>p.port)).size !== ports.length ||
+      ports.some(p=>!p.port || !['0','1'].includes(p.onLine))) throw new Error('端口数据不完整');
+  const saved = new Set(data.blocked);
+  const usable = ports.filter(p=>!saved.has(p.port) && !Number(p.isDisabled));
+  const busy = usable.filter(p=>p.onLine==='1').length;
+  Object.assign(device,{total:usable.length, busy, idle:device.offline?0:usable.length-busy,
+    blocked:saved.size, rawTotal:ports.length, portSource:'ports'});
+}
+
+async function refreshStation(session){
+  if (!session || session.loading || session.saving) return;
+  session.loading = true;
+  try {
+    const data = await api('/api/ports?dev=' + encodeURIComponent(session.dev));
+    if (draft !== session || !station.open || session.saving) return;
+    const device = STATE.devices.find(d=>d.key===session.dev);
+    if (!device) throw new Error('设备已移除');
+    const previous = device.idle;
+    portSnapshot(device,data);
+    if(previous !== device.idle) loadBoard();
+    renderGrid();
+    if (device.offline) throw new Error('设备离线');
+    session.ports = data.ports;
+    session.measured = new Date().toLocaleTimeString("zh-CN");
+    session.blocked ??= new Set(data.blocked);
+    if ($('#portGrid').children.length !== data.ports.length) $('#portGrid').innerHTML = data.ports.map(() => '<button class="port"></button>').join('');
+    updatePorts();
+    $('#portMessage').textContent = '';
+    $('#portEditor').hidden = false;
+  } catch(e){
+    if (draft !== session || !station.open || session.saving) return;
+    $('#stationCounts').textContent = '';
+    $('#portEditor').hidden = true;
+    $('#portMessage').textContent = '端口加载失败：' + e.message;
+  } finally {
+    session.loading = false;
+  }
+}
+
+function updatePorts(){
+  const {ports,blocked} = draft;
+  let busy = 0, watts = 0, missing = false;
+  const buttons = $('#portGrid').children;
+  ports.forEach((p,i) => {
+    const disabled = !!Number(p.isDisabled);
+    const off = disabled || blocked.has(p.port);
+    const charging = !off && p.onLine === '1';
+    const value = Number(p.power);
+    const known = p.power!=null && String(p.power).trim()!=="" && Number.isFinite(value) && value>=0;
+    if (charging) {busy++;if(known)watts+=value;else missing=true;}
+    const powerLabel = known ? value+" W" : "—";
+    const btn = buttons[i];
+    btn.title = p.updateTime ? "设备上报 "+p.updateTime : "暂无上报时间";
+    btn.disabled = disabled && !blocked.has(p.port);
+    btn.className = 'port' + (off ? ' blocked' : charging ? ' busy' : '');
+    btn.setAttribute('aria-pressed',String(off));
+    btn.innerHTML = '<b>' + escapeHtml(p.port) + '</b>' +
+      (blocked.has(p.port) ? '已屏蔽' : disabled ? '停用' : charging ? '充电中' : '空闲') + '<small>' + powerLabel + '</small>';
+    btn.onclick = () => {
+      if (off) blocked.delete(p.port);
+      else blocked.add(p.port);
+      updatePorts();
+    };
+  });
+  const total = ports.filter(p=>!blocked.has(p.port) && !Number(p.isDisabled)).length;
+  const idle = total - busy;
+  $('#stationCounts').textContent = `共 ${total}　充 ${busy}　闲 ${idle}` + " · " + (missing?"总功率未知":Math.round(watts*10)/10+" W") + " · "+draft.measured+" 检测";
+  $('#portStats').textContent = `已选屏蔽 ${blocked.size} 个 · 有效口 ${total} 个 · 当前空闲 ${idle} 个`;
+  $('#portReset').disabled = !blocked.size;
+}
+
+$('#stationClose').onclick = () => station.close();
+station.onclick = e => { if (e.target === station && !draft?.saving) station.close(); };
+station.oncancel = e => { if (draft?.saving) e.preventDefault(); };
+$('#portReset').onclick = () => {
+  draft.blocked.clear();
+  updatePorts();
+};
+$('#portSave').onclick = async () => {
+  const {dev, blocked} = draft;
+  draft.saving = true;
+  $('#portMessage').textContent = '正在保存…';
+  station.querySelectorAll('button').forEach(btn => btn.disabled = true);
+  try {
+    const result = await api('/api/blocked', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({dev, ports:[...blocked].sort()})
+    });
+    if (!result.ok) throw new Error(result.error || '未能保存端口设置');
+  } catch(e){
+    $('#portMessage').textContent = '保存失败：' + e.message;
+    station.scrollTop = 0;
+    return;
+  } finally {
+    draft.saving = false;
+    station.querySelectorAll('button').forEach(btn => btn.disabled = false);
+    updatePorts();
+  }
+  station.close();
+  await loadDevices();
+  toast('端口设置已保存');
+};
+
+function toggleWatch(key, name){
+  const i = STATE.watch.findIndex(w => normKey(w) === key);
+  if (i >= 0){
+    STATE.watch.splice(i, 1);
+    toast('已取消监控：' + name);
+  } else {
+    STATE.watch.push({
+      id: key, match: name, target: 'sub',
+      min_idle: thresholdValue()
+    });
+    toast('已加入监控：' + name);
+  }
+  pushWatch();
+  renderGrid();
+}
+
+async function pushWatch(){
+  renderChips();
+  if (pushing){ dirty = true; return; }   // 正在保存，标记需要再存一次
+  pushing = true;
+  try {
+    do {
+      dirty = false;
+      const snapshot = JSON.parse(JSON.stringify(STATE.watch));
+      try {
+        await api('/api/watch', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({watch: snapshot})
+        });
+        SAVED = snapshot;
+      } catch(e){
+        // 保存失败：回滚到上一次确认过的状态，避免界面和后台不一致
+        STATE.watch = JSON.parse(JSON.stringify(SAVED));
+        renderChips(); renderGrid();
+        toast('保存失败：' + e.message, true);
+        return;
+      }
+    } while (dirty);
+  } finally {
+    pushing = false;
+  }
+}
+
+function acceptWatch(js, saved){
+  if (pushing || dirty || saved !== SAVED || !js.watch) return;
+  STATE.watch = js.watch;
+  SAVED = JSON.parse(JSON.stringify(STATE.watch));
+}
+
+async function loadSites(force){
+  const my = ++SEQ;
+  const saved = SAVED;
+  $('#reload').setAttribute('aria-busy','true');
+  placeholder('loading','正在获取站点','请稍候…');
+  try {
+    const js = await api('/api/bootstrap' + (force ? '?refresh=1' : ''));
+    if (my !== SEQ) return;
+    STATE.sites = js.sites || []; siteMatches();
+    acceptWatch(js, saved);
+    const levels = new Set(STATE.watch.map(w => +w.min_idle));
+    if (levels.size === 1 && !thTimer) $('#threshold').value = [...levels][0] || 1;
+    setDot(js.ok, js.ok ? '登录态正常 · ' + STATE.sites.length + ' 个站点' : '登录态失效');
+    legacyBark(js.settings.channels);
+    $('#poll').value = js.settings.poll_seconds;
+    $('#cool').value = js.settings.cooldown_seconds;
+    $('#pollHint').textContent = js.settings.poll_seconds;
+
+    const sel = $('#siteSel');
+    const prev = STATE.current;
+    sel.innerHTML = STATE.sites.map(s =>
+      `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)}${s.distance ? ' · '+escapeHtml(String(s.distance))+'km' : ''}</option>`
+    ).join('');
+    const keep = STATE.sites.some(s => s.name === prev) ? prev : '';
+    STATE.current = keep || (STATE.sites[0] || {}).name || '';
+    sel.value = STATE.current;
+
+    renderChips();
+    if (!STATE.current){
+      sel.innerHTML = '<option>暂无站点</option>';
+      placeholder('empty','暂时没有充电站',js.ok ? '稍后刷新，重新获取附近站点。' : '请检查本地配置和令牌。');
+      return;
+    }
+    await loadDevices();
+    loadBoard();
+  } catch(e){
+    if (my !== SEQ) return;
+    $('#siteSel').innerHTML = '<option>站点加载失败</option>';
+    setDot(false, '连接失败');
+    placeholder('error','无法获取站点',e.message);
+  } finally {
+    if (my === SEQ) $('#reload').setAttribute('aria-busy','false');
+  }
+}
+
+async function loadDevices(background = false){
+  if (!STATE.current) return loadSites(true);   // 初始化没成功时，刷新退回到重新拉站点
+  const my = ++SEQ;
+  const site = STATE.current;
+  const saved = SAVED;
+  $('#reload').setAttribute('aria-busy','true');
+  if (!background || view !== 'ready') placeholder('loading','正在查询空位',site);
+  try {
+    const js = await api('/api/devices?site=' + encodeURIComponent(site) + (background?'':'&force=1'));
+    // Older servers only provide station summaries.
+    const watch = new Set((js.watch||[]).map(normKey));
+    await Promise.all((js.devices||[]).filter(d=>!d.portSource && (d.blocked || watch.has(d.key))).map(async d=>{
+      try { portSnapshot(d,await api('/api/ports?dev='+encodeURIComponent(d.key))); }
+      catch { d.portSource='unknown'; d.idle=0; }
+    }));
+    // 期间切了站点，或已有更新的请求，丢弃这次结果
+    if (my !== SEQ || STATE.current !== site) return;
+    if (station.open) return;
+    const changed = js.devices?.some(d=>d.portSource==='ports' &&
+      STATE.devices.some(prev=>prev.key===d.key && prev.idle!==d.idle));
+    STATE.devices = js.devices || [];
+    if (changed) loadBoard();
+    acceptWatch(js, saved);
+    setDot(true, '登录正常');
+    renderChips();
+    if (!STATE.devices.length) return placeholder('empty','本站暂无设备','试试切换站点，或稍后重新加载。');
+    $('#updated').textContent = js.ts ? js.ts + ' 更新' : '';
+    renderGrid();
+  } catch(e){
+    if (my !== SEQ || STATE.current !== site) return;
+    setDot(false,'查询失败');
+    placeholder('error','暂时无法查询空位',e.message);
+  } finally {
+    if (my === SEQ) $('#reload').setAttribute('aria-busy','false');
+  }
+}
+
+function tick(){
+  syncQueue();
+  if (station.open) return refreshStation(draft);
+  if ($('#reload').getAttribute('aria-busy') === 'true') return;
+  if (!STATE.current) loadSites(true);
+  else loadDevices(true);
+}
+
+function syncThreshold(){
+  const th = thresholdValue();
+  let changed = false;
+  STATE.watch.forEach(w => { if (+w.min_idle !== th){ w.min_idle = th; changed = true; } });
+  if (changed) pushWatch();
+}
+
+$('#siteSel').onchange = e => { finder.value = ''; siteMatches(); STATE.current = e.target.value; loadDevices(); };
+$('#reload').onclick = ()=>{ syncQueue(); loadDevices(false); };
+let thTimer = null;
+$('#threshold').onchange = e => { e.target.value = thresholdValue(); };
+$('#threshold').oninput = () => {
+  renderGrid();
+  clearTimeout(thTimer);
+  thTimer = setTimeout(syncThreshold, 600);
+};
+$('#auto').onchange = e => {
+  STATE.auto = e.target.checked;
+  clearInterval(timer);
+  if (STATE.auto) timer = setInterval(tick, 5000);
+};
+let barkEnabled=false, barkModern=false;
+function paintBark(status){
+  barkModern=true;
+  barkEnabled=status.enabled;
+  const button=$('#toggleBark');
+  button.hidden=!status.saved;
+  button.style.display=status.saved?'':'none';
+  button.textContent=status.enabled?'停用推送':'恢复推送';
+  $('#bark').placeholder=status.saved?'已保存 · 输入新地址可替换':'https://api.day.app/你的KEY';
+  $('#barkState').textContent='flyOS 本地通知已接入  ·  '+(status.saved?
+    'Bark 已保存 ••••'+status.suffix+(status.enabled?'  ·  推送已开启':'  ·  推送已停用'):'Bark 尚未配置');
+}
+function legacyBark(channels){
+  if(barkModern)return;
+  $('#toggleBark').style.display='none';
+  const on=channels?.includes('bark');
+  $('#barkState').textContent='flyOS 本地通知已接入 · '+(on?'Bark 渠道已开启，留空保留原地址':'Bark 尚未开启')+' · 重启界面服务后可查看地址尾号';
+  if(on)$('#bark').placeholder='已开启 · 输入新地址可替换';
+}
+api('/api/bark-status').then(paintBark).catch(()=>{if(!barkModern && !$('#barkState').textContent.includes('渠道'))$('#barkState').textContent='正在从监控设置读取推送状态…'});
+async function changeBark(data){
+  try{
+    const result=await api('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+    if(!result.bark){
+      $('#bark').value='';
+      legacyBark(['bark']);
+      return toast('已保存推送地址');
+    }
+    paintBark(result.bark);
+    $('#bark').value='';
+    toast(result.bark.enabled?'推送已开启，地址已保存':'推送已停用，地址已保留');
+  }catch(e){toast(e.message,true)}
+}
+$('#toggleBark').onclick=()=>changeBark({bark_enabled:!barkEnabled});
+$('#testBtn').onclick = async () => {
+  const button=$('#testBtn');
+  button.disabled=true;
+  try {
+    const result=await api('/api/test',{method:'POST'});
+    if(!('bark' in result))return toast('已提交测试，旧服务未提供 Bark 回执');
+    toast((result.flyos?'flyOS 已入队':'flyOS 写入失败')+' · '+(result.bark===null?'Bark 未开启':result.bark?'Bark 已接收':'Bark 发送失败'),!result.flyos||result.bark===false);
+  }catch(e){toast(e.message,true)}finally{button.disabled=false}
+};
+$('#saveSet').onclick = async () => {
+  try {
+    await api('/api/settings', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({poll_seconds:+$('#poll').value, cooldown_seconds:+$('#cool').value})
+    });
+    $('#pollHint').textContent = $('#poll').value;
+    toast('设置已保存');
+  } catch(e){ toast(e.message, true); }
+};
+$('#saveBark').onclick=()=>{
+  const value=$('#bark').value.trim();
+  if(!value)return toast('未输入新地址，保留原设置');
+  changeBark({bark_url:value});
+};
+
+/* ---------------- 趋势看板 ---------------- */
+const BOARD = { hours: 24, busy: false };
+const boardToggle = $('.board-toggle');
+const boardKey = 'charger-monitor.boardCollapsed';
+function setBoardCollapsed(collapsed){
+  $('.board').classList.toggle('collapsed', collapsed);
+  boardToggle.setAttribute('aria-expanded', String(!collapsed));
+}
+try { setBoardCollapsed(localStorage.getItem(boardKey) === '1'); } catch {}
+boardToggle.addEventListener('click', () => {
+  const collapsed = boardToggle.getAttribute('aria-expanded') === 'true';
+  setBoardCollapsed(collapsed);
+  try { localStorage.setItem(boardKey, collapsed ? '1' : '0'); } catch {}
+});
+const LINE_COLORS = ['#52684d', '#c06946', '#66799b', '#9b7343', '#886281', '#377d83'];
+
+function clockOf(ts){
+  const d = new Date(ts * 1000), p = n => String(n).padStart(2, '0');
+  return p(d.getHours()) + ':' + p(d.getMinutes());
+}
+
+function drawBoard(payload, hours){
+  const box = $('#chart'), legend = $('#legend');
+  const series = ((payload && payload.series) || []).filter(s => s.points && s.points.length);
+
+  if (!series.length){
+    box.innerHTML = '<div class="chart-empty">还没有历史数据。<br>后台每 3 分钟记一次，页面打开时每 5 秒记一次，等几分钟就有曲线了。</div>';
+    legend.innerHTML = '';
+    $('#boardNote').textContent = '共 0 个采样';
+    return;
+  }
+
+  const W = Math.max(560,Math.min(960,box.clientWidth||900)), H = 158, P = { l: 32, r: 24, t: 10, b: 28 };
+  const now = payload.now || Math.floor(Date.now() / 1000);
+  const t0 = now - hours * 3600, t1 = now;
+  let maxY = Math.max(2, ...series.map(s => Math.max(...s.points.map(p => p[1]))));
+  const step = Math.max(1, Math.ceil(maxY / 4));
+  maxY = 4 * step;
+  const target = {6: 48, 24: 72, 72: 84}[hours];
+  const span = (t1 - t0) / target;
+  const sampled = series.map(({points}) => {
+    if (points.length < target) return points;
+    const buckets = Array.from({length: target}, () => ({sum: 0, count: 0}));
+    for (const [time, value] of points){
+      if (time < t0 || time > t1) continue;
+      const bucket = buckets[Math.min(target - 1, Math.floor((time - t0) / span))];
+      bucket.sum += value;
+      bucket.count++;
+    }
+    return buckets.flatMap(({sum, count}, i) =>
+      count ? [[t0 + (i + 0.5) * span, sum / count]] : []);
+  });
+  const X = t => P.l + (t - t0) / (t1 - t0) * (W - P.l - P.r);
+  const Y = v => P.t + (1 - v / maxY) * (H - P.t - P.b);
+
+  let g = '';
+  for (let v = 0; v <= maxY; v += step){
+    const yy = Y(v);
+    g += `<line class="grid" x1="${P.l}" y1="${yy.toFixed(1)}" x2="${W - P.r}" y2="${yy.toFixed(1)}"/>`;
+    g += `<text class="axis" x="${P.l - 8}" y="${(yy + 4).toFixed(1)}" text-anchor="end">${Math.round(v)}</text>`;
+  }
+  for (let i = 0; i <= 4; i++){
+    const t = t0 + (t1 - t0) * i / 4;
+    g += `<text class="axis" x="${X(t).toFixed(1)}" y="${H - 7}" text-anchor="${i===0?'start':i===4?'end':'middle'}">${hours>=24 ? new Date(t*1000).toLocaleDateString('zh-CN',{month:'numeric',day:'numeric'})+' ' : ''}${clockOf(t)}</text>`;
+  }
+
+  const curves = series.map((s, i) => {
+    const color = LINE_COLORS[i % LINE_COLORS.length];
+    const pts = sampled[i];
+    if (!pts.length) return '';
+    const d = pts.map((p, j) => (j ? 'L' : 'M') + X(p[0]).toFixed(1) + ',' + Y(p[1]).toFixed(1)).join(' ');
+    const base = Y(0).toFixed(1);
+    const area = `${d} L${X(pts[pts.length - 1][0]).toFixed(1)},${base} L${X(pts[0][0]).toFixed(1)},${base} Z`;
+    const last = pts[pts.length - 1];
+    const fill = i === 0 ? `<path d="${area}" fill="${color}" opacity=".08"/>` : '';
+    return `${fill}
+      <path d="${d}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+      <circle cx="${X(last[0]).toFixed(1)}" cy="${Y(last[1]).toFixed(1)}" r="3.5" fill="${color}"/>`;
+  }).join('');
+
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="空位随时间变化">${g}${curves}</svg>`;
+
+  legend.innerHTML = series.map((s, i) => {
+    const color = LINE_COLORS[i % LINE_COLORS.length];
+    return `<span class="lg"><i style="background:${color}"></i>${escapeHtml(s.name)}
+      <b>${s.last}</b><small>均 ${s.avg} · 峰 ${s.max} · ${sampled[i].length} 点</small></span>`;
+  }).join('');
+
+  $('#boardNote').textContent = '共 ' + series.reduce((a, s) => a + s.points.length, 0) + ' 个采样';
+}
+
+async function loadBoard(){
+  if (BOARD.busy) return;
+  BOARD.busy = true;
+  try {
+    const payload = await api('/api/history?hours=' + BOARD.hours);
+    for (const series of payload.series || []){
+      const device = STATE.devices.find(d=>d.key===series.key);
+      if (device?.portSource==='ports' && series.last!==device.idle){
+        series.last = device.idle;
+        series.points.push([payload.now,device.idle]);
+      }
+    }
+    drawBoard(payload, BOARD.hours);
+  } catch(e){
+    $('#chart').innerHTML = '<div class="chart-empty">历史数据加载失败：' + escapeHtml(e.message) + '</div>';
+  } finally {
+    BOARD.busy = false;
+  }
+}
+
+document.querySelectorAll('.ranges button').forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll('.ranges button').forEach(x => x.classList.remove('on'));
+    b.classList.add('on');
+    BOARD.hours = +b.dataset.hours;
+    BOARD.hours === 24 ? $('#boardNote').textContent = '' : null;
+    loadBoard();
+  };
+});
+
+syncQueue();
+setInterval(updateQueueTime, 1000);
+loadSites();
+timer = setInterval(tick, 5000);
+setInterval(loadBoard, 30000);
+setInterval(async () => {
+  try { const s = await api('/api/status'); setDot(s.ok, s.ok ? '登录正常' : '登录态失效'); }
+  catch(e){ setDot(false,'连接失败'); }
+}, 30000);
+</script>
+</body>
+</html>

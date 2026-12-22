@@ -1,0 +1,38 @@
+.mxPage{flex:1;min-height:0;overflow:auto;background:#fffefa;color:#323630;padding:12px clamp(16px,4vw,68px) 56px;scrollbar-width:thin;font:14px/1.55 "Microsoft YaHei UI",sans-serif}
+.mxWrap{max-width:1180px;margin:auto;container-type:inline-size}
+.mxPage .mxDefaults{border-block:1px solid #e5e6df;padding:13px 0}
+.mxDefaults summary,.mxHeading,.mxName,.mxControls,.mxChannel label,.mxCopy,.mxNotice,.mxHeading label,.mxFader{display:flex;align-items:center;gap:10px}
+.mxDefaults summary{cursor:pointer;font-weight:600;list-style:none}
+.mxDefaults summary span{margin-left:auto;font-weight:400;color:#73766c;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;max-width:60%}
+.mxDefaults[open] summary svg{transform:rotate(90deg)}
+.mxDefaults .ssAudio{max-width:780px;margin:14px auto 4px}
+.mxPage svg{width:18px;height:18px;flex:none;stroke-width:1.8}
+.mxHeading{margin:26px 0 6px;flex-wrap:wrap}
+.mxPage .mxHeading h2{font:600 22px/1.45 "Microsoft YaHei UI";margin:0}
+.mxHeading span,.mxHelp,.mxLine,.mxName small{color:#74776d;font-size:13px}
+.mxHeading label{margin-left:auto;background:#f5f5f0;padding:7px 12px;border-radius:8px;color:#70776a}
+.mxHeading input{border:0;background:none;font:inherit;width:155px;padding:0}
+.mxPage :is(.mxHeading,.mxApp,.mxNotice) button{display:inline-flex;align-items:center;justify-content:center;border:0;background:none;padding:6px;border-radius:6px;color:#52634f;cursor:pointer;flex:none}
+.mxPage button:hover{background:#ebefe7}
+.mxPage :disabled{opacity:.55}
+.mxPage :focus-visible{outline:2px solid #718a70}
+.mxPage .mxApp{border:1px solid #e2e4db;border-radius:14px;margin:17px 0;padding:18px 22px;background:#fffefa;box-shadow:0 3px 10px #42453204}
+.mxName strong{font-size:17px;overflow-wrap:anywhere}
+.mxName>svg{color:#526a50;width:22px;height:22px}
+.mxName em{font:12px "Microsoft YaHei UI";margin-left:auto;padding:4px 10px;border-radius:12px;background:#f3f3ef;color:#74786e;white-space:nowrap}
+.mxName em.on{background:#e7f0e2;color:#496445}
+.mxGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px;margin:16px 0 8px}
+.mxChannel label{white-space:nowrap;color:#52634f;font-weight:600}
+.mxPage .mxApp select{background:#f6f6f1;color:#343932;font:14px "Microsoft YaHei UI";min-width:0;flex:1;border:1px solid #e6e7df;padding:7px 8px;border-radius:7px;text-overflow:ellipsis;cursor:pointer}
+.mxLine{margin:10px 0 3px;overflow-wrap:anywhere}
+.mxFader{flex:1;min-width:0}
+.mxFader input{min-width:0;width:100%;accent-color:#597354;cursor:pointer}
+.mxFader b{font:600 16px Georgia;min-width:48px;text-align:right}
+.mxPage .mxApp .mxAdd{font-size:13px;color:#52634f;background:#eff2ea;border:0;max-width:185px;margin-top:6px}
+.mxCopy{border-top:1px solid #e9e9df;padding:12px 0;flex-wrap:wrap}
+.mxCopy span{flex:1;min-width:180px;overflow-wrap:anywhere}
+.mxCopy .mxFader{min-width:150px}
+.mxNotice{position:sticky;top:0;z-index:1;justify-content:space-between;padding:8px 14px;border-radius:8px;background:#eef3ea;margin-top:10px}
+.mxPage [role=alert],.mxApp button[aria-pressed=true]{color:#a64d2b;background:#fff2e7}
+@container(max-width:710px){.mxGrid{grid-template-columns:minmax(0,1fr);gap:15px}.mxPage .mxApp{padding:14px}.mxHeading label{margin-left:0}.mxChannel label{gap:5px}.mxName small{font-size:11px}}
+

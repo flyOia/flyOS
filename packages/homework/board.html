@@ -1,0 +1,54 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<style>
+*{box-sizing:border-box}body{background:#fffefa;color:#323330;margin:0;font:14px/1.5 "Microsoft YaHei UI",sans-serif;overflow-wrap:anywhere}
+header{position:sticky;top:0;background:#fffefa;padding:10px 8px 0;border-bottom:1px solid #deded5}
+small,footer{color:#78796f;font-size:12px}h1{font-size:18px;margin:0 0 4px;font-weight:600}
+nav{display:flex;flex-wrap:wrap;gap:4px;margin-top:10px}button{cursor:pointer;font:inherit;font-size:12px;border:none;background:none;padding:6px 4px;border-bottom:2px solid transparent;color:#78796f}
+button[aria-pressed=true]{border-color:#52634f;color:#52634f;font-weight:bold}button:focus-visible{outline:2px solid #d87650}
+article{padding:12px 8px;border-bottom:1px solid #deded5}strong{display:block;font-weight:500;margin:3px 0}
+time{color:#52634f;font-size:12px}.warn{color:#b25230}footer{padding:10px 8px}main:focus-visible{outline:1px solid #52634f;outline-offset:-1px}
+</style>
+<header><h1>学习通作业</h1><small id="term"></small><div><small id="stamp">正在读取…</small></div><nav aria-label="作业状态"></nav></header>
+<main tabindex="0"></main><footer></footer>
+<script>
+const el=s=>document.querySelector(s),nav=el('nav'),list=el('main')
+let data,group='未交'
+function put(parent,tag,text){
+ const item=document.createElement(tag);item.textContent=text;parent.append(item);return item
+}
+function render(){
+ const rows=data.rows||[]
+ el('#term').textContent=data.term?data.term+' · '+data.courses+' 门课':''
+ el('#stamp').textContent=data.note||data.message||data.error||'暂无快照'
+ el('#stamp').className=data.stale?'warn':''
+ const focus=nav.contains(document.activeElement)
+ nav.replaceChildren();list.replaceChildren();el('footer').textContent=''
+ if(!data.rows)return
+ const groups=['未交','待批阅','已完成','其他'].filter(g=>g!='其他'||rows.some(r=>r.group===g))
+ if(!groups.includes(group))group='未交'
+ for(const g of groups){
+   const btn=put(nav,'button',g+' '+rows.filter(r=>r.group===g).length)
+   btn.setAttribute('aria-pressed',String(group===g))
+   btn.onclick=()=>{group=g;render();window.scrollTo(0,0)}
+   if(focus&&group===g)btn.focus({preventScroll:true})
+ }
+ for(const r of rows.filter(r=>r.group===group)){
+   const a=put(list,'article','')
+   put(a,'small',r.course);put(a,'strong',r.title)
+   let line=r.status,urgent=false
+   if(r.due){
+     const left=r.due*1000-Date.now()
+     const d=new Date(r.due*1000),pad=n=>String(n).padStart(2,'0')
+     urgent=left<86400000
+     line+=' · 约 '+(d.getMonth()+1)+'/'+d.getDate()+' '+pad(d.getHours())+':'+pad(d.getMinutes())+(left<=0?' 已到期，请复核':' 截止')
+   }else if(r.time)line+=' · '+r.time
+   put(a,'time',line).className=urgent?'warn':''
+ }
+ if(!list.childElementCount)put(list,'article',rows.length?'没有'+group+'的作业':'本学期暂无作业')
+ el('footer').textContent=group==='未交'?'截止时间由页面倒计时估算，以学习通为准。':''
+}
+window.addEventListener('message',e=>{
+ if(e.source!==parent||e.data?.type!=='fly:data'||!e.data.data)return
+ data=e.data.data;render()
+})
+</script></html>

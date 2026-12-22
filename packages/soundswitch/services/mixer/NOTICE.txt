@@ -1,0 +1,4 @@
+SoundRelay by Nitro70, MIT, https://github.com/Nitro70/SoundRelay
+Revision 3d5daea714231382b82342768dcbad915bc076aa
+ProcessLoopbackCapture.cs, WasapiInterop.cs and OutputBranch.cs are from SoundRelay. Buffer construction adapted for SoundSwitch NAudio 3.3.0. See LICENSE.
+Build with PowerShell 7.6 (.NET 10) using build.ps1 and local SoundSwitch 7.4.1 assemblies. Move existing FlyMixer.dll aside before rebuilding.

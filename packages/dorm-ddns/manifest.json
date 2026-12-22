@@ -1,0 +1,16 @@
+{
+  "apiVersion": 1,
+  "id": "dorm-ddns",
+  "name": "DDNS",
+  "version": "1.1.0",
+  "provider": {"type": "python", "entry": "status.py", "interval": 60},
+  "launch": {"type": "file", "path": "setup.cmd"},
+  "detail": "subdomains",
+  "refreshEntry": "ddns_monitor.py",
+  "refreshTimeout": 40000,
+  "widgets": [
+    {"id": "summary", "name": "DDNS", "template": "list", "size": "4x2"},
+    {"id": "setup", "name": "DDNS 密钥配置", "template": "icon", "size": "1x1"},
+    {"id": "subdomains", "name": "DDNS 子域名状态", "template": "html", "size": "8x4", "entry": "ui/subdomains.html"}
+  ]
+}

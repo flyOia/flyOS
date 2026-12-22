@@ -1,0 +1,14 @@
+{
+  "apiVersion": 1,
+  "id": "deepseek",
+  "name": "DeepSeek",
+  "version": "1.5.0",
+  "icon": "bell.svg",
+  "launch": { "type": "file", "path": "watch.cmd" },
+  "provider": { "type": "python", "entry": "quota.py", "interval": 90 },
+  "widgets": [
+    { "id": "panel", "name": "DeepSeek 总览", "template": "html", "entry": "panel.html", "size": "4x2" },
+    { "id": "weekly", "name": "DeepSeek 周额度", "template": "progress", "size": "4x1" },
+    { "id": "notify", "name": "任务提醒", "template": "icon", "size": "1x1" }
+  ]
+}

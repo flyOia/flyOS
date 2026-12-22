@@ -10,7 +10,9 @@
     "pack": "node pack.cjs",
     "check": "tsc --noEmit --jsx react-jsx --moduleResolution bundler --module esnext --target es2022 --skipLibCheck src.tsx",
     "prebuild": "node icon-build.mjs",
-    "precheck": "node icon-build.mjs"
+    "precheck": "node icon-build.mjs",
+    "check:plugins": "node local-plugin.cjs",
+    "plugin:install": "node local-plugin.cjs"
   },
   "devDependencies": {
     "@resvg/resvg-js": "^2.6.2",

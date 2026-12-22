@@ -1,0 +1,673 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DDNS 子域名状态</title>
+<style>
+:root{
+  color-scheme:light;
+  --paper:#fffefa; --ink:#323330; --muted:#78796f; --line:#e3e1d5; --line-soft:#efeee5;
+  --moss:#52634f; --moss-deep:#414e3c; --moss-soft:#edf0e8; --orange:#d87650;
+  --mono:"Cascadia Mono","Cascadia Code",Consolas,"SFMono-Regular",monospace;
+  --sans:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",system-ui,sans-serif;
+  --serif:Georgia,"Times New Roman","Microsoft YaHei UI",serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--paper)}
+body{font-family:var(--sans);font-size:14px;line-height:1.55;color:var(--ink);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+[hidden]{display:none!important}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.ddns{max-width:1560px;margin:0 auto;min-height:100%;padding:clamp(18px,2.4vw,32px) clamp(18px,3vw,44px) 26px;display:flex;flex-direction:column;gap:18px}
+
+/* header */
+.topbar{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;flex-wrap:wrap}
+.eyebrow{display:inline-flex;align-items:center;gap:7px;margin:0 0 5px;color:var(--moss);font-size:12px;font-weight:700;letter-spacing:.13em}
+.eyebrow i{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--moss);box-shadow:0 0 0 3px #52634f1c}
+h1{margin:0;font-family:var(--serif);font-weight:600;font-size:clamp(25px,2.45vw,34px);line-height:1.2;letter-spacing:-.015em;color:#2b2c29}
+.subtitle{margin:7px 0 0;color:var(--muted);font-size:13.5px;max-width:680px}
+.top-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end}
+.stamp{display:flex;flex-direction:column;align-items:flex-end;gap:1px;margin-right:3px}
+.stamp small{color:var(--muted);font-size:12px}
+.stamp b{font-weight:600;font-size:13px;color:#4f544c;font-variant-numeric:tabular-nums}
+.refresh{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:39px;padding:8px 15px;border-radius:10px;border:1px solid #465443;background:var(--moss);color:#fff;font-weight:600;font-size:13.5px;letter-spacing:.01em;box-shadow:0 2px 0 #364233,0 5px 12px #33402f1c;transition:background .15s,transform .1s,box-shadow .15s}
+.refresh:hover{background:#485944}
+.refresh:active{transform:translateY(1px);box-shadow:0 1px 0 #364233}
+.refresh:disabled{cursor:progress;opacity:.72;transform:none}
+.refresh svg{width:16px;height:16px;flex:none}
+.refresh.busy svg{animation:spin .9s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+:where(button,input):focus-visible{outline:2px solid var(--orange);outline-offset:2px}
+
+/* notices */
+.banner{display:flex;align-items:flex-start;gap:10px;padding:11px 14px;border-radius:12px;font-size:13px;line-height:1.6;border:1px solid #ecd9bc;background:#fdf4e4;color:#78531d}
+.banner svg{width:17px;height:17px;flex:none;margin-top:2px}
+.banner.error{border-color:#efc9bc;background:#fcece6;color:#8e3a24}
+.banner b{font-weight:700}
+.action-msg{min-height:0;font-size:12.5px;color:var(--moss);display:flex;align-items:center;gap:6px;margin:-8px 2px 0}
+.action-msg.error{color:#9c3e26}
+.action-msg:empty{display:none}
+
+/* overview */
+.overview{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:12px}
+.card{position:relative;min-width:0;padding:15px 17px 14px;border:1px solid var(--line);border-radius:15px;background:#fffefa;box-shadow:0 1px 0 #eceadd}
+.card::after{content:"";position:absolute;right:14px;top:14px;width:6px;height:6px;border-radius:50%;background:#d9d7ca}
+.card.ip::after{background:var(--moss)}
+.card.sync::after{background:#c89648}
+.card.count::after{background:var(--orange)}
+.card.when::after{background:#8b8a7e}
+.card-label{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12.5px;font-weight:600;letter-spacing:.02em;margin-bottom:8px}
+.card-value{font-size:clamp(22px,2vw,29px);line-height:1.2;font-weight:650;letter-spacing:-.02em;color:#2c2d29;overflow-wrap:anywhere}
+.card-value.ip-address{font-family:var(--mono);font-weight:600;font-size:clamp(20px,1.8vw,26px);letter-spacing:-.035em}
+.card-value .unit{font-family:var(--sans);font-size:13px;font-weight:500;color:var(--muted);letter-spacing:0;margin-left:5px}
+.card-value.time-value{font-size:clamp(18px,1.55vw,23px);font-variant-numeric:tabular-nums;font-weight:600}
+.card-foot{margin-top:8px;display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;color:var(--muted);font-size:12px;min-height:19px}
+.card-foot b{font-weight:600}
+.tone-good{color:#3e6b48}.tone-bad{color:#aa4a30}.tone-wait{color:#87601c}.tone-muted{color:var(--muted)}
+.mini-counts{display:flex;flex-wrap:wrap;gap:5px 12px;align-items:baseline}
+.mini-counts span{display:inline-flex;align-items:baseline;gap:4px}
+.mini-counts b{font:600 14px var(--mono);color:#3b3e38}
+.tone-bad b{color:#a5412b}.tone-wait b{color:#8a6116}.tone-good b{color:#3e6b48}
+
+/* status badge */
+.status{display:inline-flex;align-items:center;gap:6px;padding:3px 9px 3px 8px;border-radius:999px;font-size:12px;font-weight:650;line-height:1.55;white-space:nowrap;border:1px solid transparent}
+.status i{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none;opacity:.9}
+.status.normal{background:#e8f0e4;color:#366040;border-color:#d5e5d0}
+.status.paused{background:#efeee9;color:#6d6c63;border-color:#e5e3da}
+.status.unresolved{background:#fbe9e1;color:#a3472e;border-color:#f3d5c8}
+.status.propagating{background:#e6f0f6;color:#316987;border-color:#d3e3ed}
+.status.suspected_mismatch{background:#f9e3e1;color:#9f2f29;border-color:#f0cdc9}
+.status.query_failed{background:#efe9f5;color:#654782;border-color:#e0d5eb}
+.status.pending{background:#fbf1da;color:#7e5816;border-color:#f0e1bc}
+.status.cache_expired{background:#eeeae2;color:#6c6255;border-color:#e3ddd1}
+.status.normal i{background:#4e8b5c}.status.paused i{background:#a09e95}.status.unresolved i{background:#d26745}
+.status.propagating i{background:#4a91b8}.status.suspected_mismatch i{background:#cb473a}.status.query_failed i{background:#8463a5}
+.status.pending i{background:#c2902c}.status.cache_expired i{background:#a79b87}
+
+/* chips */
+.chips{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap}
+.chip{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:6px;font-size:11.5px;font-weight:650;line-height:1.65;border:1px solid transparent;white-space:nowrap}
+.chip.type{font-family:var(--mono);font-size:11px;letter-spacing:.01em}
+.chip.type-A{background:#e9f0e5;color:#3e6146;border-color:#d8e5d1}
+.chip.type-AAAA{background:#e5eff2;color:#2f6875;border-color:#d0e2e7}
+.chip.type-CNAME{background:#f2ebdf;color:#76572d;border-color:#e9dcc6}
+.chip.pin{background:#f8e9df;color:#9f5133;border-color:#f0d8c8;font-weight:700}
+.chip.wild{background:#f8e9df;color:#9f5133;border-color:#f0d8c8;font-family:var(--mono);font-size:11px}
+.chip.line{background:#f3f2eb;color:#61645b;border-color:#e9e7dc;font-weight:500}
+
+/* root */
+.root-card{position:relative;border:1px solid #cbd6c3;border-left:4px solid var(--moss);border-radius:16px;background:linear-gradient(105deg,#f5f8f1 0%,#fcfcf7 58%,#fffefa 100%);box-shadow:0 2px 0 #e9ede3,0 8px 22px #3b4a3510;overflow:hidden}
+.root-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px 18px;flex-wrap:wrap;padding:15px 18px 13px}
+.root-title{min-width:0}
+.root-kicker{display:flex;align-items:center;gap:7px;margin-bottom:4px;font-size:11.5px;color:#7a6a55;font-weight:650;letter-spacing:.06em}
+.root-kicker svg{width:13px;height:13px;color:#b46743}
+.root-name{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px}
+.root-name h2{margin:0;font-family:var(--mono);font-weight:650;font-size:clamp(19px,1.8vw,24px);letter-spacing:-.035em;color:#2c342b;overflow-wrap:anywhere}
+.root-side{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:2px}
+.root-desc{padding:0 18px 13px;color:#5f655c;font-size:13px}
+.root-body{padding:0 18px 16px}
+
+/* subdomain section */
+.section{display:flex;flex-direction:column;gap:11px;min-width:0}
+.section-head{display:flex;align-items:flex-end;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;padding:2px 2px 0}
+.section-title{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.section-title h2{margin:0;font-family:var(--serif);font-weight:600;font-size:20px;letter-spacing:-.01em;color:#30312d}
+.count-pill{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:21px;padding:0 7px;border-radius:999px;background:#e9ece3;color:#465443;font:600 12px var(--mono)}
+.section-note{color:var(--muted);font-size:12.5px}
+.section-note b{font-weight:600;color:#55594f}
+.toolbar{display:flex;align-items:center;gap:9px 12px;flex-wrap:wrap;padding:2px 0 1px}
+.search{position:relative;flex:1 1 270px;max-width:470px;min-width:200px}
+.search>svg{position:absolute;left:11px;top:50%;width:16px;height:16px;transform:translateY(-50%);color:#8b8b7f;pointer-events:none}
+.search input{width:100%;height:37px;padding:7px 34px 7px 34px;border:1px solid #dcdacf;border-radius:10px;background:#fffefa;font-size:13.5px;color:var(--ink);transition:border-color .15s,box-shadow .15s}
+.search input::placeholder{color:#9a998e}
+.search input:focus{outline:none;border-color:#8b9b82;box-shadow:0 0 0 3px #52634f1a}
+.search input:focus-visible{outline:2px solid var(--orange);outline-offset:1px}
+.search-clear{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:25px;height:25px;border:0;border-radius:7px;background:transparent;color:#7e7d73;display:inline-flex;align-items:center;justify-content:center}
+.search-clear:hover{background:#efeee6;color:#3e403b}
+.search-clear svg{width:13px;height:13px}
+.filters{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.filter{border:1px solid transparent;background:#f1f0e8;color:#5e6258;border-radius:999px;padding:5px 10px;font-size:12.5px;line-height:1.5;display:inline-flex;align-items:center;gap:5px;transition:background .15s,color .15s}
+.filter:hover{background:#e8e9e0;color:#3f463c}
+.filter b{font:600 11px var(--mono);opacity:.72}
+.filter[aria-pressed="true"]{background:#465443;color:#fffefa;border-color:#465443}
+.filter[aria-pressed="true"] b{opacity:.9}
+.filter.zero{opacity:.55}
+
+/* groups */
+.groups{display:flex;flex-direction:column;gap:9px}
+.group{border:1px solid var(--line);border-radius:14px;background:#fffefa;overflow:hidden;transition:border-color .15s,box-shadow .15s}
+.group:hover{border-color:#ccd1c3}
+.group.open{border-color:#c4cdbb;box-shadow:0 7px 20px #2c3a2a0d}
+.group-head{display:grid;grid-template-columns:19px minmax(0,1fr) auto;align-items:start;gap:8px 10px;width:100%;padding:13px 15px 12px;border:0;background:transparent;text-align:left}
+.group-head:hover{background:#fcfcf7}
+.group-head:focus-visible{outline-offset:-3px}
+.chev{width:17px;height:17px;margin-top:3px;color:#8a8b7f;transition:transform .16s ease}
+.group.open .chev{transform:rotate(90deg);color:#52634f}
+.g-main{min-width:0}
+.g-line1{display:flex;align-items:center;flex-wrap:wrap;gap:5px 8px;min-width:0}
+.hostname{font-weight:650;font-size:15.5px;letter-spacing:-.015em;color:#2d2f2b;overflow-wrap:anywhere;min-width:0}
+.g-meta{display:flex;align-items:center;flex-wrap:wrap;gap:3px 12px;margin-top:5px;color:var(--muted);font-size:12px}
+.g-meta span{display:inline-flex;align-items:center;gap:4px;min-width:0}
+.g-meta .meta-val{font-family:var(--mono);font-size:11.5px;color:#66695f;overflow-wrap:anywhere}
+.g-meta .dotsep{width:2px;height:2px;border-radius:50%;background:#b7b5a8;padding:0}
+.snippet{margin:6px 0 0;font-size:12.5px;line-height:1.55;color:#7a5b35;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.snippet.bad{color:#93442e}.snippet.info{color:#446b80}.snippet.muted{color:var(--muted)}
+.g-side{display:flex;align-items:center;gap:7px;padding-top:1px}
+.group-body{padding:0 15px 14px 44px;border-top:1px solid var(--line-soft);background:#fdfdf9}
+.verdict{display:flex;align-items:flex-start;gap:8px;margin:11px 0 4px;padding:9px 11px;border-radius:9px;background:#f6f5ee;border-left:3px solid #b8b5a3;color:#55584f;font-size:12.5px;line-height:1.65}
+.verdict b{flex:none;font-weight:700;color:#6c6d62}
+.verdict.pending{background:#fcf6e7;border-left-color:#c89a3d;color:#745420}.verdict.pending b{color:#8a6116}
+.verdict.bad{background:#fbede8;border-left-color:#cc6242;color:#8f3b25}.verdict.bad b{color:#a1432b}
+.verdict.info{background:#eef5f8;border-left-color:#6d9fb8;color:#3e6578}.verdict.info b{color:#316987}
+.verdict.expired{background:#f3f0ea;border-left-color:#a79b87;color:#655d50}.verdict.expired b{color:#6c6255}
+
+/* records table */
+.records-wrap{margin-top:9px;overflow-x:auto;border:1px solid #ebe9dd;border-radius:10px;background:#fffefa}
+table.records{width:100%;border-collapse:collapse;table-layout:fixed;min-width:930px}
+table.records col.c-line{width:8%} table.records col.c-type{width:7%} table.records col.c-val{width:17%}
+table.records col.c-obs{width:17%} table.records col.c-ttl{width:8%} table.records col.c-time{width:15%} table.records col.c-state{width:28%}
+table.records th{padding:8px 8px;text-align:left;font-size:11.5px;font-weight:600;letter-spacing:.03em;color:#85857a;background:#faf9f3;border-bottom:1px solid #e9e7db;white-space:nowrap}
+table.records th:first-child,table.records td:first-child{padding-left:12px}
+table.records th:last-child,table.records td:last-child{padding-right:12px}
+table.records td{padding:10px 8px;vertical-align:top;font-size:12.5px;line-height:1.55;border-bottom:1px solid var(--line-soft);overflow-wrap:anywhere}
+table.records tbody tr:last-child td{border-bottom:0}
+table.records tbody tr:hover{background:#fdfdf8}
+.val{font-family:var(--mono);font-size:11.8px;letter-spacing:-.01em;color:#383b36;overflow-wrap:anywhere;word-break:break-all}
+.val+.val{margin-top:2px}
+.val-line{display:block}
+.val-line+.val-line{margin-top:2px}
+.dim{color:#8b8a7e;font-size:11.8px}
+.tiny{display:block;margin-top:3px;color:#8a8a7f;font-size:11px;line-height:1.45}
+.line-main{display:block;color:#4e514a;font-weight:600}
+.line-raw{display:block;margin-top:1px;font-family:var(--mono);font-size:10.5px;color:#8a8a7f}
+.cell-state .status{margin:0 0 4px}
+.cell-reason{display:block;color:#6f7066;font-size:11.8px;line-height:1.55;overflow-wrap:anywhere}
+.cell-state[data-status="pending"] .cell-reason{color:#76571f}
+.cell-state[data-status="suspected_mismatch"] .cell-reason,.cell-state[data-status="unresolved"] .cell-reason{color:#8f3f2a}
+.cell-state[data-status="query_failed"] .cell-reason{color:#604779}
+.cell-state[data-status="normal"] .cell-reason{color:#5e7160}
+.time-main{display:block;font-family:var(--mono);font-size:11.3px;color:#494c46;font-variant-numeric:tabular-nums;white-space:normal;overflow-wrap:anywhere}
+.ttl-main{font-family:var(--mono);font-size:12px;color:#383b36;white-space:nowrap}
+
+/* empty / unavailable */
+.state{border:1px dashed #cfcdbf;border-radius:16px;background:#fdfdf8;padding:38px 22px 36px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:7px}
+.state-art{width:56px;height:56px;border-radius:16px;display:flex;align-items:center;justify-content:center;background:#eef1e8;color:#5f745d;margin-bottom:6px;border:1px solid #e0e6d8}
+.state-art svg{width:27px;height:27px}
+.state h3{margin:0;font-family:var(--serif);font-size:19px;font-weight:600;color:#3a3d37}
+.state p{margin:0;max-width:520px;color:var(--muted);font-size:13px;line-height:1.75}
+.state.error .state-art{background:#fbeee8;color:#a65438;border-color:#f2ddd3}
+.state .hint{font-size:12px;color:#8b8a7e}
+
+.foot{margin-top:auto;padding-top:8px;display:flex;align-items:center;justify-content:space-between;gap:6px 18px;flex-wrap:wrap;color:#8b8a7e;font-size:11.5px;line-height:1.7}
+.foot b{font-weight:600;color:#77786f}
+.foot .sep{display:inline-block;width:3px;height:3px;border-radius:50%;background:#bcbaad;margin:0 6px;vertical-align:middle}
+
+@media (max-width:1040px){
+  .group-body{padding-left:15px}
+  table.records{min-width:0}
+  table.records colgroup,table.records thead{display:none}
+  table.records,table.records tbody,table.records tr,table.records td{display:block;width:100%}
+  table.records tr.record{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:9px 16px;padding:11px 12px;border-bottom:1px solid var(--line-soft)}
+  table.records tr.record:last-child{border-bottom:0}
+  table.records tbody tr:hover{background:transparent}
+  table.records td{padding:0!important;border:0;min-width:0}
+  table.records td::before{content:attr(data-label);display:block;margin-bottom:2px;color:#8d8c80;font-size:10.5px;font-weight:600;letter-spacing:.04em}
+  table.records td.cell-state{grid-column:1/-1;padding-top:8px!important;border-top:1px dashed #ebe9dd}
+  table.records td.cell-state::before{display:none}
+  table.records td.cell-state .status{margin-bottom:3px}
+  table.records td.cell-line,table.records td.cell-type{display:inline-flex;flex-direction:column}
+}
+@media (max-width:720px){
+  .ddns{padding:16px 14px 22px;gap:14px}
+  .topbar{gap:12px}
+  .top-actions{width:100%;justify-content:space-between}
+  .stamp{align-items:flex-start}
+  .overview{grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:9px}
+  .card{padding:12px 13px}
+  .card-value.ip-address{font-size:20px}
+  .group-head{grid-template-columns:17px minmax(0,1fr);padding:12px 12px 11px}
+  .g-side{grid-column:2;justify-content:flex-start}
+  .g-side .status{margin-top:-2px}
+  .group-body{padding:0 11px 11px}
+  .root-head{padding:13px 13px 10px}
+  .root-desc{padding:0 13px 11px}
+  .root-body{padding:0 9px 11px}
+  .search{max-width:none;flex-basis:100%}
+  .foot{flex-direction:column;align-items:flex-start}
+}
+@media (max-height:430px){
+  .ddns{padding-top:14px;gap:12px}
+  h1{font-size:24px}
+  .subtitle{display:none}
+  .card{padding:11px 13px}
+  .card-label{margin-bottom:5px}
+  .card-foot{margin-top:5px}
+}
+@media (prefers-reduced-motion:reduce){
+  *{animation-duration:.01ms!important;transition-duration:.01ms!important}
+}
+</style>
+</head>
+<body>
+<div class="ddns" id="app">
+  <header class="topbar">
+    <div>
+      <p class="eyebrow"><i></i>DNS · 只读巡检</p>
+      <h1>DDNS 子域名状态</h1>
+      <p class="subtitle">阿里云解析配置与公共 DNS 实测交叉核对。只读观察；DNS 正常不代表服务在线。</p>
+    </div>
+    <div class="top-actions">
+      <div class="stamp"><small>最后成功检查</small><b id="stamp-text">—</b></div>
+      <button type="button" class="refresh" id="refresh-btn" title="只读刷新：重新读取阿里云记录并查询公共 DoH">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8.1 8.1 0 0 0-14.9-4.6L3 9"/><path d="M3 4v5h5"/><path d="M4 13a8.1 8.1 0 0 0 14.9 4.6L21 15"/><path d="M21 20v-5h-5"/></svg>
+        <span id="refresh-label">只读刷新</span>
+      </button>
+    </div>
+  </header>
+
+  <div class="banner" id="banner" role="status" hidden></div>
+  <div class="action-msg" id="action-msg" role="status" aria-live="polite"></div>
+
+  <section class="overview" id="overview" aria-label="DDNS 摘要"></section>
+  <section id="root-section" aria-label="根域名"></section>
+
+  <section class="section" id="sub-section" aria-label="子域名列表">
+    <div class="section-head">
+      <div class="section-title"><h2>子域名</h2><span class="count-pill" id="count-pill">0</span></div>
+      <div class="section-note" id="section-note">按完整主机名分组 · 仅关注 A / AAAA / CNAME</div>
+    </div>
+    <div class="toolbar" id="toolbar">
+      <label class="search">
+        <span class="sr">搜索子域名</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="search" placeholder="搜索主机名、类型、线路、配置值或异常原因" autocomplete="off" spellcheck="false">
+        <button type="button" class="search-clear" id="search-clear" aria-label="清空搜索" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </label>
+      <div class="filters" id="filters" role="group" aria-label="按状态筛选"></div>
+    </div>
+    <div class="groups" id="list" aria-live="polite"></div>
+  </section>
+
+  <section class="section" id="wild-section" aria-label="通配符记录" hidden>
+    <div class="section-head">
+      <div class="section-title"><h2>通配符记录</h2><span class="count-pill" id="wild-count">0</span></div>
+      <div class="section-note">单独列出 · <b>不枚举、不猜测主机</b>，不做公共 DNS 实测</div>
+    </div>
+    <div class="groups" id="wild-list"></div>
+  </section>
+
+  <footer class="foot">
+    <span><b>数据源</b> 阿里云 DescribeDomainRecords（只读）<span class="sep"></span>阿里公共 DoH · 223.5.5.5 / 223.6.6.6</span>
+    <span>只读监控 · 不改写任何解析记录<span class="sep"></span>不探测端口或业务 API</span>
+  </footer>
+</div>
+
+<script>
+(function(){
+  "use strict";
+  var $=function(id){return document.getElementById(id)};
+  var svgNS="http://www.w3.org/2000/svg";
+  var state={data:null,query:"",filter:"all",expanded:Object.create(null),refreshing:false,actionError:"",actionNote:"",timer:null};
+  var LABELS={normal:"正常",paused:"暂停",unresolved:"未解析",propagating:"传播中",suspected_mismatch:"疑似不一致",query_failed:"查询失败",cache_expired:"缓存过期",pending:"待确认"};
+  var ABNORMAL={unresolved:1,suspected_mismatch:1,query_failed:1,cache_expired:1};
+  var FILTERS=[{id:"all",label:"全部"},{id:"abnormal",label:"异常"},{id:"pending",label:"待确认"},{id:"normal",label:"正常"},{id:"paused",label:"暂停"},{id:"propagating",label:"传播中"},{id:"other",label:"其他"}];
+  var LINE_NAMES={default:"默认",telecom:"电信",unicom:"联通",mobile:"移动",edu:"教育网",oversea:"海外",google:"谷歌",baidu:"百度",biying:"必应",taobao:"淘宝"};
+
+  function el(tag,cls,text){
+    var n=document.createElement(tag);
+    if(cls)n.className=cls;
+    if(text!==undefined&&text!==null)n.textContent=String(text);
+    return n;
+  }
+  function svg(paths,cls,stroke){
+    var s=document.createElementNS(svgNS,"svg");
+    s.setAttribute("viewBox","0 0 24 24");s.setAttribute("fill","none");s.setAttribute("stroke","currentColor");
+    s.setAttribute("stroke-width",stroke||"2");s.setAttribute("stroke-linecap","round");s.setAttribute("stroke-linejoin","round");
+    s.setAttribute("aria-hidden","true");if(cls)s.setAttribute("class",cls);
+    s.innerHTML=paths;return s;
+  }
+  var ICON_REFRESH='<path d="M20 11a8.1 8.1 0 0 0-14.9-4.6L3 9"/><path d="M3 4v5h5"/><path d="M4 13a8.1 8.1 0 0 0 14.9 4.6L21 15"/><path d="M21 20v-5h-5"/>';
+  var ICON_WARN='<path d="M12 3 2.8 19a1.5 1.5 0 0 0 1.3 2.2h15.8a1.5 1.5 0 0 0 1.3-2.2Z"/><path d="M12 9v5"/><path d="M12 17.5v.1"/>';
+  var ICON_PIN='<path d="M12 17v5"/><path d="M9 10.8V4h6v6.8l2 3.2H7Z"/>';
+  var ICON_CHEV='<path d="m9 6 6 6-6 6"/>';
+  var ICON_EMPTY='<circle cx="12" cy="12" r="9"/><path d="M3.5 12h17"/><path d="M12 3a15 15 0 0 1 0 18"/><path d="M12 3a15 15 0 0 0 0 18"/>';
+  var ICON_OFF='<path d="M2 2l20 20"/><path d="M8.5 16.5a5 5 0 0 1 7 0"/><path d="M5 12.9a10 10 0 0 1 4-2.4"/><path d="M15 10.5a10 10 0 0 1 4 2.4"/><path d="M2 8.8a15 15 0 0 1 4.2-2.6"/><path d="M10.7 4.1A15 15 0 0 1 22 8.8"/><path d="M12 20h.01"/>';
+
+  function statusBadge(status){
+    var known=LABELS[status]?status:"query_failed";
+    var b=el("span","status "+known);b.appendChild(el("i"));b.appendChild(document.createTextNode(LABELS[known]));return b;
+  }
+  function typeChip(type){return el("span","chip type type-"+type,type)}
+  function splitTime(text){
+    var m=/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})$/.exec(String(text||""));
+    return m?{date:m[1],time:m[2]}:{date:"",time:String(text||"—")};
+  }
+  function fmtAge(sec){
+    if(sec===null||sec===undefined)return "";
+    if(sec<60)return sec+" 秒";
+    if(sec<3600)return Math.floor(sec/60)+" 分钟";
+    if(sec<86400)return Math.floor(sec/3600)+" 小时";
+    return Math.floor(sec/86400)+" 天";
+  }
+  function passFilter(g){
+    if(state.filter==="all")return true;
+    if(state.filter==="abnormal")return !!ABNORMAL[g.status];
+    if(state.filter==="pending")return g.status==="pending";
+    if(state.filter==="normal")return g.status==="normal";
+    if(state.filter==="paused")return g.status==="paused";
+    if(state.filter==="propagating")return g.status==="propagating";
+    return !ABNORMAL[g.status]&&["pending","normal","paused","propagating"].indexOf(g.status)<0;
+  }
+  function haystack(g){
+    var parts=[g.hostname,g.rr,g.label,g.status,g.reason].concat(g.lines||[],g.types||[],g.observed||[]);
+    (g.records||[]).forEach(function(r){parts.push(r.line,r.type,r.configured,r.label,r.reason,r.observed_ttl);(r.observed||[]).forEach(function(x){parts.push(x)})});
+    return parts.join(" ").toLowerCase();
+  }
+  function matches(g){var q=state.query.trim().toLowerCase();return (!q||haystack(g).indexOf(q)>=0)&&passFilter(g)}
+
+  function renderOverview(v){
+    var wrap=$("overview");wrap.textContent="";
+    var available=!!v.available, counts=v.counts||{};
+    var ref=v.reference||{};
+    function card(cls,label,valueNode,footNodes){
+      var c=el("article","card "+cls);
+      c.appendChild(el("div","card-label",label));
+      c.appendChild(valueNode);
+      var f=el("div","card-foot");
+      (footNodes||[]).forEach(function(n){if(n)f.appendChild(n)});
+      c.appendChild(f);wrap.appendChild(c);
+    }
+    // dorm IPv4
+    var ipEl=el("div","card-value ip-address",ref.dorm_ip||"未确认");
+    var ipFoot=[];
+    if(ref.dorm_ip){ipFoot.push(el("span","tone-muted","当前根域名 A 记录参考出口"))}
+    else{ipFoot.push(el("span","tone-wait","根域名同步尚未确认公网 IPv4"))}
+    card("ip","本地公网 IPv4",ipEl,ipFoot);
+    // root sync
+    var syncNode=el("div","card-value",ref.root_sync_message||"等待检查");
+    syncNode.style.fontSize="clamp(20px,1.8vw,25px)";
+    if(ref.root_sync_message==="已同步"||ref.root_sync_message==="已新增 A 记录")syncNode.style.color="#386442";
+    else if(ref.root_sync_message)syncNode.style.color="#9a4b31";
+    var syncFoot=[el("span","tone-muted","根域名") ,el("b",null,v.domain||"example.com")];
+    card("sync","根域名同步",syncNode,syncFoot);
+    // counts
+    if(available){
+      var val=el("div","card-value");val.appendChild(document.createTextNode(String(counts.total||0)));val.appendChild(el("span","unit","个"));
+      var foot=el("div","mini-counts");
+      var items=[["异常",counts.abnormal||0,counts.abnormal?"tone-bad":"tone-muted"],["待确认",counts.pending||0,counts.pending?"tone-wait":"tone-muted"],["正常",counts.normal||0,counts.normal?"tone-good":"tone-muted"]];
+      items.forEach(function(it){var s=el("span",it[2]);s.appendChild(el("b",null,it[1]));s.appendChild(document.createTextNode(it[0]));foot.appendChild(s)});
+      card("count","子域名",val,[foot]);
+    }else{
+      card("count","子域名",el("div","card-value","—"),[el("span","tone-muted","尚未取得检查数据")]);
+    }
+    // last successful check
+    var stamp=splitTime(v.generated_at_text);
+    var whenNode=el("div","card-value time-value");
+    if(available){
+      if(stamp.date){whenNode.appendChild(el("span","mono",stamp.time));whenNode.appendChild(el("span","unit",stamp.date))}
+      else whenNode.textContent=v.generated_at_text||"—";
+    }else whenNode.textContent="—";
+    var whenFoot=[el("span",v.expired?"tone-wait":"tone-muted",v.expired?"缓存已过期":"只读巡检 · 公共 DoH 实测")];
+    if(v.last_error)whenFoot.push(el("span","tone-bad",String(v.last_error)));
+    card("when","最后成功检查",whenNode,whenFoot);
+    $("stamp-text").textContent=available?(v.generated_at_text||"—"):"—";
+    // banner
+    var banner=$("banner");banner.textContent="";banner.className="banner";
+    if(v.expired){
+      banner.hidden=false;banner.appendChild(svg(ICON_WARN));
+      var span=el("span");span.appendChild(el("b",null,"缓存过期 · "));
+      var msg="当前显示 "+ (v.generated_at_text||"上次") +" 的成功快照，距上次成功检查已 "+(fmtAge(v.age_seconds)||"超过有效期")+"，超过 "+(v.expire_after||900)+" 秒有效期。";
+      if(v.last_error)msg+="最近一次检查失败："+v.last_error+"。";
+      msg+="点击右上角「只读刷新」重新检查。";
+      span.appendChild(document.createTextNode(msg));banner.appendChild(span);
+    }else if(!v.available){
+      banner.hidden=false;banner.className="banner error";banner.appendChild(svg(ICON_WARN));
+      var s2=el("span");s2.appendChild(el("b",null,"尚未取得子域名检查数据 · "));
+      var m2=v.last_error?("最近一次检查："+v.last_error+"。"):"等待首次只读巡检，或点击右上角「只读刷新」。";
+      s2.appendChild(document.createTextNode(m2));banner.appendChild(s2);
+    }else{banner.hidden=true}
+  }
+
+  function recordTable(group){
+    var wrap=el("div","records-wrap");
+    var table=el("table","records");
+    var cap=el("caption","sr","各线路解析记录：配置值、公共 DNS 实测值、TTL、检查时间与判定");
+    table.appendChild(cap);
+    var cg=document.createElement("colgroup");
+    ["c-line","c-type","c-val","c-obs","c-ttl","c-time","c-state"].forEach(function(c){var col=document.createElement("col");col.className=c;cg.appendChild(col)});
+    table.appendChild(cg);
+    var thead=document.createElement("thead"),hr=document.createElement("tr");
+    ["线路","类型","配置值","公共 DNS 实测值","TTL","检查时间","状态与原因"].forEach(function(t){hr.appendChild(el("th",null,t))});
+    thead.appendChild(hr);table.appendChild(thead);
+    var tbody=document.createElement("tbody");
+    (group.records||[]).forEach(function(r){
+      var tr=el("tr","record");
+      // line
+      var tdL=el("td","cell-line");tdL.setAttribute("data-label","线路");
+      tdL.appendChild(el("span","line-main",LINE_NAMES[r.line]||r.line));
+      if(LINE_NAMES[r.line])tdL.appendChild(el("span","line-raw",r.line));
+      tr.appendChild(tdL);
+      // type
+      var tdT=el("td","cell-type");tdT.setAttribute("data-label","类型");tdT.appendChild(typeChip(r.type));tr.appendChild(tdT);
+      // configured
+      var tdC=el("td","cell-config");tdC.setAttribute("data-label","配置值");tdC.appendChild(el("span","val",r.configured||"—"));tr.appendChild(tdC);
+      // observed
+      var tdO=el("td","cell-observed");tdO.setAttribute("data-label","公共 DNS 实测值");
+      if(r.observed&&r.observed.length){r.observed.forEach(function(x){tdO.appendChild(el("span","val val-line",x))})}
+      else{
+        var txt="— 无应答";
+        if(r.query_status==="skipped")txt=(r.aliyun_status!=="ENABLE")?"— 未查询（暂停）":"— 未实测（通配符）";
+        else if(r.query_status==="failed")txt="— 查询失败";
+        tdO.appendChild(el("span","dim",txt));
+      }
+      tr.appendChild(tdO);
+      // ttl
+      var tdTtl=el("td","cell-ttl");tdTtl.setAttribute("data-label","TTL");
+      tdTtl.appendChild(el("span","ttl-main",(r.ttl!==null&&r.ttl!==undefined?r.ttl:"—")+" s"));
+      if(r.observed_ttl!==null&&r.observed_ttl!==undefined)tdTtl.appendChild(el("span","tiny","实测 "+r.observed_ttl+" s"));
+      tr.appendChild(tdTtl);
+      // checked
+      var tdTime=el("td","cell-time");tdTime.setAttribute("data-label","检查时间");
+      tdTime.appendChild(el("span","time-main",r.checked_at||"—"));tr.appendChild(tdTime);
+      // state + reason
+      var tdS=el("td","cell-state");tdS.setAttribute("data-label","状态与原因");tdS.setAttribute("data-status",r.status||"");
+      tdS.appendChild(statusBadge(r.status));tdS.appendChild(el("span","cell-reason",r.reason||""));
+      tr.appendChild(tdS);
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);wrap.appendChild(table);return wrap;
+  }
+
+  function renderGroup(g,opts){
+    opts=opts||{};
+    var open=!!state.expanded[g.hostname];
+    var art=el("article","group"+(open?" open":""));
+    art.setAttribute("data-host",g.hostname);art.setAttribute("data-status",g.status);
+    var head=el("button","group-head");head.type="button";head.setAttribute("aria-expanded",open?"true":"false");
+    head.appendChild(svg(ICON_CHEV,"chev"));
+    var main=el("div","g-main");
+    var l1=el("div","g-line1");l1.appendChild(el("span","hostname",g.hostname));
+    (g.types||[]).forEach(function(t){l1.appendChild(typeChip(t))});
+    if(g.is_wildcard)l1.appendChild(el("span","chip wild","通配符"));
+    main.appendChild(l1);
+    var meta=el("div","g-meta");
+    var recCount=(g.records||[]).length;
+    meta.appendChild(el("span",null,recCount+" 条记录"));
+    var lines=(g.lines||[]).map(function(l){return LINE_NAMES[l]&&l==="default"?"默认":l});
+    if(lines.length){var lineSpan=el("span");lineSpan.appendChild(document.createTextNode("线路 "));lineSpan.appendChild(el("span","meta-val",lines.join(" / ")));meta.appendChild(lineSpan)}
+    if(g.ttl!==null&&g.ttl!==undefined){var ttlSpan=el("span");ttlSpan.appendChild(document.createTextNode("TTL "));ttlSpan.appendChild(el("span","meta-val",g.ttl+" s"));meta.appendChild(ttlSpan)}
+    var cfg=(g.records||[]).filter(function(r){return r.aliyun_status==="ENABLE"}).map(function(r){return r.configured});
+    if(!cfg.length)cfg=(g.records||[]).map(function(r){return r.configured});
+    if(cfg.length){var cfgSpan=el("span");cfgSpan.appendChild(document.createTextNode("配置 "));cfgSpan.appendChild(el("span","meta-val",cfg.slice(0,2).join(" · ")+(cfg.length>2?" +"+(cfg.length-2):"")));meta.appendChild(cfgSpan)}
+    main.appendChild(meta);
+    if(g.status!=="normal"&&g.reason){
+      var sn=el("p","snippet"+(g.status==="pending"?"":(g.status==="propagating"?" info":(g.status==="paused"||g.status==="cache_expired"?" muted":" bad"))),g.reason);
+      main.appendChild(sn);
+    }
+    head.appendChild(main);
+    var side=el("div","g-side");side.appendChild(statusBadge(g.status));head.appendChild(side);
+    art.appendChild(head);
+    if(open){
+      var body=el("div","group-body");
+      if(g.reason){
+        var vclass=g.status==="normal"?"":(g.status==="pending"?" pending":(g.status==="propagating"?" info":(g.status==="paused"?"":" bad")));
+        if(g.status==="cache_expired")vclass=" expired";
+        var verdict=el("div","verdict"+vclass);verdict.appendChild(el("b",null,g.status==="normal"?"判定":(g.status==="cache_expired"?"缓存提示":"判定")));
+        verdict.appendChild(el("span",null,g.reason));body.appendChild(verdict);
+      }
+      body.appendChild(recordTable(g));art.appendChild(body);
+    }
+    head.addEventListener("click",function(){
+      if(state.expanded[g.hostname])delete state.expanded[g.hostname];else state.expanded[g.hostname]=true;
+      if(opts.wild)renderWild();else renderList();
+    });
+    return art;
+  }
+
+  function renderRoot(v){
+    var sec=$("root-section");sec.textContent="";
+    var g=v.root;
+    if(!g){
+      if(!v.available)return;
+      var miss=el("div","state");miss.style.padding="22px";
+      miss.appendChild(el("h3",null,"未找到根域名记录"));
+      miss.appendChild(el("p",null,"阿里云返回的记录中没有 @（example.com）的 A、AAAA 或 CNAME 配置。根域名自动更新仍由原任务独立负责。"));
+      sec.appendChild(miss);return;
+    }
+    var card=el("article","root-card");card.setAttribute("data-status",g.status);
+    var head=el("div","root-head");
+    var title=el("div","root-title");
+    var kicker=el("div","root-kicker");kicker.appendChild(svg(ICON_PIN));kicker.appendChild(document.createTextNode("置顶 · 根域名"));title.appendChild(kicker);
+    var name=el("div","root-name");name.appendChild(el("h2",null,g.hostname));(g.types||[]).forEach(function(t){name.appendChild(typeChip(t))});title.appendChild(name);
+    head.appendChild(title);
+    var side=el("div","root-side");side.appendChild(statusBadge(g.status));
+    side.appendChild(el("span","chip line",g.lines&&g.lines.length?("线路 "+(g.lines[0]==="default"?"默认":g.lines.join(" / "))):""));
+    head.appendChild(side);card.appendChild(head);
+    if(g.reason)card.appendChild(el("div","root-desc",g.reason));
+    var body=el("div","root-body");
+    var cg=document.createElement("div");cg.className="chips";cg.style.marginBottom="8px";
+    if(g.reason)card.removeChild(card.querySelector(".root-desc"));
+    var verdict=el("div","verdict"+(g.status==="normal"?"":(g.status==="cache_expired"?" expired":" bad")));
+    verdict.style.marginTop="0";
+    verdict.appendChild(el("b",null,g.status==="normal"?"根域名核对":"根域名提示"));verdict.appendChild(el("span",null,g.reason||""));
+    body.appendChild(verdict);body.appendChild(recordTable(g));card.appendChild(body);sec.appendChild(card);
+  }
+
+  function renderFilters(v){
+    var groups=((v||{}).subdomains||[]).concat((v||{}).wildcards||[]);
+    var counts={all:groups.length,abnormal:0,pending:0,normal:0,paused:0,propagating:0,other:0};
+    groups.forEach(function(g){
+      if(ABNORMAL[g.status])counts.abnormal++;
+      else if(counts[g.status]!==undefined)counts[g.status]++;
+      else counts.other++;
+    });
+    var wrap=$("filters");wrap.textContent="";
+    FILTERS.forEach(function(f){
+      if(f.id==="other"&&counts.other===0)return;
+      var b=el("button","filter"+(counts[f.id]===0&&f.id!=="all"&&f.id!=="abnormal"&&f.id!=="pending"?" zero":""));
+      b.type="button";b.setAttribute("aria-pressed",state.filter===f.id?"true":"false");
+      b.appendChild(document.createTextNode(f.label));b.appendChild(el("b",null,counts[f.id]));
+      b.addEventListener("click",function(){state.filter=f.id;renderAllDynamic()});wrap.appendChild(b);
+    });
+  }
+  function renderList(){
+    var v=state.data||{};var list=$("list");list.textContent="";
+    var all=(v.subdomains||[]);
+    var shown=all.filter(matches);
+    // stale filter id fallback
+    if(state.filter==="other"&&!all.some(function(g){return !ABNORMAL[g.status]&&["pending","normal","paused","propagating"].indexOf(g.status)<0})){state.filter="all"}
+    if(!v.available){
+      list.appendChild(stateBox("error",ICON_OFF,"尚未取得子域名检查数据",(v.last_error?("最近一次检查："+v.last_error+"。"):"等待首次只读巡检完成。")+" 点击右上角「只读刷新」可立即发起只读检查。","首次检查成功后，这里会按完整主机名展示阿里云已有记录。"));
+      return;
+    }
+    if(v.empty){list.appendChild(emptyBox(v));return}
+    if(!all.length){
+      var msg=el("div","state");msg.style.padding="24px";msg.appendChild(el("h3",null,"没有普通子域名记录"));msg.appendChild(el("p",null,"当前监控到的子域名均为通配符记录，已单独列在下方。"));list.appendChild(msg);return;
+    }
+    if(!shown.length){
+      var none=el("div","state");none.style.padding="26px";none.appendChild(el("h3",null,all.length?"没有匹配的子域名":"没有符合条件的子域名"));
+      var p=none.appendChild(el("p"));p.appendChild(document.createTextNode(all.length?"尝试更换关键词或筛选条件。":"当前列表中暂无可显示的记录。"));list.appendChild(none);
+      if(all.length){var reset=el("button","filter");reset.type="button";reset.style.marginTop="4px";reset.textContent="清除搜索与筛选";reset.addEventListener("click",function(){state.query="";state.filter="all";$("search-input").value="";renderAllDynamic()});none.appendChild(reset)}
+      return;
+    }
+    shown.forEach(function(g){list.appendChild(renderGroup(g))});
+    if(v.expired&&all.length){/* expired groups render gray badges and snapshot reason */}
+  }
+  function emptyBox(v){
+    var ignored=v.ignored_types||{};var parts=Object.keys(ignored).map(function(k){return k+" × "+ignored[k]});
+    var box=el("div","state");
+    var art=el("div","state-art");art.appendChild(svg(ICON_EMPTY));box.appendChild(art);
+    box.appendChild(el("h3",null,"还没有子域名记录"));
+    box.appendChild(el("p",null,"已成功读取阿里云 "+(v.domain||"example.com")+" 的解析记录：当前没有 A、AAAA 或 CNAME 类型的子域名，根域名单独置顶展示。"));
+    var hint="这是真实的空列表，不是加载失败。"+(parts.length?("另有 "+parts.join("、")+" 等其他类型记录未纳入监控。"):"");
+    box.appendChild(el("div","hint",hint));return box;
+  }
+  function stateBox(kind,icon,title,text,hint){
+    var box=el("div","state"+(kind==="error"?" error":""));
+    var art=el("div","state-art");art.appendChild(svg(icon));box.appendChild(art);
+    box.appendChild(el("h3",null,title));box.appendChild(el("p",null,text));if(hint)box.appendChild(el("div","hint",hint));return box;
+  }
+  function renderWild(){
+    var v=state.data||{};var all=v.wildcards||[];var sec=$("wild-section"),list=$("wild-list");
+    if(!v.available||!all.length){sec.hidden=true;list.textContent="";return}
+    sec.hidden=false;$("wild-count").textContent=all.length;list.textContent="";
+    var shown=all.filter(matches);
+    if(!shown.length){var none=el("div","state");none.style.padding="20px";none.appendChild(el("p",null,"没有符合当前搜索或筛选条件的通配符记录。"));list.appendChild(none);return}
+    shown.forEach(function(g){list.appendChild(renderGroup(g,{wild:true}))});
+  }
+  function renderAllDynamic(){
+    var v=state.data||{};
+    renderFilters(v);renderOverview(v);renderRoot(v);renderList();renderWild();
+    var active=$("count-pill");active.textContent=(v.subdomains||[]).length;
+    $("section-note").textContent="按完整主机名分组 · 仅关注 A / AAAA / CNAME · 异常 = 未解析 / 疑似不一致 / 查询失败";
+    if(v.empty){$("toolbar").hidden=false}
+  }
+
+  // search
+  $("search-input").addEventListener("input",function(e){state.query=e.target.value;$("search-clear").hidden=!state.query;renderList();renderWild()});
+  $("search-clear").addEventListener("click",function(){state.query="";$("search-input").value="";$("search-clear").hidden=true;$("search-input").focus();renderList();renderWild()});
+
+  // manual read-only refresh: the host Web bridge validates event.source and calls the plugin refresh entry.
+  function setAction(msg,isError){state.actionNote=isError?"":msg;state.actionError=isError?msg:"";var n=$("action-msg");n.textContent=state.actionError||state.actionNote;n.className="action-msg"+(isError?" error":"");if(state.actionNote)n.textContent="✓ "+state.actionNote}
+  function setRefreshing(on){
+    state.refreshing=on;var b=$("refresh-btn");b.disabled=on;b.classList.toggle("busy",on);$("refresh-label").textContent=on?"正在只读检查…":"只读刷新";
+    if(on){clearTimeout(state.timer);state.timer=setTimeout(function(){if(state.refreshing){state.refreshing=false;b.disabled=false;b.classList.remove("busy");$("refresh-label").textContent="只读刷新";setAction("检查仍在后台进行或宿主未响应，稍后会自动显示新快照。",true)}},44000)}
+    else{clearTimeout(state.timer)}
+  }
+  $("refresh-btn").addEventListener("click",function(){
+    if(state.refreshing)return;
+    setAction("");setRefreshing(true);setAction("正在读取阿里云解析记录并查询公共 DoH…");
+    try{window.parent.postMessage({type:"fly:refresh",plugin:"dorm-ddns"},"*")}catch(e){setRefreshing(false);setAction("无法连接 flyOS 宿主刷新桥。",true)}
+  });
+
+  window.addEventListener("message",function(event){
+    if(event.source!==window.parent)return;
+    var msg=event.data;if(!msg||typeof msg!=="object")return;
+    if(msg.type==="fly:data"){
+      var d=msg.data;
+      if(d&&d.available!==undefined){state.data=d}
+      else if(d&&d.error){state.data={available:false,empty:false,expired:false,status:"no_data",label:"暂无检查数据",last_error:String(d.error),counts:{total:0,abnormal:0,pending:0,normal:0},subdomains:[],wildcards:[],root:null}}
+      else{return}
+      renderAllDynamic();
+      if(state.refreshing&&state.data&&!state.data.last_attempt){/* wait for explicit result */}
+      return;
+    }
+    if(msg.type==="fly:refresh-result"){
+      setRefreshing(false);
+      var r=msg.result||{};
+      if(r.ok){setAction("只读检查完成"+(r.checked_at?" · "+r.checked_at:"")+"，视图将随新快照自动更新。");}
+      else{setAction(r.error||"只读检查失败",true);}
+      return;
+    }
+  });
+
+  // First paint while waiting for host data.
+  renderAllDynamic();
+  $("stamp-text").textContent="等待数据…";
+})();
+</script>
+</body>
+</html>
