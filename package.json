@@ -3,16 +3,17 @@
   "productName": "flyOS",
   "version": "1.0.0",
   "private": true,
-  "main": "main.cjs",
+  "main": "src/main/main.cjs",
   "scripts": {
-    "build": "vite build --base ./",
+    "build": "vite build src/renderer --outDir ../../dist --emptyOutDir --base ./",
     "start": "npm run build && electron .",
-    "pack": "node pack.cjs",
-    "check": "tsc --noEmit --jsx react-jsx --moduleResolution bundler --module esnext --target es2022 --skipLibCheck src.tsx",
-    "prebuild": "node icon-build.mjs",
-    "precheck": "node icon-build.mjs",
-    "check:plugins": "node local-plugin.cjs",
-    "plugin:install": "node local-plugin.cjs"
+    "pack": "node scripts/pack.cjs",
+    "check": "tsc -p tsconfig.json",
+    "prebuild": "node scripts/icon-build.mjs",
+    "precheck": "node scripts/icon-build.mjs",
+    "check:plugins": "node scripts/local-plugin.cjs",
+    "plugin:install": "node scripts/local-plugin.cjs",
+    "test": "npm run check && npm run check:plugins && node scripts/check-plugin.cjs examples/hello --sample && node scripts/check-plugin.cjs examples/disk-free --sample && npm run build"
   },
   "devDependencies": {
     "@resvg/resvg-js": "^2.6.2",

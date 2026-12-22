@@ -285,7 +285,7 @@ function Charger({ version }) {
 }
 import Mixer from "./optional"
 import Network from "./optional"
-import MaaPage from "./maa-page"
+import MaaPage from "./maa/maa-page"
 export function Paper({
   tasks,
   rail,

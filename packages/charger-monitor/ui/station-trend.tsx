@@ -1,4 +1,4 @@
-import {holdSort,ordered,useDisplayOrder} from "./hold-sort";
+import {holdSort,ordered,useDisplayOrder} from "../../../src/renderer/hold-sort";
 import React,{useState} from "react";
 import {Zap,ChevronDown,RefreshCw} from "lucide-react";
 import "./station-trend.css";

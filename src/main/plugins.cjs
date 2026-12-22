@@ -6,7 +6,7 @@ const fs = require("fs"),
 const run = promisify(execFile),
   hash = () => crypto.createHash("sha256");
 const LIMITS = Object.freeze({ files:100000, bytes:5*1024**3, inline:5*1024**2 });
-const policy=require("./maa-state.cjs");
+const policy=require("./maa/maa-state.cjs");
 const fileCache=new Map();
 const block=Buffer.allocUnsafe(256*1024);
 function files(dir, prefix = "", list = [], strict=false) {

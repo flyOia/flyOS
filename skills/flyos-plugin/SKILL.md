@@ -5,7 +5,7 @@ description: 为 Windows flyOS 副屏看板创建、修改、验证本地插件�
 
 # flyOS 插件开发
 
-先在用户指定的仓库定位 README.md、plugins.cjs、local-plugin.cjs 和 packages/。确认开发副本与实际运行目录，避免改动用户正在使用的安装。用户只要设计、代码或文档时，不自动安装或运行服务。
+先在用户指定的仓库定位 README.md、src/main/plugins.cjs、scripts/local-plugin.cjs 和 packages/。确认开发副本与实际运行目录，避免改动用户正在使用的安装。用户只要设计、代码或文档时，不自动安装或运行服务。
 
 ## 选择入口
 

@@ -2,7 +2,7 @@
 const fs=require("node:fs"), path=require("node:path"), {spawn}=require("node:child_process");
 const {read}=require("./plugins.cjs");
 const builtins=new Map();
-const examples=path.join(__dirname,"examples");
+const examples=path.join(__dirname,"../../examples");
 for(const name of fs.readdirSync(examples)){
   const dir=path.join(examples,name);
   const file=path.join(dir,"manifest.json");

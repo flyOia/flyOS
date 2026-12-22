@@ -4,7 +4,7 @@
 
 ## 选择方式
 
-- 先核对运行版本。查看宿主 rail.tsx 的 useRail、src.tsx 的 navigate、paper.tsx 的页面分支。较旧版本可能直接列出按钮，按实际代码接入。普通插件的 icon、launch 和首页组件不会自动生成侧栏页面；v1 清单没有通用 sidebar 字段。
+- 先核对运行版本。查看宿主 src/renderer/rail.tsx 的 useRail、src/renderer/src.tsx 的 navigate、src/renderer/paper.tsx 的页面分支。较旧版本可能直接列出按钮，按实际代码接入。普通插件的 icon、launch 和首页组件不会自动生成侧栏页面；v1 清单没有通用 sidebar 字段。
 - 有可复用的宿主组件时，侧栏提供适应整页宽度的视图，与首页共享业务数据和操作。已有本机 Web UI 时优先内嵌经身份校验的回环服务，限制 CSP、导航和 IPC，处理未启动、超时、重连与端口冲突。只有原生外部窗口时，明确说明外部启动和内嵌页面的差别。
 
 优先使用[组件详情页](plugin-api.md)的 detail 声明。以下步骤适用于确实需要新增宿主原生页面的情况。
