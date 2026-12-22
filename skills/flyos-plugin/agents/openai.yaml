@@ -1,0 +1,4 @@
+interface:
+  display_name: "flyOS 系统与插件开发"
+  short_description: "统一副屏看板架构、侧边栏导航、插件接入、公共能力与部署验收规范"
+  default_prompt: "使用 $flyos-plugin 检查当前 flyOS 架构，按已有扩展能力完成我的需求，保留用户配置并验证实际效果。"

@@ -1,0 +1,30 @@
+{
+  "apiVersion": 1,
+  "id": "sample-status",
+  "name": "状态示例",
+  "version": "1.0.0",
+  "provider": {
+    "type": "static",
+    "data": {
+      "widgets": {
+        "summary": {
+          "label": "模板预览",
+          "items": [
+            {
+              "label": "示例数据",
+              "detail": "尚未连接实际数据源"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "widgets": [
+    {
+      "id": "summary",
+      "name": "状态摘要",
+      "template": "list",
+      "size": "4x2"
+    }
+  ]
+}
