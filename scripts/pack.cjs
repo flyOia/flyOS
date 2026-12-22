@@ -1,0 +1,66 @@
+const fs = require("fs"),
+  p = require("path"),
+  cp = require("child_process");
+
+
+const target = p.resolve(process.argv[2] || "release/flyOS");
+if (fs.existsSync(target)) throw Error("请使用新的输出目录");
+cp.execFileSync(
+  process.execPath,
+  ["node_modules/vite/bin/vite.js", "build", "src/renderer", "--outDir", "../../dist", "--emptyOutDir", "--base", "./"],
+  { stdio: "inherit" },
+);
+const dist = p.dirname(require("electron"));
+fs.cpSync(dist, target, {
+  recursive: true,
+  filter: (x) => !x.endsWith("default_app.asar"),
+});
+fs.renameSync(p.join(target, "electron.exe"), p.join(target, "flyOS.exe"));
+const exe = p.join(target, "flyOS.exe");
+cp.execFileSync(process.execPath, ["scripts/icon-build.mjs", exe, exe], {stdio:"inherit"});
+fs.copyFileSync("icon.ico",p.join(target,"flyOS-board.ico"));
+const app = p.join(target, "resources/app");
+fs.mkdirSync(app, { recursive: true });
+// Package only runtime files. Keep development plugins and credentials outside the bundle.
+const files = [
+  "package.json",
+  "icon.png",
+  "LICENSE",
+  "dist",
+  "examples/hello",
+  "scripts/notify.py",
+  "src/main/alert-preload.cjs",
+  "src/main/alert.html",
+  "src/main/alerts.cjs",
+  "src/main/daily.cjs",
+  "src/main/desktop-events.cjs",
+  "src/main/desktop_events.py",
+  "src/main/foreground.cjs",
+  "src/main/foreground.py",
+  "src/main/layout.cjs",
+  "src/main/maa/maa-auth.cjs",
+  "src/main/maa/maa-bark.cjs",
+  "src/main/maa/maa-daily.py",
+  "src/main/maa/maa-poster.py",
+  "src/main/maa/maa-records.cjs",
+  "src/main/maa/maa-remote.cjs",
+  "src/main/maa/maa-state.cjs",
+  "src/main/maa/maa-window.py",
+  "src/main/main.cjs",
+  "src/main/notepad.cjs",
+  "src/main/plugin-services.cjs",
+  "src/main/plugins.cjs",
+  "src/main/preload.cjs",
+  "src/main/quick-launch.cjs",
+  "src/main/quick-preload.cjs",
+  "src/main/quick.html",
+  "src/main/quick_keys.py",
+  "src/main/sensors.cjs",
+  "src/main/sensors.py"
+];
+for (const src of files) {
+  const dest = p.join(app, src);
+  fs.mkdirSync(p.dirname(dest), { recursive: true });
+  fs.cpSync(src, dest, { recursive: true });
+}
+console.log(target);

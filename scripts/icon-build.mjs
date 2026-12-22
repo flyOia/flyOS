@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import {Resvg} from "@resvg/resvg-js";
 import {NtExecutable,NtExecutableResource,Resource,Data} from "resedit";
-const svg=fs.readFileSync("icon.svg","utf8");
+const svg=fs.readFileSync("assets/icon.svg","utf8");
 const png=width=>new Resvg(svg,{fitTo:{mode:"width",value:width}}).render().asPng();
 const sizes=[16,20,24,32,40,48,64,96,128,256];
 const header=Buffer.alloc(6+16*sizes.length);

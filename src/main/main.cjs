@@ -24,7 +24,7 @@ protocol.registerSchemesAsPrivileged([
 const test =
   process.env.FLYOS_TEST === "1" &&
   !app.isPackaged &&
-  fs.existsSync(p.join(__dirname, "smoke.cjs"));
+  fs.existsSync(p.join(__dirname, "../../tests/smoke.cjs"));
 if (test) app.setPath("userData", p.resolve("testprofile"));
 else if(layout.managed){
   app.setPath("userData",layout.system);
@@ -77,13 +77,13 @@ function hasCharger() {
 }
 function setupPlugins() {
   fs.mkdirSync(root, { recursive: true });
-  const dest=p.join(root,"hello"); if(!fs.existsSync(permissions)&&!fs.existsSync(dest)) fs.cpSync(p.join(__dirname,"examples","hello"),dest,{recursive:true});
+  const dest=p.join(root,"hello"); if(!fs.existsSync(permissions)&&!fs.existsSync(dest)) fs.cpSync(p.join(__dirname,"../../examples","hello"),dest,{recursive:true});
 }
 function send(data) {
   if (win && !win.isDestroyed()) win.webContents.send("event", data);
 }
 const appCache=new Map();
-const maaAuth=require("./maa-auth.cjs"),maaKey=p.join(root,"maa").toLowerCase();
+const maaAuth=require("./maa/maa-auth.cjs"),maaKey=p.join(root,"maa").toLowerCase();
 const maaBaseline=p.join(home,"maa-authorized-files.json");
 let baseline=load(maaBaseline,null),checkingMaa=false,maaRetry=0,maaTimer;
 function invalidateMaa(){
@@ -409,7 +409,7 @@ async function runMaa(){
   return new Promise((resolve,reject)=>{
     let child
     try{
-      child=spawn("python",["-B","-X","utf8",p.join(__dirname,"maa-daily.py")],{
+      child=spawn("python",["-B","-X","utf8",p.join(__dirname,"maa/maa-daily.py")],{
         cwd:p.dirname(maaTarget),windowsHide:true,stdio:["pipe","pipe","pipe"]
       })
     }catch(e){lease.release();reject(e);return}
@@ -456,7 +456,7 @@ async function dockMaa(rect){
  const scale=z*screen.getDisplayMatching(win.getBounds()).scaleFactor;
  const line=JSON.stringify(rect.map(v=>Math.round(v*scale)))+"\n";
  if(maaChild){if(maaChild.stdin.writable)maaChild.stdin.write(line);return}
- const child=maaChild=spawn("python",["-B","-X","utf8",p.join(__dirname,"maa-window.py"),String(win.getNativeWindowHandle().readUInt32LE())],{windowsHide:true,stdio:["pipe","pipe","ignore"]});
+ const child=maaChild=spawn("python",["-B","-X","utf8",p.join(__dirname,"maa/maa-window.py"),String(win.getNativeWindowHandle().readUInt32LE())],{windowsHide:true,stdio:["pipe","pipe","ignore"]});
  child.stdin.on("error",()=>{});
  child.stdin.write(line);
  return new Promise((resolve,reject)=>{
@@ -721,7 +721,7 @@ else {
         },
       });
     });
-    const icon = nativeImage.createFromPath(p.join(__dirname, "icon.png"));
+    const icon = nativeImage.createFromPath(p.join(__dirname, "../../icon.png"));
     win = new BrowserWindow({
       skipTaskbar: true,
       ...bounds(),
@@ -789,9 +789,9 @@ else {
     ])
       screen.on(ev, fitDisplay);
     const remoteConfig=load(p.join(layout.data("maa"),"remote.json"),null)
-    if(!test&&remoteConfig)maaRemote=require("./maa-remote.cjs")(remoteConfig,()=>!!enabled(registry.maa))
+    if(!test&&remoteConfig)maaRemote=require("./maa/maa-remote.cjs")(remoteConfig,()=>!!enabled(registry.maa))
     if(maaRemote){
-      maaReports=require("./maa-bark.cjs").service(layout,maaRemote)
+      maaReports=require("./maa/maa-bark.cjs").service(layout,maaRemote)
       if(enabled(registry.maa))void maaReports.resume()
     }
     ipcMain.handle("fly", async (e, ...args) => {
@@ -811,7 +811,7 @@ else {
       ()=>updateLayer(false)
     );
     fitDisplay();
-    await win.loadFile(p.join(__dirname, "dist/index.html"));
+    await win.loadFile(p.join(__dirname, "../../dist/index.html"));
     fitDisplay();
     if (!test) {
       show();
@@ -845,7 +845,7 @@ else {
       if(!debounce)debounce=setTimeout(()=>{debounce=null;scan()},500);
     });
     watcher.on("error",()=>{appCache.clear();scan()});
-    if (test) require("./smoke.cjs")(win, app, { scan, install, action });
+    if (test) require("../../tests/smoke.cjs")(win, app, { scan, install, action });
   });
 }
 

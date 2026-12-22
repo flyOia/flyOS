@@ -1,8 +1,8 @@
 const p = require("path");
-const { read, sample } = require("./plugins.cjs");
+const { read, sample } = require("../src/main/plugins.cjs");
 async function check() {
   if (!process.argv[2])
-    throw Error("node check-plugin.cjs <插件目录> [--sample]");
+    throw Error("node scripts/check-plugin.cjs <插件目录> [--sample]");
   const a = read(p.resolve(process.argv[2]));
   console.log("OK", a.id, a.version, a.provider?.type || "static");
   console.table(

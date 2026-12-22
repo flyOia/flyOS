@@ -46,7 +46,7 @@ window.addEventListener("message", event => {
 })
 ```
 
-宿主使用 `plugins.cjs` 解析与采样、`widgets.tsx` 渲染、`main.cjs` 校验自定义协议与访问权限。遇到差异先核对目标发行版。
+宿主使用 `src/main/plugins.cjs` 解析与采样、`src/renderer/widgets.tsx` 渲染、`src/main/main.cjs` 校验自定义协议与访问权限。遇到差异先核对目标发行版。
 
 ## 完整应用插件
 
@@ -59,6 +59,6 @@ window.addEventListener("message", event => {
 - 声明的运行数据仍计入体积和数量，变动不改变授权摘要，不能用作启动、采样或页面入口。新增或更新程序及其他受保护文件会触发重新授权。不能修改 enabled.json 绕开确认。分层校验采用文件摘要与整包摘要。小型旧包默认沿用旧算法。
 ## 优先复用 detail
 
-在清单根级添加 "detail": "status"，同时声明 id 为 status、template 为 html 的组件，并提供包内 HTML 文件。启用后 src.tsx 会收集详情页，rail.tsx 生成导航入口，标题取组件名称。可参考 packages/dorm-ddns/manifest.json。仅新增这种页面时无需硬编码侧栏分支。
+在清单根级添加 "detail": "status"，同时声明 id 为 status、template 为 html 的组件，并提供包内 HTML 文件。启用后 src/renderer/src.tsx 会收集详情页，src/renderer/rail.tsx 生成导航入口，标题取组件名称。可参考 packages/dorm-ddns/manifest.json。仅新增这种页面时无需硬编码侧栏分支。
 
 可选 refreshEntry 指向包内 Python 脚本。宿主手动调用时传入 --trigger manual，标准输出最后一行写 JSON 结果。保持刷新只读，单独授权任何写操作。

@@ -3,8 +3,8 @@
 在仓库根目录运行。以下命令以模板 ID 为例。
 
 ~~~powershell
-node check-plugin.cjs packages/sample-status
-node check-plugin.cjs packages/sample-status --sample
+node scripts/check-plugin.cjs packages/sample-status
+node scripts/check-plugin.cjs packages/sample-status --sample
 npm run check:plugins
 ~~~
 
