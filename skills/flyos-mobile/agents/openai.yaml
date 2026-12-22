@@ -1,0 +1,4 @@
+interface:
+  display_name: "flyOS Mobile 插件接入"
+  short_description: "为 flyOS 业务插件接入手机卡片和详情页，校验资源、数据和操作权限"
+  default_prompt: "使用 $flyos-mobile 为我的 flyOS 插件接入手机看板，复用现有采样并用模拟数据验证。"

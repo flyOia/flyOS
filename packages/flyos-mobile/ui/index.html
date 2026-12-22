@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#faf8f2" />
+    <meta name="referrer" content="no-referrer" />
+    <title>flyOS 手机看板</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <svg width="0" height="0" aria-hidden="true" class="symbols">
+      <defs>
+        <symbol id="phone" viewBox="0 0 24 24">
+          <rect x="5.5" y="2" width="13" height="20" rx="3" /><path d="M11 18.5h2" />
+        </symbol>
+        <symbol id="arrow" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7" /></symbol>
+        <symbol id="reload" viewBox="0 0 24 24">
+          <path d="M20 4v6h-6M4 20v-6h6M4.5 9a8 8 0 0 1 14.8-.6L20 10M4 14l.7 1.6A8 8 0 0 0 19.5 15" />
+        </symbol>
+        <symbol id="grid" viewBox="0 0 24 24">
+          <rect x="3" y="3" width="7" height="10" rx="1.5" />
+          <rect x="14" y="3" width="7" height="5" rx="1.5" />
+          <rect x="3" y="17" width="7" height="4" rx="1.5" />
+          <rect x="14" y="12" width="7" height="9" rx="1.5" />
+        </symbol>
+        <symbol id="stack" viewBox="0 0 24 24">
+          <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5" />
+        </symbol>
+      </defs>
+    </svg>
+    <header>
+      <div class="logo">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="1" y="1" width="9" height="22" rx="2" fill="#4e6446" />
+          <rect x="12" y="1" width="11" height="10" rx="2" fill="#d87c4e" />
+          <rect x="12" y="13" width="11" height="10" rx="2" fill="#9fb48e" />
+        </svg>
+        flyOS
+      </div>
+      <span id="status" role="status">正在连接</span>
+    </header>
+    <aside id="offline" hidden>
+      <span>电脑已离线，正在重连。操作已暂停。</span>
+      <button id="retry">重连</button>
+    </aside>
+    <noscript>需要启用 JavaScript 才能使用手机看板。</noscript>
+    <main>
+      <section id="gate" class="surface" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#phone" /></svg>
+        <h1 id="gateTitle">配对手机</h1>
+        <p id="hint" role="status"></p>
+        <form id="pairForm" hidden>
+          <label for="deviceName">设备名称</label>
+          <input id="deviceName" value="我的手机" maxlength="40" required autocomplete="off" />
+          <button class="primary">确认配对</button>
+        </form>
+        <button id="check" hidden>检查登录状态</button>
+      </section>
+      <section id="board" hidden>
+        <a id="back" href="#home" hidden><svg class="icon" aria-hidden="true"><use href="#arrow" /></svg>返回</a>
+        <div class="heading">
+          <div>
+            <p id="subtitle"></p>
+            <h1 id="title"></h1>
+          </div>
+          <svg id="landscape" aria-hidden="true" viewBox="0 0 152 74">
+            <circle cx="97" cy="24" r="17" fill="#e49666" />
+            <path fill="#dae3cc" d="M8 67Q28 57 49 38T88 35L122 67Z" />
+            <path fill="#a6b796" d="M31 67Q59 60 90 44T149 67Z" />
+            <path fill="#657d5a" d="M1 67Q22 42 51 50T101 67Z" />
+            <path stroke="#4e6446" fill="none" stroke-width="1.6" stroke-linecap="round"
+              d="M26 23q5 0 7 4 2-6 8-6m7-9q4 0 6 3 1-4 5-4" />
+          </svg>
+        </div>
+        <div id="cards"></div>
+        <section id="empty" class="surface" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#stack" /></svg>
+          <h2>还没有可显示的插件</h2>
+          <p>在电脑上启用已授权的插件。添加新插件或更新插件后，请重新扫码配对。</p>
+        </section>
+        <section id="device" class="surface" hidden>
+          <h2 id="name"></h2>
+          <p>退出后，这台手机需要重新扫描电脑上的二维码才能访问看板。</p>
+          <button id="logout">退出登录</button>
+        </section>
+        <nav aria-label="看板导航">
+          <a href="#home"><svg class="icon" aria-hidden="true"><use href="#grid" /></svg>看板</a>
+          <a href="#plugins"><svg class="icon" aria-hidden="true"><use href="#stack" /></svg>插件</a>
+          <a href="#device"><svg class="icon" aria-hidden="true"><use href="#phone" /></svg>设备</a>
+        </nav>
+      </section>
+    </main>
+    <template id="card">
+      <article class="surface">
+        <div class="row">
+          <a><span class="label"></span><svg class="icon" aria-hidden="true"><use href="#arrow" /></svg></a>
+          <button class="refresh"><svg class="icon" aria-hidden="true"><use href="#reload" /></svg></button>
+        </div>
+        <small></small>
+      </article>
+    </template>
+    <dialog id="confirm" aria-labelledby="question">
+      <h2 id="question"></h2>
+      <pre id="params"></pre>
+      <div class="row">
+        <button id="cancel" autofocus>取消</button>
+        <button id="accept" class="primary">确认</button>
+      </div>
+    </dialog>
+    <p id="notice" role="status" hidden></p>
+  </body>
+</html>

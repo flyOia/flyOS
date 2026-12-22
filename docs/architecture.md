@@ -12,6 +12,9 @@ flowchart TD
   Installed -->|只读采样| Cards["卡片和详情页"]
   Dist --> Cards
   Main --> Profile["布局、授权、任务和通知"]
+  Main -->|启用后提供已授权的采样| Mobile["flyOS Mobile · 127.0.0.1"]
+  Phone["手机浏览器"] -->|HTTPS| Proxy["用户配置的专用反向代理"]
+  Proxy -->|本机 HTTP 与 SSE| Mobile
   Installed --> State["插件自己的配置和数据"]
   Main --> Pack["scripts/pack.cjs"]
   Dist --> Pack
@@ -25,14 +28,23 @@ flowchart TD
 | [src/main](../src/main) | 窗口、IPC、插件授权、定时任务、系统状态、通知、快捷启动和 Windows 辅助脚本 |
 | [src/renderer](../src/renderer) | 看板、侧栏、卡片、记事本、排序和样式 |
 | [packages](../packages) | 每个插件一个目录。清单和入口位于插件根目录，较大插件按需拆分为 app、services、ui |
-| [examples](../examples) | 静态 Hello 和只读磁盘余量示例 |
+| [examples](../examples) | 静态 Hello、只读磁盘余量、[手机步行记录](../examples/mobile-demo)和[嵌套作业采样](../examples/mobile-homework) |
 | [scripts](../scripts) · [assets](../assets) | 开发工具、通知客户端、图标源文件和发行打包 |
 | [tests](../tests) · [skills](../skills) | 桌面启动测试和 Codex 开发规范 |
 
 MAA 控制逻辑位于 [主进程适配层](../src/main/maa)，界面位于 [前端适配层](../src/renderer/maa)，[插件包](../packages/maa) 保存清单和调用外部程序的代码。当前主进程仍直接引用 MAA 授权策略，界面仍由宿主编译。普通插件优先使用清单、数据源和 HTML 详情页。
 
+## 手机看板的宿主接口和兼容性
+
+移动端需要读取宿主已有采样，并在插件停用、移除、授权改变或桌面退出时同步失效。原有后台服务只管理内置 Python 进程，普通 HTML 组件也无法提供这些生命周期事件。为此新增一个受限的[主进程适配层](../src/main/mobile.cjs)。
+
+- `scan()` 将已启用的插件交给 `sync()`。只有已安装、启用且摘要匹配随宿主提供的版本时，才加载[手机服务](../packages/flyos-mobile/services/server.cjs)。可执行模块只从宿主源码或发行包加载。未配置 HTTPS 地址时不会监听端口。
+- [桌面清单解析](../src/main/plugins.cjs)保持原有 `apiVersion` 和摘要算法，额外记录 `mobile/` 下文件的内容哈希。移动校验器核对这些哈希并缓存声明的前端文件。普通插件可省略整个目录。移动清单错误仅影响自身手机入口。
+- `sampleFor(id)` 提供桌面采样、采样时间、插件版本和独立的手动检查结果。手动检查失败也会照常更新桌面。`changed(id)` 先更新通过清单校验的移动数据缓存，再通知已授权的在线设备。手机断线不会暂停缓存更新。`resample(id, digest)` 核对启用状态后请求一次常规采样，不暴露桌面 `refreshEntry`、启动器或通用 IPC。授权和输出字段还须符合[移动端规范](../packages/flyos-mobile/docs/mobile-v1.md)。
+- 桌面主框架通过 `fly.call("mobile", arg)` 管理服务，支持 `status`、`configure`、`pair`、`cancel`、`revoke`。手机只能调用[手机端接口](mobile.md)，不能签发配对码、改配置或操作其他设备。可选的业务处理器由宿主显式注册，默认集合为空。
+
 ## 本地数据与发行
 
 - 开发版从仓库根目录的 plugins/ 加载已安装副本。packages/ 里的源码改动不会自动同步。部分插件按约定使用 data/plugins/ 下的独立目录。
 - [layout.cjs](../src/main/layout.cjs) 决定实际路径。普通模式使用 Electron userData 保存宿主状态，打包后在可执行文件旁查找 plugins/。使用 flyos.layout.json 的托管安装则从管理根目录读取 plugins/ 和 data/system/。
-- 运行 `npm run pack` 会生成 Windows 发行目录，默认目标为 release/flyOS，已有目标时会停止。可用 `npm run pack -- release/test-build` 选择新目录。打包清单只包含宿主运行文件和 Hello 示例，不会收集本机安装的插件或个人数据。确认新版本可用后再单独发布 GitHub Release。
+- 运行 `npm run pack` 会生成 Windows 发行目录，默认目标为 release/flyOS，已有目标时会停止。可用 `npm run pack -- release/test-build` 选择新目录。打包清单包含宿主运行文件、Hello 示例和受信任的 flyOS Mobile 源文件，不会自动启用手机服务或收集本机安装的插件和个人数据。确认新版本可用后再单独发布 GitHub Release。

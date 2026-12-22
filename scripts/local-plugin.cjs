@@ -13,8 +13,12 @@ for(const id of selected ? [selected] : ids) {
   if(!selected) continue
   const target = path.join(__dirname,"..","plugins",id)
   fs.mkdirSync(path.dirname(target),{recursive:true})
+  // Reserve the directory exclusively. Copy its children so cpSync never
+  // sees an existing destination, including on Node versions that reject it.
   fs.mkdirSync(target)
-  fs.cpSync(dir,target,{recursive:true,force:false,errorOnExist:true})
+  for(const entry of fs.readdirSync(dir)) {
+    fs.cpSync(path.join(dir,entry),path.join(target,entry),{recursive:true,force:false,errorOnExist:true})
+  }
   if(read(target).digest !== plugin.digest) throw Error("Copied plugin differs from source")
   fs.mkdirSync(path.join(__dirname,"..","data","plugins",id),{recursive:true})
 }

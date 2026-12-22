@@ -12,8 +12,10 @@
     "prebuild": "node scripts/icon-build.mjs",
     "precheck": "node scripts/icon-build.mjs",
     "check:plugins": "node scripts/local-plugin.cjs",
+    "check:mobile": "node scripts/check-mobile.cjs",
+    "test:mobile": "node --test tests/mobile-*.test.cjs",
     "plugin:install": "node scripts/local-plugin.cjs",
-    "test": "npm run check && npm run check:plugins && node scripts/check-plugin.cjs examples/hello --sample && node scripts/check-plugin.cjs examples/disk-free --sample && npm run build"
+    "test": "npm run check && npm run check:plugins && npm run check:mobile && npm run test:mobile && node scripts/check-plugin.cjs examples/hello --sample && node scripts/check-plugin.cjs examples/disk-free --sample && npm run build"
   },
   "devDependencies": {
     "@resvg/resvg-js": "^2.6.2",
@@ -21,6 +23,7 @@
     "@types/react-dom": "^19.3.0",
     "electron": "^39.2.7",
     "lucide-react": "^0.552.0",
+    "qrcode-generator": "^2.0.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "resedit": "^3.1.1",

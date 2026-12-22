@@ -1,6 +1,7 @@
 import {useRail,RailSettings} from "./rail";
 import {holdSort,moved,ordered,useDisplayOrder} from "./hold-sort";
 import {Notepad} from "./notepad";
+import {MobileSettings} from "./mobile";
 import {CoverEditor,useCover} from "./cover";
 import {ImagePlus} from "lucide-react";
 import React, { useState, useEffect, useRef } from "react";
@@ -28,6 +29,7 @@ import {
   Power,
   RefreshCw,
   Settings2,
+  Smartphone,
   Trash2,
   Upload,
   X,
@@ -169,6 +171,10 @@ function Desk({ boot }) {
     if(side!=="off")next[side]=entry.id;
     setLayout(next);
   }
+  const mobileEnabled = plugins.some(p => p.id === "flyos-mobile" && p.active);
+  useEffect(() => {
+    if (panel === "mobile" && !mobileEnabled) open("plugins");
+  }, [panel, mobileEnabled]);
   const hasCharger = plugins.some((p) => p.sidebar);
   const network=plugins.find(p=>p.network);
   const audioEnabled=plugins.some(p=>p.audio && p.active);
@@ -445,6 +451,7 @@ function Desk({ boot }) {
     month: "本月日历",
     library: "配置小组件",
     plugins: "插件管理",
+    mobile: "手机看板",
     settings: "设置",
     rail: "配置侧边栏",
     quota: "AI 额度设置",
@@ -596,6 +603,9 @@ function Desk({ boot }) {
                 </button>
               </>
             )}
+            {panel === "mobile" && mobileEnabled && (
+              <MobileSettings now={now.getTime()} back={() => modal("plugins")}/>
+            )}
             {panel === "plugins" && (
               <>
                 <button className="primary" onClick={() => call("import")}>
@@ -620,6 +630,11 @@ function Desk({ boot }) {
                     </small>
                     {p.active ? "停用" : p.invalid ? "校验失败" : p.problem ? "重新授权" : "启用"}
                   </button>
+                  {p.id === "flyos-mobile" && p.active && (
+                    <button className="pluginOption" onClick={() => modal("mobile")}>
+                      <Smartphone/>手机看板与配对<ChevronRight/>
+                    </button>
+                  )}
                   {p.canRevoke&&<button className="pluginOption" onClick={()=>call("revokeMaa")}><Blocks/>停用 MAA 并撤销旧授权</button>}
                   {p.service&&<button className="pluginOption" aria-pressed={p.service.active}
                     onClick={()=>call("pluginService",{id:p.id,active:!p.service.active})}>

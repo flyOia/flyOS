@@ -44,7 +44,7 @@ let win,
   registry = {},
   errors = [],
   memory = {},
-  pending = new Set(),
+  pending = new Map(),
   prev = "";
 function load(f, d) {
   try {
@@ -58,6 +58,21 @@ function write(f, v) {
   fs.renameSync(f + ".tmp", f);
 }
 let allowed = load(permissions, {});
+const mobile = require("./mobile.cjs").mobileBridge({
+  home,
+  sampleFor(id) {
+    const digest = registry[id]?.digest;
+    const latest = memory[id]?.digest === digest ? memory[id] : null;
+    const refreshing = pending.get(id)?.digest === digest;
+    return { digest, ...latest, refreshing };
+  },
+  resample(id, digest) {
+    const a = registry[id];
+    if (!enabled(a) || a.digest !== digest) throw Error("插件状态已变更");
+    // Only re-sample the approved provider. Do not expose refreshEntry or IPC.
+    void tick(id);
+  },
+});
 const bundled=require("./plugin-services.cjs");
 const aiDigest=pins["ai-quota"];
 let quotaSeconds=90;
@@ -132,9 +147,19 @@ function scan() {
     }
   }
   registry = next;
+  for (const [id, job] of pending) {
+    if (!enabled(next[id]) || next[id].digest !== job.digest) pending.delete(id);
+  }
+  for (const id of Object.keys(memory)) {
+    if (!enabled(next[id]) || next[id].digest !== memory[id].digest) delete memory[id];
+  }
   if(!enabled(registry.maa)){if(!checkingMaa||maaRetry>=3)releaseMaa()}
   else if(maaReports)void maaReports.resume();
   services?.sync(registry,enabled);
+  if (!test && !quitting) {
+    const issue = mobile.sync(registry, enabled);
+    if (issue) bad.push(issue);
+  }
   errors = bad;
   const token = JSON.stringify([
     Object.values(next).map((x) => [x.id, x.digest, allowed[x.id]]),
@@ -187,22 +212,46 @@ function list() {
     source: a.provider?.type || "static",
   }));
 }
-async function tick() {
+function beginSample(a, manual = false) {
+  const job = { digest: a.digest, manual };
+  pending.set(a.id, job);
+  mobile.changed(a.id);
+  return job;
+}
+function endSample(a, job) {
+  // A manual check can supersede an older read. A disabled or replaced
+  // plugin must not write a late result into a new installation.
+  if (pending.get(a.id) !== job) return false;
+  pending.delete(a.id);
+  return enabled(registry[a.id]) && registry[a.id].digest === job.digest;
+}
+function recordSample(a, data, refreshFailed) {
+  const cached = memory[a.id];
+  // A manual check and the subsequent desktop read have independent results.
+  // Only the mobile catalog decides which fields and attempts are usable.
+  const next = { time: Date.now(), digest: a.digest, data, refreshFailed };
+  if ((refreshFailed || data?.error) && cached?.digest === a.digest)
+    next.lastSuccess = cached.refreshFailed || cached.data?.error ? cached.lastSuccess : cached;
+  memory[a.id] = next;
+  send({ sample: a.id, data });
+  mobile.changed(a.id);
+}
+async function tick(forceId, refreshFailed = false) {
   if(quitting)return;
-  services?.sync(registry,enabled);
-  for (const a of Object.values(registry)) {
+  if (!forceId) services?.sync(registry,enabled);
+  for (const a of forceId ? [registry[forceId]] : Object.values(registry)) {
     if (!enabled(a) || pending.has(a.id)) continue;
     const cached = memory[a.id];
     if (
-      cached?.digest === a.digest &&
+      a.id !== forceId && cached?.digest === a.digest &&
       Date.now() - cached.time < (a.id==="charger-monitor" && hasCharger()?30:a.meta?.quotaInterval?quotaSeconds:a.interval) * 1000
     )
       continue;
-    pending.add(a.id);
+    const job = beginSample(a);
     (async () => {
       let data;
       try {
-        data=await plugins.sample(bundled.provider(a));
+        data = a.id === "flyos-mobile" ? mobile.summary() : await plugins.sample(bundled.provider(a));
       } catch (e) {
         data = { error: String(e.message).slice(-180) };
         fs.appendFileSync(
@@ -210,11 +259,7 @@ async function tick() {
           new Date().toISOString() + " " + a.id + " " + data.error + "\n",
         );
       }
-      pending.delete(a.id);
-      if (enabled(registry[a.id]) && registry[a.id].digest === a.digest) {
-        memory[a.id] = { time: Date.now(), digest: a.digest, data };
-        send({ sample: a.id, data });
-      }
+      if (endSample(a, job)) recordSample(a, data, refreshFailed);
     })();
   }
 }
@@ -229,6 +274,8 @@ async function approve(a) {
       a.layered ? "完整应用 · "+a.all.length+" 个文件 · "+(a.size/1048576).toFixed(1)+" MiB" : "",
       a.problem,
       a.id==="maa"?"MAA 状态策略 v2 · 仅允许校验后的任务日期、窗口、公告、统计及指定日志变化。执行配置、资源与程序更新需要重新确认。":a.runtimeFiles?.length ? "以下可写数据不参与授权校验，请确认不含脚本或指令："+a.runtimeFiles.join("、") : "",
+      a.id === "flyos-mobile" ? "配置后会在本机回环地址启动手机看板，已配对设备可通过你配置的 HTTPS 入口访问已授权插件。" : "",
+      a.mobileHashes?.has(p.join("mobile", "manifest.json")) ? "此插件提供手机页面。配对时可单独授权其数据和操作。" : "",
       a.provider?.type === "python"
         ? "Python 脚本将以当前用户权限运行，可访问文件与网络。仅启用你信任的代码。"
         : a.provider?.url || "本地静态内容",
@@ -508,6 +555,8 @@ async function action(op, arg) {
       return daily.edit(arg);
     case "dailyList":
       return daily.list();
+    case "mobile":
+      return mobile.command(arg);
     case "pluginService": {
       const a=registry[arg.id];
       if(!enabled(a)||!services)throw Error("插件未启用");
@@ -631,10 +680,12 @@ async function action(op, arg) {
       );
     }
     case "refresh": {
-      delete memory[arg];
       scan();
       const a = registry[arg];
-      if (enabled(a) && a.refreshEntry) {
+      if (!enabled(a)) return;
+      if (a.refreshEntry) {
+        if (pending.get(a.id)?.manual) return { ok: false, error: "正在刷新" };
+        const job = beginSample(a, true);
         const run = require("node:util").promisify(require("node:child_process").execFile);
         let result;
         try {
@@ -651,11 +702,10 @@ async function action(op, arg) {
           }
           result = parsed || { ok: false, error: e.killed || e.code === "ETIMEDOUT" ? "只读检查超时" : "只读检查启动失败" };
         }
-        delete memory[arg];
-        tick();
+        if (endSample(a, job)) tick(a.id, result?.ok === false);
         return result;
       }
-      tick();
+      tick(a.id);
       return;
     }
     case "stats":
@@ -692,6 +742,7 @@ else {
     daily?.audit("调度器退出");clearInterval(dailyTimer);
     quick?.close();
     services?.close();
+    mobile.close();
     desktopEvents?.close();
     alerts?.close();
     require("./sensors.cjs").close();

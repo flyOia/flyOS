@@ -1,0 +1,114 @@
+const { readMobile, projectData } = require("./manifest.cjs");
+
+// Only the host can register concrete, trusted business adapters. A manifest
+// cannot turn a URL, a Python file or an Electron IPC method into an action.
+function createCatalog(sampleFor, handlers) {
+  let entries = new Map();
+  let issues = [];
+
+  function actionsFor({ id, mobile }) {
+    return mobile.actions.filter(action => typeof handlers.get(id + ":" + action) === "function");
+  }
+
+  function sync(enabledPlugins) {
+    const next = new Map();
+    issues = [];
+    for (const plugin of enabledPlugins) {
+      const { id, name, digest } = plugin;
+      if (!plugin.mobileHashes?.size) continue;
+      if (entries.get(id)?.digest === digest) {
+        next.set(id, entries.get(id));
+        continue;
+      }
+      try {
+        const mobile = readMobile(plugin);
+        if (!mobile) continue;
+        next.set(id, { id, name, digest, mobile });
+      } catch (error) {
+        issues.push(id + " · " + error.message);
+      }
+    }
+    entries = next;
+    for (const id of entries.keys()) update(id);
+  }
+
+  function authorize(grants) {
+    if (!Array.isArray(grants) || !grants.length || grants.length > entries.size)
+      throw Error("请至少选择一个已启用的移动插件");
+    const ids = new Set();
+    return grants.map(({ id, digest, actions }) => {
+      const entry = entries.get(id);
+      if (!entry || entry.digest !== digest || ids.has(id) || !Array.isArray(actions)
+          || !actions.every(action => actionsFor(entry).includes(action)))
+        throw Error("授权范围无效，请重新选择插件和操作");
+      ids.add(id);
+      return { id, digest: entry.digest, actions: [...new Set(actions)] };
+    });
+  }
+
+  function access(device, id) {
+    const entry = entries.get(id);
+    const grant = device.grants.find(g => g.id === id);
+    if (!entry || entry.digest !== grant?.digest) return null;
+    return { ...entry, actions: actionsFor(entry).filter(a => grant.actions.includes(a)) };
+  }
+
+  function reading({ id, digest, mobile, reading: previous }) {
+    const sample = sampleFor(id);
+    if (!sample || sample.digest !== digest)
+      return { data: null, updatedAt: null, status: "waiting" };
+    const history = { data: previous?.data ?? null, updatedAt: previous?.updatedAt ?? null };
+    // A desktop read can succeed without containing any usable mobile fields.
+    // Use the host fallback only when this version has no valid projection yet.
+    let failed = !!(sample.refreshFailed || sample.data?.error);
+    const source = failed ? (history.data ? null : sample.lastSuccess) : sample;
+    if (source?.digest === digest && source.data && !source.data.error) {
+      const data = projectData(mobile.fields, source.data);
+      if ((mobile.fields.length && !Object.keys(data).length) ||
+          Buffer.byteLength(JSON.stringify(data)) > 262144) failed = true;
+      else {
+        history.data = data;
+        history.updatedAt = source.time;
+      }
+    }
+    if (sample.refreshing) return { ...history, status: "refreshing" };
+    if (failed) return history.data
+      ? { ...history, status: "stale", error: "刷新失败，当前为历史数据" }
+      : { ...history, status: "error", error: "数据暂不可用" };
+    return { ...history, status: history.data ? "ready" : "waiting" };
+  }
+
+  function update(id) {
+    const entry = entries.get(id);
+    if (!entry) return false;
+    entry.reading = reading(entry);
+    return true;
+  }
+
+  function snapshot(device) {
+    const plugins = [];
+    for (const grant of device.grants) {
+      const entry = access(device, grant.id);
+      if (!entry) continue;
+      const { id, name, digest, mobile, actions } = entry;
+      const url = file => file ? "/p/" + id + "/" + file : null;
+      plugins.push({
+        id, name, digest, actions, page: url(mobile.page), widget: url(mobile.widget),
+        ...entry.reading,
+      });
+    }
+    return { device: { id: device.id, name: device.name }, plugins };
+  }
+
+  return {
+    sync, update, access, snapshot, authorize,
+    status: () => ({
+      issues,
+      plugins: Array.from(entries.values(), entry => ({
+        id: entry.id, name: entry.name, digest: entry.digest, actions: actionsFor(entry),
+      })),
+    }),
+  };
+}
+
+module.exports = { createCatalog };

@@ -28,7 +28,7 @@ function files(dir, prefix = "", list = [], strict=false) {
 function fingerprint(st){
   return [st.dev,st.ino,st.size,st.mtimeNs,st.ctimeNs].join("/");
 }
-function feed(h,f,expected){
+function feed(h,f,expected,copyHash){
   const fd=fs.openSync(f,"r");
   try{
     let remaining=Number(expected.size);
@@ -36,6 +36,7 @@ function feed(h,f,expected){
       const count=fs.readSync(fd,block,0,Math.min(remaining,block.length),null);
       if(!count)throw Error("校验时文件被截断");
       h.update(block.subarray(0,count));
+      copyHash?.update(block.subarray(0,count));
       remaining-=count;
     }
     if(fingerprint(fs.fstatSync(fd,{bigint:true}))!==fingerprint(expected))throw Error("插件正在更新，请稍后刷新");
@@ -60,6 +61,9 @@ function digestFiles(dir,all,manifest){
     ignored.clear();
   }
   const parts=Object.create(null);
+  // Record the bytes actually covered by desktop approval. The mobile service
+  // checks these hashes before caching any independently read web resources.
+  const mobileHashes=new Map();
   let size=0;
   const entries=all.map(k=>{
     const f=p.join(dir,k), st=fs.lstatSync(f,{bigint:true});
@@ -85,7 +89,13 @@ function digestFiles(dir,all,manifest){
     }
     if(ignored.has(k))continue;
     h.update(JSON.stringify([strict?k.split(p.sep).join("/"):k,Number(st.size)]));
-    if(!layered){feed(h,f,st);continue}
+    const mobile=k.startsWith("mobile"+p.sep);
+    if(!layered){
+      const copyHash=mobile?hash():null;
+      feed(h,f,st,copyHash);
+      if(mobile)mobileHashes.set(k,copyHash.digest("hex"));
+      continue;
+    }
     const stamp=fingerprint(st);
     let record=previous?.get(k);
     if(!record||record.stamp!==stamp){
@@ -94,13 +104,14 @@ function digestFiles(dir,all,manifest){
     }
     if(strict)parts[k.split(p.sep).join("/")]=record.digest.toString("hex");
     next.set(k,record);
+    if(mobile)mobileHashes.set(k,record.digest.toString("hex"));
     h.update(record.digest);
   }
   if(layered){
     fileCache.set(key,next);
     if(fileCache.size>32)fileCache.delete(fileCache.keys().next().value);
   }else fileCache.delete(key);
-  return {digest:h.digest("hex"),size,layered,ignored,parts};
+  return {digest:h.digest("hex"),size,layered,ignored,parts,mobileHashes};
 }
 function local(url) {
   const u = new URL(url);
@@ -123,7 +134,7 @@ function read(dir) {
   }
   const all=files(dir,"",[],strict),index=new Set(all);
   if(!index.has("manifest.json"))throw Error("缺少 manifest.json");
-  const {digest,size,layered,ignored,parts}=digestFiles(dir,all,m);
+  const {digest,size,layered,ignored,parts,mobileHashes}=digestFiles(dir,all,m);
   if(raw!==inline(p.join(dir,"manifest.json"),"utf8"))throw Error("插件清单正在更新");
   const file = (k) => {
     if (typeof k !== "string" || p.isAbsolute(k) || /[:\x00]/.test(k) || (strict && (k.includes("\\") || k.split("/").some(v=>!v||v==="."||v==="..") || policy.kind(k))) || !index.has(p.normalize(k)) || ignored.has(p.normalize(k)) || k.split(/[\\/]/).includes(".."))
@@ -200,7 +211,7 @@ function read(dir) {
     id: m.id,
     name: m.name,
     version: String(m.version || "1"),
-    digest, size, layered, parts, runtimeFiles:[...ignored],
+    digest, size, layered, parts, mobileHashes, runtimeFiles:[...ignored],
     icon,
     widgets,
     provider: a,

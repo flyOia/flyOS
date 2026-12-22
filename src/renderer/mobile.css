@@ -1,0 +1,131 @@
+.mobileSettings,
+.mobileSettings :is(section, form, .mobileCode, .mobileDevice) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+.mobileSettings {
+  flex: none;
+  gap: 16px;
+}
+.mobileSettings section {
+  padding-top: 16px;
+  border-top: 1px solid var(--edge);
+}
+.mobileSettings section:empty {
+  display: none;
+}
+.mobileSettings h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+.mobileSettings small {
+  display: block;
+  font-size: 13px;
+}
+.mobileSettings button {
+  flex: none;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  font-size: 14px;
+  background: var(--soft);
+}
+.mobileSettings button:not(:disabled):hover {
+  filter: brightness(.94);
+}
+.mobileSettings button.primary {
+  padding: 12px;
+  font-size: 15px;
+}
+.mobileSettings svg {
+  width: 17px;
+  height: 17px;
+}
+.mobileSettings .mobileActions,
+.mobileSettings .mobileCheck {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.mobileSettings .mobileActions > :last-child,
+.mobileSettings .mobileCheck small {
+  margin-left: auto;
+}
+.mobileSettings .mobileOnline {
+  color: #43613b;
+}
+.mobileOnline::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: #63885c;
+}
+.mobileSettings form label {
+  font-size: 14px;
+  font-weight: 500;
+}
+.mobileSettings input:not([type="checkbox"]) {
+  width: 100%;
+  margin-top: 6px;
+  padding: 12px;
+}
+.mobileSettings code {
+  user-select: text;
+}
+.mobileSettings .mobileCheck {
+  padding: 8px 10px;
+  cursor: pointer;
+  background: var(--soft);
+}
+.mobileSettings .mobileAction {
+  margin-left: 25px;
+  font-size: 14px;
+  background: transparent;
+}
+.mobileSettings input[type="checkbox"] {
+  flex: none;
+  margin: 0;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  accent-color: var(--accent);
+}
+.mobileSettings .mobileCode {
+  justify-items: center;
+  text-align: center;
+}
+.mobileCode img {
+  max-width: min(100%, 280px);
+  image-rendering: pixelated;
+}
+.mobileCode strong {
+  color: var(--accent);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.mobileSettings .mobileDevice {
+  gap: 5px;
+}
+.mobileDevice + .mobileDevice {
+  padding-top: 10px;
+  border-top: 1px solid var(--edge);
+}
+.mobileSettings .mobileWarning {
+  padding: 10px 12px;
+  color: #8a3927;
+  background: #f9eee8;
+  border-radius: 8px;
+  font-size: 14px;
+}
+.mobileSettings summary {
+  cursor: pointer;
+}

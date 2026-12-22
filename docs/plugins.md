@@ -1,9 +1,10 @@
 # 选择插件
 
-[packages](../packages) 收录 9 个独立插件的源码。只安装需要的包。下表区分了卡片可以展示的内容和需要额外接入的功能。
+[packages](../packages) 收录 10 个独立插件的源码。只安装需要的包。下表区分了卡片可以展示的内容和需要额外接入的功能。
 
 | 插件 | 用途 | 使用条件与限制 |
 | --- | --- | --- |
+| [flyOS Mobile](../packages/flyos-mobile) | 手机扫码配对、查看卡片和详情页、接收更新 | 使用随宿主提供的版本，需专用 HTTPS 入口和已接入的业务插件。见[配置与示例](mobile.md) |
 | [Codex](../packages/codex) | 查看 Codex 用量额度 | 读取当前用户的本地会话日志。需要存在可解析的额度记录 |
 | [DeepSeek](../packages/deepseek) | 查看 Harness 用量、周额度和任务完成提醒 | 需要 DeepSeek Harness。余额查询使用本机授权，可按 [quota.py](../packages/deepseek/quota.py) 的说明关闭。提醒需运行监听器 |
 | [AI 额度](../packages/ai-quota) | 将多种 AI 服务的额度汇总到同一面板 | 提供面板和余额适配源码，汇总视图需接入宿主。只看单项时可先安装上面对应的插件 |

@@ -1,0 +1,19 @@
+{
+  "apiVersion": 1,
+  "id": "mobile-demo",
+  "name": "步行记录",
+  "version": "1.0",
+  "provider": {
+    "type": "static",
+    "data": {
+      "value": 6420,
+      "unit": "步",
+      "note": "示例数据 · 今日目标 8,000 步",
+      "goal": 8000,
+      "week": [5900, 8210, 6320, 9130, 7550, 10880, 6420]
+    }
+  },
+  "widgets": [
+    { "id": "today", "name": "今日步数", "template": "metric", "size": "2x2" }
+  ]
+}
