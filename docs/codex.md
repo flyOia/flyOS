@@ -16,3 +16,9 @@ Copy-Item -LiteralPath './skills/flyos-plugin' -Destination $target -Recurse
 在仓库中开启新的 Codex 会话，试试下面的请求。
 
 > 使用 $flyos-plugin 在 packages/sample-status 中创建一个静态列表插件，显示两条示例待办。运行清单检查和示例采样，不安装到我的看板。
+
+## 手机插件
+
+可按需使用 [$flyos-mobile](../skills/flyos-mobile/SKILL.md)。按上面的安装步骤将源目录和目标名称都换成 `flyos-mobile`。它从当前仓库读取[移动端规范 v1](../packages/flyos-mobile/docs/mobile-v1.md)和 [JSON Schema](../packages/flyos-mobile/schemas/mobile.schema.json)。运行看板无需安装此 Skill。
+
+> 使用 $flyos-mobile 给 packages/sample-status 增加手机卡片和详情页。只显示待办数量，用模拟采样验证，保留桌面行为。

@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:flyos:mobile:v1",
+  "title": "flyOS Mobile v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "fields"],
+  "anyOf": [{ "required": ["page"] }, { "required": ["widget"] }],
+  "$defs": {
+    "entry": {
+      "type": "string",
+      "description": "相对 mobile/public/ 的 HTML 入口",
+      "pattern": "^[a-zA-Z0-9_-]{1,64}\\.html$"
+    }
+  },
+  "properties": {
+    "apiVersion": { "const": 1 },
+    "page": { "$ref": "#/$defs/entry" },
+    "widget": { "$ref": "#/$defs/entry" },
+    "assets": {
+      "type": "array",
+      "description": "声明在 HTML 中通过 {{asset:assets/文件名}} 引用的前端资源",
+      "uniqueItems": true,
+      "maxItems": 32,
+      "items": {
+        "type": "string",
+        "maxLength": 160,
+        "pattern": "^assets/(?:[a-zA-Z0-9_-]{1,48}/){0,4}[a-zA-Z0-9_-]{1,64}\\.(?:css|js|png|jpg|jpeg|webp)$"
+      }
+    },
+    "fields": {
+      "type": "array",
+      "description": "允许投影的采样顶层字段。静态介绍页可用空数组",
+      "uniqueItems": true,
+      "maxItems": 32,
+      "items": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,47}$" }
+    },
+    "actions": {
+      "type": "array",
+      "description": "仅 maa 可声明 setStage，仅 charger-monitor 可声明 reserve",
+      "uniqueItems": true,
+      "maxItems": 1,
+      "items": { "enum": ["setStage", "reserve"] }
+    }
+  }
+}

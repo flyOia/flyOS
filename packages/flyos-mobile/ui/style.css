@@ -1,0 +1,178 @@
+:root {
+  --paper: #faf8f2;
+  --ink: #25362a;
+  --muted: #697268;
+  --green: #4e6446;
+  --line: #e7e7dc;
+  --tint: #edf1e6;
+  --rust: #914822;
+  --gutter: clamp(14px, 4.6vw, 24px);
+  font: 16px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  color: var(--ink);
+  background: var(--paper);
+  -webkit-text-size-adjust: 100%;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body {
+  margin: 0 auto;
+  max-width: 640px;
+  padding: calc(16px + env(safe-area-inset-top)) max(var(--gutter), env(safe-area-inset-right))
+           calc(110px + env(safe-area-inset-bottom)) max(var(--gutter), env(safe-area-inset-left));
+  overflow-wrap: anywhere;
+}
+button, input, a {
+  font: inherit;
+  color: inherit;
+  text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+button, input {
+  border: 0;
+  border-radius: 13px;
+  min-height: 46px;
+  padding: 10px 16px;
+  background: var(--tint);
+}
+button, a[href] { cursor: pointer }
+button:active, a[href]:active { opacity: .68 }
+button:disabled { opacity: .45; cursor: default }
+:focus-visible { outline: 3px solid #bf6b36; outline-offset: 2px }
+button.primary { background: var(--green); color: white; font-weight: 600 }
+.symbols { position: absolute }
+.icon {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+h1, h2, p { margin: 0 }
+h1 { font-size: clamp(26px, 7.6vw, 32px); letter-spacing: -.03em; line-height: 1.25 }
+h2 { font-size: 19px }
+header, .row, .heading, #offline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+header { min-height: 36px }
+.logo { display: flex; align-items: center; gap: 8px; font: 700 23px/1 system-ui; letter-spacing: -.055em }
+.logo svg { width: 23px; height: 23px }
+#status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: #edece5;
+  color: #655f52;
+  border-radius: 20px;
+  font-size: 13px;
+  padding: 5px 11px;
+}
+#status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor }
+#status[data-state="online"] { color: #3f633a; background: #e5eedc }
+#status[data-state="offline"], #offline { color: var(--rust); background: #fcebdc }
+#offline {
+  position: sticky;
+  top: env(safe-area-inset-top);
+  z-index: 1;
+  font-size: 14px;
+  border-radius: 14px;
+  margin-top: 14px;
+  padding: 2px 4px 2px 14px;
+}
+#offline button { flex: none; background: transparent; font-weight: 600 }
+.heading { margin: 28px 0 22px }
+#subtitle { color: var(--muted); font-size: 14px; margin-bottom: 4px }
+#landscape { flex: none; width: min(42%, 152px) }
+#back { display: inline-flex; align-items: center; font-size: 15px; color: var(--green); min-height: 44px; margin-top: 12px }
+#back .icon { transform: rotate(180deg); width: 17px }
+#back:not([hidden]) + .heading { margin-top: 8px }
+.surface {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 21px;
+  box-shadow: 0 4px 14px #38432805, 0 1px 2px #38432805;
+  overflow: hidden;
+}
+#cards { display: grid; gap: 15px; grid-template-columns: minmax(0, 1fr) }
+article { padding: 8px 0 12px }
+article .row { padding: 0 10px 0 17px }
+article a { display: flex; flex: 1; align-items: center; gap: 4px; min-height: 44px; font-size: 18px; font-weight: 600 }
+article a .icon { width: 16px; color: var(--muted) }
+article a:not([href]) .icon { display: none }
+.refresh { flex: none; width: 44px; padding: 0; background: transparent; color: var(--green); display: grid; place-items: center }
+.refresh .icon { width: 20px }
+article small { display: block; color: var(--muted); font-size: 13px; padding: 0 17px 2px; font-variant-numeric: tabular-nums }
+article a small { padding: 0; font-weight: 400 }
+article small.error { color: var(--rust) }
+iframe { display: block; width: 100%; border: 0; margin-top: 10px }
+iframe:not([height]) { height: 186px }
+iframe.detail:not([height]) { height: 60vh; height: 60svh }
+iframe[inert] { pointer-events: none; opacity: .65 }
+#gate, #empty, #device { padding: 28px 22px }
+#gate { margin-top: clamp(24px, 12vh, 110px) }
+#empty { text-align: center }
+.surface > .icon { width: 32px; height: 32px; color: var(--green); margin-bottom: 16px }
+.surface p { color: var(--muted); line-height: 1.7; margin-top: 12px }
+.surface > button, form { margin-top: 24px; width: 100% }
+form { display: grid; gap: 10px }
+form input { min-width: 0; background: var(--paper); border: 1px solid var(--line) }
+form button { margin-top: 8px }
+#logout { color: var(--rust); background: #fff1e7 }
+nav {
+  position: fixed;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(100%, 640px);
+  display: flex;
+  z-index: 1;
+  padding: 8px 0 calc(8px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+  background: #fffefa;
+}
+nav a {
+  flex: 1;
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  font-size: 13px;
+  color: var(--muted);
+  padding: 4px;
+}
+nav a[aria-current] { color: var(--green); font-weight: 700 }
+nav a[aria-current] svg { stroke-width: 2.3; background: #e3ecd9; border-radius: 20px; box-shadow: 0 0 0 4px #e3ecd9 }
+dialog {
+  border: 0;
+  color: inherit;
+  padding: 22px;
+  width: min(92vw, 420px);
+  border-radius: 22px;
+}
+dialog::backdrop { background: #1d2a215c }
+dialog button { flex: 1 }
+pre { white-space: pre-wrap; overflow: auto; max-height: 40vh; padding: 12px; background: var(--paper); border-radius: 12px }
+#notice {
+  position: fixed;
+  bottom: calc(96px + env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(90vw, 480px);
+  padding: 12px 18px;
+  background: #303e31;
+  color: white;
+  font-size: 14px;
+  border-radius: 16px;
+  z-index: 2;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .refresh:is([aria-busy], .refreshing) svg { animation: spin 1s linear infinite }
+  @keyframes spin { to { transform: rotate(360deg) } }
+}

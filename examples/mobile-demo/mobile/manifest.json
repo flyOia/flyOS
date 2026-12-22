@@ -1,0 +1,7 @@
+{
+  "apiVersion": 1,
+  "widget": "widget.html",
+  "page": "index.html",
+  "assets": ["assets/walk.css", "assets/walk.js"],
+  "fields": ["value", "goal", "week"]
+}

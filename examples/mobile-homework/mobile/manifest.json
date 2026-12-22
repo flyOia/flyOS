@@ -1,0 +1,5 @@
+{
+  "apiVersion": 1,
+  "widget": "widget.html",
+  "fields": ["pendingCount", "dueInHours"]
+}

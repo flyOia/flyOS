@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>今日步数</title>
+  <link rel="stylesheet" href="{{asset:assets/walk.css}}">
+  <script defer src="{{asset:assets/walk.js}}"></script>
+</head>
+<body>
+  <main>
+    <div class="row">
+      <section>
+        <small>今日步数 · 模拟数据</small>
+        <h1><span id="steps">—</span> 步</h1>
+        <small>目标 <span id="goal">—</span> 步</small>
+      </section>
+      <div class="ring">
+        <svg viewBox="0 0 100 100" aria-hidden="true">
+          <circle cx="50" cy="50" r="43" />
+          <circle id="arc" cx="50" cy="50" r="43" pathLength="100" stroke-dasharray="0 100" />
+        </svg>
+        <strong id="percent">—</strong>
+      </div>
+    </div>
+    <footer>
+      <small id="feedback" role="status">等待读取</small>
+      <button id="open" type="button">近 7 天明细 →</button>
+    </footer>
+  </main>
+</body>
+</html>

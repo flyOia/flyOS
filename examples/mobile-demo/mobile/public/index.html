@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>近 7 天步行记录</title>
+  <link rel="stylesheet" href="{{asset:assets/walk.css}}">
+  <script defer src="{{asset:assets/walk.js}}"></script>
+</head>
+<body>
+  <main>
+    <small>近 7 天累计 · 模拟数据</small>
+    <h1><span id="total">—</span> 步</h1>
+    <p id="summary"></p>
+    <ol id="chart" aria-label="每日步数"></ol>
+    <small><i class="dot"></i> 达成目标 <i class="dot low"></i> 低于目标</small>
+    <footer>
+      <small id="feedback" role="status">等待读取</small>
+      <button id="refresh" type="button" disabled>刷新数据</button>
+    </footer>
+  </main>
+</body>
+</html>

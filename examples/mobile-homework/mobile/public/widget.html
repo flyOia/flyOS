@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>未交作业</title>
+<style>
+  body { margin: 0; padding: 10px 17px 14px; font: 15px/1.5 system-ui, sans-serif; color: #25362a }
+  strong { font-size: 34px; margin-right: 6px; font-variant-numeric: tabular-nums }
+  p { margin: 6px 0 0; color: #667265 }
+  small { color: #667265 }
+</style>
+<small>未交作业 · 模拟数据</small>
+<div><strong id="count">—</strong>项</div>
+<p id="next">等待电脑采样</p>
+<script>
+  window.addEventListener("message", event => {
+    if (event.source !== parent || event.data?.type !== "fly:data") return;
+    const { data } = event.data;
+    const count = data?.pendingCount;
+    const hours = data?.dueInHours?.[0];
+    document.getElementById("count").textContent = count ?? "—";
+    document.getElementById("next").textContent = count == null ? "暂无数据"
+      : count === 0 ? "作业已全部提交"
+      : hours == null ? "未设置截止时间" : "最近一项将在 " + hours + " 小时后截止";
+  });
+  new ResizeObserver(() => parent.postMessage({ type: "fly:resize", height: document.body.offsetHeight }, "*"))
+    .observe(document.body);
+</script>
+</html>

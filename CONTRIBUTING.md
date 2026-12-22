@@ -27,7 +27,7 @@ git commit -m "Add example widget"
 git push -u origin HEAD
 ```
 
-新文件请逐个用 git add 加入。`npm run check` 通过根目录的 [tsconfig.json](tsconfig.json) 检查 src/ 和 packages/ 下的 TypeScript，包括尚未接入宿主的插件界面。`npm run check:plugins` 校验插件目录和清单。`npm test` 依次运行以上两项检查、两个示例采样和前端构建。涉及窗口或目录变更时，用 npm start 检查实际页面；涉及打包时额外运行 npm run pack。请勿对未审查的插件执行采样。
+新文件请逐个用 git add 加入。`npm run check` 通过根目录的 [tsconfig.json](tsconfig.json) 检查 src/ 和 packages/ 下的 TypeScript，包括尚未接入宿主的插件界面。`npm run check:plugins` 校验插件目录和清单。`npm test` 依次运行以上两项检查、移动清单校验、[手机看板无窗口测试](docs/mobile.md)、两个示例采样和前端构建。涉及窗口或目录变更时，用 npm start 检查实际页面。涉及打包时额外运行 npm run pack。请勿对未审查的插件执行采样。
 
 向 main 提交 PR，写明关联 Issue、可复现的验证步骤和未验证项。部分实现写 `Refs #1`，全部完成才使用自动关闭关键词。评审后合并。同步主线时在自己的分支执行 `git fetch origin` 和 `git merge origin/main`，不要强推共享分支。
 

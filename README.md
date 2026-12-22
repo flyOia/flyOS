@@ -4,7 +4,7 @@
 
 用 Vibe Coding 写了十个小工具，查额度要开终端，压缩图片要翻文件夹，下载进度还在另一个浏览器标签页里。用 flyOS 可以把这些入口、数字和任务提醒放在同一页，常驻副屏。
 
-**当前为开发预览版**，从源码运行。宿主提供卡片、快捷启动、任务和通知。9 个插件按需安装，部分原生集成仍需单独开发或配置。
+**当前为开发预览版**，从源码运行。宿主提供卡片、快捷启动、任务和通知。10 个插件按需安装，部分原生集成仍需单独开发或配置。
 
 [快速运行](#运行看板) · [第一个插件](docs/first-plugin.md) · [插件目录](docs/plugins.md) · [Codex Skill](docs/codex.md) · [架构图](docs/architecture.md) · [开发进度](docs/roadmap.md) · [参与协作](CONTRIBUTING.md)
 
@@ -39,7 +39,7 @@ npm start
 
 你决定**数据从哪来、工具做什么**。flyOS 负责读取插件清单、管理启用和授权、定时取数、渲染通用卡片、保存布局和组织导航。用标准卡片时，只要准备一份 `manifest.json` 和数据源，无需为每个脚本再写一套 Electron 窗口或 React 界面。
 
-普通卡片只读数据。已有网页可以直接作为网址打开；要嵌进看板，则需适配 HTML 沙箱。需要控制硬件、启动常驻服务或调用原生接口时，还要在宿主侧接入相应能力。仓库里的 [9 个插件](packages) 可以按需选用，也可以当作开发参考。
+普通卡片只读数据。已有网页可以直接作为网址打开，要嵌进看板则需适配 HTML 沙箱。需要控制硬件、启动常驻服务或调用原生接口时，还要在宿主侧接入相应能力。仓库里的 [10 个插件](packages) 可以按需选用，也可以当作开发参考。
 
 ## 看板能做什么
 
@@ -50,9 +50,10 @@ npm start
 | 查看日期、安排任务 | 侧栏可查看月历。在「每日任务」中选本机文件和启动时间，查看上次运行状态或暂停任务。调度依赖宿主运行 |
 | 随手记文字、查看小日志 | 搜索「记事本」，新建、查找、替换或保存文本。支持打开 1 MiB 以内的 TXT、MD、LOG、CSV 文件 |
 | 在桌面查看服务状态 | 在「插件管理」启用插件，再配置首页小组件。部分插件还有侧栏详情页 |
+| 在手机上查看已授权的卡片 | 按[手机看板指南](docs/mobile.md)安装 flyOS Mobile，配置 HTTPS 入口，用手机扫码配对。可先试用[步行记录示例](examples/mobile-demo) |
 | 接收本机任务提醒 | 本地工具可通过 [scripts/notify.py](scripts/notify.py) 提交通知。用 `python scripts/notify.py --help` 查看参数 |
 
-记事本、快捷启动、月历、任务调度和通知随宿主提供。手机看板、远程控制面板和 GitHub 插件市场尚未提供。当前版本通过本地目录安装插件。
+记事本、快捷启动、月历、任务调度和通知随宿主提供。手机看板仅显示已接入[移动端规范 v1](packages/flyos-mobile/docs/mobile-v1.md)的插件，电脑退出后停止服务。当前版本通过本地目录安装插件，GitHub 插件市场尚未提供。
 
 ## 开发插件
 
@@ -74,4 +75,4 @@ npm start
 
 采用 [MIT + No Claude (MITNC-1.0)](LICENSE)，对 Anthropic 等指定主体有限制。请在使用和分发前阅读许可全文。[许可原文来源](https://github.com/the-shop/mitnc)
 
-第三方源文件保留各自许可，详见 [SoundRelay 声明](packages/soundswitch/services/mixer/NOTICE.txt)。
+第三方源文件保留各自许可，详见 [SoundRelay 声明](packages/soundswitch/services/mixer/NOTICE.txt)和 [qrcode-generator 许可](assets/qrcode-generator-LICENSE.txt)。

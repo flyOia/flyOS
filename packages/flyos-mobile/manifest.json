@@ -1,0 +1,14 @@
+{
+  "apiVersion": 1,
+  "id": "flyos-mobile",
+  "name": "flyOS Mobile",
+  "version": "1.0.0",
+  "provider": {
+    "type": "static",
+    "interval": 10,
+    "data": { "label": "手机看板", "note": "在插件管理中配置手机配对" }
+  },
+  "widgets": [
+    { "id": "devices", "name": "手机看板", "template": "metric", "size": "2x2" }
+  ]
+}
