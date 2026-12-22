@@ -1,0 +1,38 @@
+body dialog.flyNote[open] {
+  position:static; margin:0; padding:0; border:0; width:100%; height:100%; min-height:180px;
+  display:flex; flex-direction:column; gap:7px; box-sizing:border-box; overflow:auto;
+  background:#fffefa; color:#323330; font:14px "Microsoft YaHei UI",sans-serif; text-align:left;
+  user-select:text; -webkit-app-region:no-drag; container-type:inline-size;
+}
+body dialog.flyNote:modal {position:fixed;inset:0;margin:auto;width:85vw;height:82vh;max-width:1100px;
+  padding:22px;border:1px solid #deded5;border-radius:14px;box-shadow:0 16px 60px #3332}
+dialog.flyNote::backdrop {background:#24272060}
+body .flyNote :is(.noteTools,.noteFind>div,.noteStatus){display:flex;align-items:center;gap:4px;flex:none}
+body .flyNote .noteTools strong {font-size:14px;font-weight:500;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body .flyNote :is(.noteTools,.noteFind) button {display:grid;place-items:center;flex:none;min-width:28px;
+  height:28px;padding:0 5px;background:transparent;border:none;border-radius:5px;color:#55594f;font-size:13px;cursor:pointer}
+body .flyNote :is(.noteTools,.noteFind) button:is(:hover,[aria-pressed=true]){background:#e9eee5;color:#52634f}
+body .flyNote button svg{width:17px;height:17px}
+body .flyNote .noteFind input,body .flyNote textarea {border:1px solid #deded5;background:#fffefa;box-sizing:border-box;
+  color:inherit;outline:none;flex:1;min-width:0;width:100%;user-select:text;letter-spacing:normal;border-radius:6px}
+body .flyNote .noteFind input {padding:4px 9px;font-size:14px;height:29px}
+body .flyNote .noteFind>div+div{margin-top:5px}
+body dialog.flyNote textarea{min-height:85px;resize:none;padding:10px 12px;font:16px/1.7 Consolas,"Microsoft YaHei UI",monospace;
+  tab-size:4;scrollbar-width:thin;overflow:auto;overflow-wrap:normal}
+body dialog.flyNote textarea[wrap=soft]{white-space:pre-wrap;overflow-wrap:anywhere}
+body dialog.flyNote textarea[wrap=off]{white-space:pre}
+body .flyNote :is(input,textarea):focus {border-color:#85927e}
+body .flyNote .noteStatus{justify-content:space-between;color:#78796f;font-size:12px;flex-wrap:wrap}
+body .flyNote [role=alert]{color:#aa4826;font-size:13px}
+@container (max-width:340px){.flyNote .noteTools{flex-wrap:wrap}.flyNote .noteTools strong{flex-basis:100%!important}}
+@container (max-width:245px){body .flyNote .noteTools button{min-width:22px;padding:0 2px}}
+
+body dialog.flyNote[open]{content-visibility:visible}
+
+body .flyNote .noteTools strong{display:flex;align-items:center;min-width:0;gap:4px}
+body .flyNote .noteTools strong span{font-size:9px;color:#52634f}
+body .flyNote .noteTools input.noteName{box-sizing:border-box;min-width:0;width:100%;height:28px;padding:0 4px;
+  font:inherit;color:inherit;text-overflow:ellipsis;background:transparent;border:1px solid transparent;
+  border-radius:5px;outline:none;user-select:text;cursor:text}
+body .flyNote .noteTools input.noteName:hover{background:#f4f4ee}
+body .flyNote .noteTools input.noteName:focus{background:#fffefa;border-color:#85927e;text-overflow:clip}

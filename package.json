@@ -1,0 +1,27 @@
+{
+  "name": "flyos",
+  "productName": "flyOS",
+  "version": "1.0.0",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "build": "vite build --base ./",
+    "start": "npm run build && electron .",
+    "pack": "node pack.cjs",
+    "check": "tsc --noEmit --jsx react-jsx --moduleResolution bundler --module esnext --target es2022 --skipLibCheck src.tsx",
+    "prebuild": "node icon-build.mjs",
+    "precheck": "node icon-build.mjs"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "electron": "^39.2.7",
+    "lucide-react": "^0.552.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "resedit": "^3.1.1",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8"
+  }
+}

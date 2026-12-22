@@ -1,0 +1,158 @@
+"use strict";
+// Only the built-in MAA adapter uses this policy. Nothing in a plugin can add rules.
+const fs=require("node:fs"), path=require("node:path"), crypto=require("node:crypto");
+const {TextDecoder}=require("node:util");
+const fail=()=>{throw Error('invalid')};
+function check(ok){if(!ok)fail()}
+const obj=x=>x!==null && typeof x==="object" && !Array.isArray(x);
+const int=(x,lo=0,hi=2147483647)=>Number.isSafeInteger(x)&&x>=lo&&x<=hi;
+const text=(v,re)=>typeof v==="string"&&re.test(v)&&!v.includes('\n')&&!v.includes('\r');
+const id=v=>text(v,/^[a-zA-Z0-9_-]{1,100}$/);
+function shape(o,required,optional=[]){
+ check(obj(o)&&required.every(k=>Object.hasOwn(o,k))&&Object.keys(o).every(k=>required.includes(k)||optional.includes(k)));
+}
+function day(s){
+ if(!text(s,/^20\d\d-\d\d-\d\d$/))return false;
+ const t=Date.parse(s+"T00:00:00Z");
+ return Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===s;
+}
+function instant(v){
+ return text(v,/^20\d\d-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,7})?(?:Z|[+-](?:0\d|1[0-4]):[0-5]\d)$/)&&day(v.slice(0,10))&&Number.isFinite(Date.parse(v));
+}
+// Strict lexical pass, including escaped duplicate keys. Keep numeric lexemes in the
+// protected projection so that lossy JS number conversion cannot hide edits.
+function parse(bytes){
+ const s=new TextDecoder("utf-8",{fatal:true}).decode(bytes);
+ const token=/[ \r\n\t]*("(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|[\[\]{}:,])/y;
+ let i=0,count=0;
+ function take(){
+   token.lastIndex=i;const m=token.exec(s);if(!m)fail();i=token.lastIndex;return m[1];
+ }
+ function string(t){check(t.startsWith('"'));const v=JSON.parse(t);check(!/[\uD800-\uDFFF]/u.test(v));return v}
+ const values=Object.create(null);
+ function value(t,depth,loc){
+   check(depth<=64&&++count<=250000);
+   if(t==="{"){
+     const seen=new Set(),o=Object.create(null);
+     let k=take();if(k==="}")return o;
+     for(;;){
+       const key=string(k), fold=key.normalize("NFC").toLowerCase();
+       check(key.length<=1024&&!seen.has(fold)&&!key.includes("\0")&&take()===":");
+       seen.add(fold);o[key]=value(take(),depth+1,loc.concat(key));
+       const end=take();if(end==="}")return o;check(end===",");k=take();
+     }
+   }
+   if(t==="["){
+     const a=[];let item=take();if(item==="]")return a;
+     for(;;){a.push(value(item,depth+1,loc.concat(a.length)));const end=take();if(end==="]")return a;check(end===",");item=take()}
+   }
+   if(t[0]==='"')return string(t);
+   const v=JSON.parse(t);
+   if(typeof v==="number"){
+     check(Number.isFinite(v)&&(!Number.isInteger(v)||Number.isSafeInteger(v)));
+     values[JSON.stringify(loc)]=t;
+   }
+   return v;
+ }
+ const root=value(take(),0,[]);check(/^[ \r\n\t]*$/.test(s.slice(i))&&obj(root));
+ return {root,values};
+}
+function project(bytes,modern){
+ const {root,values}=parse(bytes);
+ check(obj(root.Configurations)&&obj(root.Configurations.Default)&&typeof root.Current==="string");
+ if(modern)check(Array.isArray(root.Configurations.Default.TaskQueue)&&obj(root.Gui));
+ function mask(o,key,valid){
+   if(obj(o)&&Object.hasOwn(o,key)){check(valid(o[key]));o[key]=undefined}
+ }
+ if(modern){
+   const q=root.Configurations.Default.TaskQueue;
+   for(const t of q){
+     check(obj(t));
+     if(t.$type==="MallTask"&&t.TaskType==="Mall"){
+       mask(t,"VisitFriendsLastTime",v=>text(v,/^20\d\d\/\d\d\/\d\d 00:00:00$/)&&day(v.slice(0,10).replaceAll('/','-')));
+     }
+   }
+   for(const k of ["DoNotShow","DoNotShowAgain"])mask(root.AnnouncementInfo,k,v=>typeof v==="boolean");
+   const w=root.Gui.WindowPlacement;
+   if(obj(w)){
+     for(const k of ["MinPosition","MaxPosition","NormalPosition"]){
+       const fields=k==="NormalPosition"?["Left","Top","Right","Bottom"]:["X","Y"];
+       for(const f of fields)mask(w[k],f,v=>int(v,-65536,65536));
+     }
+     mask(w,"ShowCmd",v=>int(v,0,11));
+     mask(w,"Flags",v=>int(v,0,7));
+   }
+ }
+ function canonical(v,loc){
+   if(v===undefined)return ["state"];
+   if(typeof v==="number")return ["number",values[JSON.stringify(loc)]];
+   if(Array.isArray(v))return ["list",v.map((x,i)=>canonical(x,loc.concat(i)))];
+   if(obj(v))return ["object",Object.keys(v).sort().map(k=>[k,canonical(v[k],loc.concat(k))])];
+   return v;
+ }
+ return JSON.stringify(canonical(root,[]));
+}
+const counts=o=>obj(o)&&Object.entries(o).every(([k,v])=>id(k)&&int(v));
+function daily(x){
+ shape(x,["version","sessions"]);check(x.version===1&&Array.isArray(x.sessions));
+ const keys=["times","rounds","sanity","medicinesUsed","expiringMedicinesUsed","stonesUsed"];
+ for(const s of x.sessions){
+   shape(s,["stage","startTime","endTime","drops",...keys]);
+   check(id(s.stage)&&instant(s.startTime)&&instant(s.endTime)&&Date.parse(s.endTime)>=Date.parse(s.startTime)&&counts(s.drops)&&keys.every(k=>int(s[k])));
+ }
+}
+function stats(k,x){
+ if(k==="app/data/DepotData.json"){
+   shape(x,["done","syncTime","data"]);check(typeof x.done==="boolean"&&instant(x.syncTime)&&counts(x.data));
+ }else if(k==="app/data/OperBoxData.json"){
+   shape(x,["done","syncTime","source","own_opers"]);
+   check(typeof x.done==="boolean"&&instant(x.syncTime)&&x.source==="local"&&Array.isArray(x.own_opers));
+   for(const o of x.own_opers){
+     shape(o,["id","name","elite","level","own","potential","rarity"]);
+     check(id(o.id)&&text(o.name,/^[\p{L}\p{N} ·.「」'’_-]{1,80}$/u)&&typeof o.own==="boolean"&&int(o.elite,0,2)&&int(o.level,0,90)&&int(o.potential,0,6)&&int(o.rarity,1,6));
+   }
+ }else if(k==="app/data/Achievement.json"){
+   for(const [key,t] of Object.entries(x)){
+     shape(t,["Id"],["Progress","IsUnlocked","UnlockedTime","CustomData"]);
+     check(id(key)&&key===t.Id);
+     if("Progress" in t)check(int(t.Progress));
+     if("IsUnlocked" in t)check(typeof t.IsUnlocked==="boolean");
+     if("UnlockedTime" in t)check(instant(t.UnlockedTime));
+     if("CustomData" in t){
+       const field=({MissionStartCount:"LastStartDate",ClueObsession:"LastOpeningData",UseDaily1:"LastLaunchDate",MasterDirector:"AddedTaskTypes"})[key];
+       check(typeof field==="string");shape(t.CustomData,[field]);const v=t.CustomData[field];
+       check(field==="AddedTaskTypes"?Array.isArray(v)&&v.every(id):instant(v));
+     }
+   }
+ }else{
+   for(const [url,v] of Object.entries(x)){
+     check(/^https:\/\/api\.maa\.plus\/MaaAssistantArknights\/api\/(?:announcements\/wpf\.md|resource\/tasks\.json|gui\/StageActivityV2\.json|version\/(?:summary|stable)\.json)$/.test(url));
+     check(k==="app/cache/etag.json"?text(v,/^"[a-fA-F0-9]{1,32}-[a-fA-F0-9]{1,16}"$/):instant(v));
+   }
+ }
+}
+const data=new Set(["app/data/Achievement.json","app/data/DepotData.json","app/data/OperBoxData.json","app/cache/etag.json","app/cache/last_modified.json"]);
+function kind(k){
+ if(/^app\/config\/gui(?:\.new)?\.json(?:\.bak)?$/.test(k))return "config";
+ if(/^app\/debug\/(?:asst|gui|pending-update-applier)(?:\.bak)?\.log$/.test(k))return "log";
+ if(data.has(k))return "stats";
+ if(k.startsWith("app/data/DailyReport/")){
+   if(!/^app\/data\/DailyReport\/\d{4}-\d{2}-\d{2}\.json$/.test(k)||!day(path.basename(k,'.json')))throw Error("日报路径或日期无效");
+   return "daily";
+ }
+ return "";
+}
+function validate(f,k,type,st){
+ if(type==="log")return null;
+ try{
+   check(st.size>0&&st.size<=8388608);
+   const raw=fs.readFileSync(f);
+   let result;
+   if(type==="config")result=crypto.createHash("sha256").update(project(raw,k.includes("gui.new."))).digest();
+   else {const {root}=parse(raw);if(type==="daily")daily(root);else stats(k,root)}
+   const after=fs.lstatSync(f,{bigint:true});
+   check(after.isFile()&&after.size===st.size&&after.ino===st.ino&&after.mtimeNs===st.mtimeNs&&after.ctimeNs===st.ctimeNs);
+   return result||null;
+ }catch{throw Error(k+" · JSON 不完整、含歧义或状态结构不符")}
+}
+module.exports={parse,kind,validate,project};

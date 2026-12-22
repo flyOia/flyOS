@@ -1,0 +1,174 @@
+const records=require('./maa-records.cjs')
+function singleTaskWarning(type){
+ const map={'LinkStart-Combat':'Fight','LinkStart-Base':'Infrast','LinkStart-WakeUp':'StartUp','LinkStart-Recruiting':'Recruit','LinkStart-Mall':'Mall','LinkStart-Mission':'Award'}
+ const key=map[type]
+ if(!key)return ''
+ try{
+   const tasks=records.config()
+   if(!tasks)return ''
+   const items=tasks.filter(t=>t.TaskType===key||t.$type===key+'Task')
+   if(items.length===1)return ''
+   return '当前有 '+items.length+' 条'+(key==='Fight'?'刷理智':'同类')+'配置，MAA 远程单项执行要求恰好 1 条。请打开MAA，在目标任务的右键菜单中选择「单次运行」。'
+ }catch{return ''}
+}
+const execute=require('node:util').promisify(require('node:child_process').execFile)
+const shellDir=require('node:path').join(process.env.ProgramFiles,'YXArkNights-12.0','shell')
+async function run(file,args,timeout=4000){
+ const {stdout}=await execute(require('node:path').join(shellDir,file+'.exe'),args,{windowsHide:true,timeout})
+ return stdout.trim()
+}
+async function inspect(){
+ const v=JSON.parse(await run('MuMuManager',['info','-v','0']))
+ if(v.error_code!==0||String(v.index)!=='0'||v.name!=='明日方舟-MuMu模拟器12')throw Error('实例不匹配')
+ if(!v.is_process_started)return 'off'
+ if(!v.is_android_started)return 'boot'
+ const addr='127.0.0.1:16384'
+ try{
+   const boot=()=>run('adb',['-s',addr,'shell','getprop','sys.boot_completed'])
+   let result
+   try{result=await boot()}catch{
+     await run('adb',['connect',addr])
+     result=await boot()
+   }
+   return result==='1'?'ready':'adb'
+ }catch{return 'adb'}
+}
+let checking,launchUntil=0,launching=false,vm='checking',checked=0
+function probe(){
+ if(!checking)checking=inspect().then(state=>{
+   vm=state==='off'&&Date.now()<launchUntil?'boot':state
+   if(state!=='off')launchUntil=0
+ }).catch(()=>vm='error').finally(()=>{checked=Date.now();checking=null})
+ return checking
+}
+async function launch(){
+ if(launching||Date.now()<launchUntil)return
+ launching=true
+ try{
+   await probe()
+   if(vm==='error')throw Error('无法识别方舟模拟器实例')
+   if(vm!=='off')return
+   launchUntil=Date.now()+30000
+   vm='boot'
+   await run('MuMuManager',['control','-v','0','launch'],60000)
+ }catch{launchUntil=0;vm='error';throw Error('启动失败，请检查 MuMu 实例 0')}
+ finally{launching=false;checked=0}
+}
+const http=require('node:http'),{randomUUID}=require('node:crypto')
+module.exports=({user,device,port},allowed)=>{
+ const types=['HeartBeat','StopTask','CaptureImageNow','LinkStart',...['Combat','Recruiting','Base','Mission','Mall','WakeUp'].map(v=>'LinkStart-'+v)]
+ const logStarts=new WeakMap()
+ let captured=0,seen=0,history=[],image='',imageId='',error=''
+ function refresh(){
+   const now=Date.now()
+   for(const t of history){
+     if(t.state==='等待领取'&&now-t.time>8000)t.state='已过期'
+     if(t.state==='已下发'&&now-t.time>(t.type.startsWith('LinkStart')?86400000:60000))t.state='未收到回执'
+   }
+   return now-seen<6000
+ }
+ const server=http.createServer(async(req,res)=>{
+   const send=(code,obj={})=>{res.writeHead(code,{'Content-Type':'application/json'});res.end(JSON.stringify(obj))}
+   try{
+     if(req.method!=='POST'||req.headers.origin||!['/maa/getTask','/maa/reportStatus'].includes(req.url))return send(404)
+     const parts=[];let size=0
+     for await(const part of req){
+       if((size+=part.length)>(req.url.endsWith('getTask')?65536:64*1024*1024))return send(413)
+       parts.push(part)
+     }
+     const b=JSON.parse(Buffer.concat(parts).toString())
+     if(b.user!==user||b.device!==device)return send(403)
+     refresh()
+     if(req.url.endsWith('getTask')){
+       seen=Date.now()
+       const tasks=[]
+       if(!allowed())return send(200,{tasks})
+       for(const t of history.slice().reverse())if(t.state==='等待领取'){
+         if(t.type.startsWith('LinkStart'))logStarts.set(t,records.begin())
+         t.state='已下发';tasks.push({id:t.id,type:t.type})
+       }
+       return send(200,{tasks})
+     }
+     const t=history.find(x=>x.id===b.task&&x.state==='已下发')
+     if(!t)return send(404)
+     t.state=b.status==='SUCCESS'?'已回执':'失败'
+     if(b.status==='SUCCESS'){
+       if(t.type.startsWith('LinkStart'))t.detail=records.outcome(logStarts.get(t))||'已回执 · 结果未确认'
+       if(t.type==='HeartBeat')t.state=b.payload?'远程任务运行中':'无远程任务'
+       if(t.type==='StopTask')t.state='停止请求已接收'
+       if(t.type==='CaptureImageNow'){
+         const raw=String(b.payload||'').replace(/^data:image\/[^;]+;base64,/,'')
+         const mime=raw.startsWith('iVBOR')?'png':raw.startsWith('/9j/')?'jpeg':''
+         if(mime){captured=Date.now();image='data:image/'+mime+';base64,'+raw;imageId=t.id;t.state='截图已返回'}
+         else t.state='未获取到画面'
+       }
+     }
+     send(200)
+   }catch{send(400)}
+ })
+ server.on('error',e=>error='本机接口异常 '+e.code)
+ server.listen(port,'127.0.0.1')
+ let owner=null
+ const pending=t=>['等待领取','已下发'].includes(t.state)
+ const running=()=>history.some(t=>pending(t)&&t.type.startsWith("LinkStart"))
+ const api=async ({type,known}={},token=null)=>{
+   if(type?.startsWith("LinkStart")&&owner&&owner!==token)throw Error("自动队列已占用 MAA")
+   if(!allowed())throw Error('请先启用 MAA 插件')
+   if(captured&&Date.now()-captured>600000){image='';imageId='';captured=0}
+   const warning=singleTaskWarning(type)
+   if(warning)throw Error(warning)
+   if(type==='launchVm'){await launch();type=''}
+   if(type&&(type.startsWith('LinkStart')||type==='CaptureImageNow')){
+     await probe()
+     if(vm!=='ready')throw Error('模拟器尚未连接，指令未下发')
+   }else if(Date.now()-checked>2500)probe()
+   const online=refresh()
+   if(type){
+     if(!allowed())throw Error("MAA 未通过授权校验")
+     if(!types.includes(type)||!online)throw Error('MAA 未连接或指令无效')
+     if(type.startsWith("LinkStart")&&owner&&owner!==token)throw Error("自动队列已占用 MAA")
+     if(history.some(t=>pending(t)&&(t.type===type||(type.startsWith('LinkStart')&&t.type.startsWith('LinkStart')))))throw Error('已有任务等待回执')
+     history.unshift({id:randomUUID(),type,time:Date.now(),state:'等待领取'})
+     history=history.filter((t,i)=>i<25||pending(t))
+     if(token)return history[0]
+   }
+   return {vm:Date.now()-checked>10000?"checking":vm,online,error,history,captured,imageId,image:known===imageId?undefined:image}
+ }
+
+ api.snapshot=id=>{
+   if(!allowed()||!id||id!==imageId||Date.now()-captured>600000||!image)return null
+   return Buffer.from(image.split(',')[1],'base64')
+ }
+ api.reserve=()=>{
+   refresh()
+   if(!allowed()||error)throw Error(error||'MAA 插件不可用')
+   if(owner||running())throw Error("已有 MAA 任务正在执行")
+   const token=owner={}
+   let task
+   return {
+     async request(op){
+       if(owner!==token)throw Error("任务已释放")
+       const online=refresh()
+       if(op==="online")return online
+       if(op==="heartbeat"){
+         const beat=await api({type:"HeartBeat"},token)
+         for(let i=0;i<30&&pending(beat);i++)await new Promise(resolve=>setTimeout(resolve,500))
+         return beat.state
+       }
+       if(op==="start"&&!task){
+         task=await api({type:"LinkStart"},token)
+         return task.id
+       }
+       if(op==="status"&&task)return task.state
+       throw Error("无效的队列请求")
+     },
+     release(){
+       if(owner!==token)return
+       if(task?.state==="等待领取")task.state="已取消"
+       if(task?.state==="已下发")task.state="未确认完成"
+       owner=null
+     }
+   }
+ }
+ return api
+}

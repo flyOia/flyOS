@@ -1,0 +1,25 @@
+.paperRoot .linear .rail{min-height:0;gap:clamp(10px,2vh,23px)}
+.paperRoot .linear .rail>button{flex:none}
+.paperRoot .linear .rail .railEntries{display:flex;flex-direction:column;align-items:center;gap:clamp(10px,2vh,23px);width:100%;min-height:0;flex:1;overflow-y:auto;scrollbar-width:none}
+.paperRoot .linear .rail .railEntries button{flex:none;margin:0;touch-action:pan-y}
+.paperHome .railSummary,.paperHome .railOptions>div{display:flex;align-items:center;gap:10px}
+.paperHome .railSummary{justify-content:space-between;color:#606559;font-size:14px}
+.paperHome .railSummary button{font-size:13px;padding:6px 10px;border-radius:7px;color:#435840;background:#edf1e9}
+.paperHome .railSummary button:disabled{opacity:.5}
+.paperHome .railOptions>div{padding:13px 2px;color:#343732;border-bottom:1px solid #eaeae3;cursor:grab;font-size:15px}
+.paperHome .railOptions svg{flex:none;color:#52634f}
+.paperHome .railOptions svg:first-child{color:#aeafa6}
+.paperHome .railOptions span{flex:1;min-width:0;overflow-wrap:anywhere}
+.paperHome .railOptions button[role=switch]{display:flex;flex:none;justify-content:flex-start;width:39px;height:23px;padding:3px;background:#d5d6ce;border-radius:14px}
+.paperHome .railOptions button[aria-checked=true]{background:#52694e}
+.paperHome .railOptions i{display:block;width:17px;height:17px;background:white;box-shadow:0 1px 2px #292e2426;border-radius:50%}
+.paperHome .railOptions button[aria-checked=true] i{transform:translateX(16px)}
+.paperHome .railOptions button:focus-visible{outline:2px solid #556a51;outline-offset:3px}
+.paperRoot .chargePage .ssPage{width:100%;min-height:0;flex:1;overflow-y:auto;padding:clamp(16px,4vw,56px);background:#fffefa}
+.ssPage .ssAudio{max-width:780px;margin:0 auto;font-size:16px}
+.ssPage .ssAudio .ssBand{gap:16px;padding:24px 0}
+.ssPage .ssAudio .ssTitle{height:38px}
+.ssPage .ssAudio .ssTitle strong{font-size:32px}
+.ssPage .ssAudio select{height:44px;padding-left:14px}
+.ssPage .ssAudio .ssDevice svg{top:14px;right:12px}
+.ssPage .ssAudio .ssTools{margin-top:12px}

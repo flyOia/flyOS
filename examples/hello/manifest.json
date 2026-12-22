@@ -1,0 +1,26 @@
+{
+  "apiVersion": 1,
+  "id": "hello",
+  "name": "示例插件",
+  "version": "1.0",
+  "provider": {
+    "type": "static",
+    "data": {
+      "value": 42,
+      "unit": "项",
+      "note": "本地示例数据",
+      "values": [4, 1, 3, 5, 2, 8]
+    }
+  },
+  "widgets": [
+    { "id": "total", "name": "示例计数", "template": "metric", "size": "2x2" },
+    { "id": "plot", "name": "示例图表", "template": "chart", "size": "4x2" },
+    {
+      "id": "custom",
+      "name": "自定义界面",
+      "template": "html",
+      "entry": "widget.html",
+      "size": "2x2"
+    }
+  ]
+}

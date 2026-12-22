@@ -1,0 +1,13 @@
+[data-hold]{user-select:none;-webkit-user-drag:none;touch-action:none}
+[data-hold-axis=x]{touch-action:pan-y}
+[data-hold] img{-webkit-user-drag:none}
+body.flySorting,body.flySorting *{cursor:grabbing!important;user-select:none!important}
+body.flySorting .widgetTabs{scroll-behavior:auto!important}
+body.flySorting .flyHeld{position:relative;z-index:10;opacity:.92;box-shadow:0 3px 12px #28332022,inset 0 0 0 1px #899780;border-radius:9px;background:#f2f5ed!important}
+.flyDropLine{position:fixed;z-index:2147483646;pointer-events:none;background:#4d6849;border-radius:3px}
+.paperRoot .rail .flyHeld{flex-shrink:0}
+.paperHome .sortHint{color:#74796c;font-size:12px;font-weight:400;margin-left:8px}
+
+
+.paperHome aside>button.pluginOption{margin-top:-7px;padding:10px 14px 10px 30px;background:#f2f4ee;font-size:14px;border-radius:8px}
+.paperHome aside>button.pluginOption[aria-pressed=true] small{color:#46603d;font-weight:600}

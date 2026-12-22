@@ -1,0 +1,23 @@
+.coverPhoto{position:absolute;display:block;max-width:none;max-height:none;pointer-events:none;user-select:none}
+.paperHome aside.coverSheet{width:min(850px,94vw);height:fit-content;max-height:94vh;inset:0;margin:auto;gap:4px}
+.coverStage{height:clamp(168px,38vh,350px);position:relative;display:flex;align-items:center;overflow:hidden;border-radius:10px;background:#efece3;cursor:grab;touch-action:none;user-select:none}
+.coverStage:active{cursor:grabbing}
+.coverStage:focus-visible{outline:2px solid #66785f}
+.coverWindow{position:relative;width:100%;background:#f3f0e8}
+.coverWindow:after{content:"";position:absolute;inset:0;box-shadow:0 0 0 100vh #1a201c99;outline:1px solid #ffffffc9}
+.coverWindow .drawing{position:absolute;inset:auto 0 0;width:100%;height:113%;pointer-events:none}
+.coverScale,.coverActions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0 3px}
+.paperHome aside .coverScale input{flex:1;min-width:64px;accent-color:#52634f;padding:0}
+.coverScale output{font:14px "Segoe UI";min-width:42px}
+.coverActions button:nth-child(3){margin-left:auto}
+.coverActions button,.coverScale button{font-size:14px;border-radius:8px}
+.coverActions button:first-child{background:#eef0e9}
+.coverEditor small[role=alert]{display:block;color:#a14928}
+.paperHome aside.settingsSheet{gap:5px}
+.paperHome .settingsSheet h3{font-size:13px;color:#75786e;margin:10px 0 2px;padding-left:9px}
+.paperHome .settingsSheet>button{background:transparent;padding:10px 11px;font-size:15px}
+.paperHome .settingsSheet>button:hover{background:#f0f1eb}
+.paperHome .settingsSheet>small{font-size:12px;padding:0 11px}
+.paperHome .settingsSheet .quitFly{color:#984a37;border-top:1px solid #eaeae2;margin-top:6px}
+.paperHome .settingsSheet .quitFly svg{color:inherit}
+
