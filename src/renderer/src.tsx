@@ -86,6 +86,7 @@ function migrate(boot): Config {
 const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
 import { NetworkTiles } from "./optional"
 function Desk({ boot }) {
+  const [layoutIssue, setLayoutIssue] = useState(!!boot.layoutIssue);
   const [cfg, setCfg] = useState<Config>(() => migrate(boot)),
     [charging, setCharging] = useState<any>(false),
     [panel, open] = useState(""),
@@ -414,8 +415,9 @@ function Desk({ boot }) {
     };
   }, []);
   useEffect(() => {
-    call("save", cfg);
-  }, [cfg]);
+    if (layoutIssue) return;
+    call("save", cfg).catch(() => setLayoutIssue(true));
+  }, [cfg, layoutIssue]);
 
   useEffect(() => {
     function key(e: KeyboardEvent) {
@@ -785,7 +787,11 @@ function Desk({ boot }) {
           </aside>
         </div>
       )}
-      {toast && <div className="toast">{toast}</div>}
+      {toast ? <div className="toast">{toast}</div> : layoutIssue && <div className="toast" role="alert">
+        {boot.layoutIssue ? "未能读取原桌面布局。" : "桌面布局保存失败。"}
+        当前改动仅临时保留，请检查 desktop.json 的内容和占用情况。
+        <button onClick={() => location.reload()}>放弃临时改动并重新加载</button>
+      </div>}
     </main>
     </NetworkTiles>
   );

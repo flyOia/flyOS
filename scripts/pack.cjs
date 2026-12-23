@@ -49,6 +49,7 @@ const files = [
   "src/main/desktop_events.py",
   "src/main/foreground.cjs",
   "src/main/foreground.py",
+  "src/main/json-snapshot.cjs",
   "src/main/layout.cjs",
   "src/main/maa/maa-auth.cjs",
   "src/main/maa/maa-bark.cjs",
