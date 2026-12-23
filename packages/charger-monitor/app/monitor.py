@@ -16,14 +16,20 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
 import os
 import random
+import re
 import ssl
+import stat
 import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
+from contextlib import contextmanager
 from datetime import datetime
 
 try:
@@ -167,6 +173,16 @@ def http_request(url, method="GET", headers=None, body=None, timeout=15):
         return -1, f"{type(e).__name__}: {e}"
 
 
+def auth_failed(value):
+    """Recognize explicit transport or provider status, not free-form error bodies."""
+    if isinstance(value, dict):
+        return any(str(value.get(key)) in ("401", "403") for key in ("code", "status", "statusCode"))
+    if not isinstance(value, str):
+        return False
+    return any(value == code or value.startswith((code + ":", code + "：", code + " "))
+               for code in ("HTTP 401", "HTTP 403"))
+
+
 def call(cfg, spec, ctx_vals=None):
     """按 spec 发请求，返回 (ok, payload)。"""
     vals = dict(ctx_vals or {})
@@ -184,7 +200,10 @@ def call(cfg, spec, ctx_vals=None):
     if status >= 400:
         return False, f"HTTP {status}：{text[:400]}"
     try:
-        return True, json.loads(text)
+        payload = json.loads(text)
+        if auth_failed(payload):
+            return False, "HTTP 401"
+        return True, payload
     except Exception:
         return False, f"响应不是 JSON（前 400 字）：{text[:400]}"
 
@@ -309,6 +328,8 @@ def fetch_ports(cfg, dev):
         raise RuntimeError(f"HTTP {status}")
 
     js = json.loads(text)
+    if auth_failed(js):
+        raise RuntimeError("HTTP 401")
     rows = js.get("data") or []
     out = []
     for r in rows:
@@ -350,7 +371,9 @@ def apply_blocked(nodes, cfg, reader=fetch_ports):
             n.update(raw_total=len(ports), blocked=len(ids & mask), total=len(valid),
                      busy=busy, idle=0 if n.get("offline") else len(valid)-busy, port_source="ports",
                      free_ports=[] if n.get("offline") else [x["port"] for x in valid if x["onLine"]=="0"])
-        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            if auth_failed(str(exc)):
+                n["login_required"] = True
             # A failed detail request must not cause a false vacancy notification.
             n.update(blocked=len(mask), total=max(0, raw-len(mask)), idle=0, port_source="unknown")
     return nodes
@@ -490,6 +513,9 @@ def dedupe(cfg, state, hits, force=False):
     now = time.time()
     fresh = {}
     for sname, items in hits.items():
+        # Keep reserved metadata distinct even if a provider reuses its name.
+        if sname in ("_login_required", "_auth_revision", "_auth_alert_ts", "_last_run"):
+            continue
         last = to_float(state.get(sname), 0) or 0
         if not force and now - last < cooldown:
             left = int(cooldown - (now - last))
@@ -656,23 +682,198 @@ def build_message(items):
 # ---------------------------------------------------------------- 状态
 
 
+class StateError(RuntimeError):
+    """The monitor cannot safely determine consent or the last notification."""
+
+
+_seen = set()
+_pending = {}  # A failed write must not lift a denial in this process.
+
+
+def _unique(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("duplicate state key")
+    return data
+
+
+def _validate(state):
+    if not isinstance(state, dict):
+        raise ValueError("invalid state")
+    for key, value in state.items():
+        if key == "_login_required":
+            if isinstance(value, bool):  # older installations
+                continue
+            if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+                raise ValueError("invalid authorization state")
+        elif key == "_auth_revision":
+            if type(value) is not int or value < 0:
+                raise ValueError("invalid revision")
+        elif type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+            raise ValueError("invalid cooldown")
+
+
 def load_state():
     try:
-        with open(STATE_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
+        try:
+            st = os.lstat(STATE_FILE)
+        except FileNotFoundError:
+            # A nonempty lock file records an established store across restarts.
+            try:
+                established = os.lstat(STATE_FILE + ".lock").st_size > 0
+            except FileNotFoundError:
+                established = False
+            if established or STATE_FILE in _seen:
+                raise
+            return {}
+        _seen.add(STATE_FILE)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise ValueError("invalid state file")
+        with open(STATE_FILE, "r", encoding="utf-8-sig") as f:
+            state = json.load(f, object_pairs_hook=_unique)
+        _validate(state)
+        return state
+    except (OSError, ValueError, OverflowError, RecursionError) as exc:
+        _seen.add(STATE_FILE)
+        raise StateError("充电站状态暂不可读，请检查 state.json") from exc
+
+
+@contextmanager
+def edit_state():
+    # The standalone monitor and desktop GUI can be separate processes.
+    # Lock a stable sibling because saving replaces the state file itself.
+    try:
+        with open(STATE_FILE + ".lock", "a+b") as lock:
+            if os.name == "nt":
+                import msvcrt
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            state = load_state()
+            original = state.copy()
+            yield state
+            if state != original:
+                _validate(state)
+                save_state(state, expected=original)
+            if STATE_FILE in _seen and not os.fstat(lock.fileno()).st_size:
+                lock.write(b"1")
+                lock.flush()
+    except OSError as exc:
+        raise StateError("充电站状态暂不可写，请稍后重试") from exc
+
+
+def auth_scope(kind, key):
+    return kind + ":" + hashlib.sha256(str(key).encode("utf8")).hexdigest()
+
+
+def _denials():
+    # One immutable marker per failed write. Clearing one must never remove a
+    # concurrent denial. The filename contains only a scope (opaque ID) and nonce.
+    folder = STATE_FILE + ".denied"
+    try:
+        if not stat.S_ISDIR(os.lstat(folder).st_mode):
+            raise StateError("授权恢复目录无效")
+        entries = {}
+        for name in os.listdir(folder):
+            match = re.fullmatch(r"(sites|(?:devices|ports)-[a-f0-9]{64})\.([a-f0-9]{32})", name)
+            if match:
+                entries[os.path.join(folder, name)] = match[1].replace("-", ":", 1)
+        return entries
+    except FileNotFoundError:
         return {}
+    except OSError as exc:
+        raise StateError("无法核对待保存的授权状态") from exc
 
 
-def save_state(state):
+def begin_auth_check():
+    if _pending.get(STATE_FILE) or _denials():
+        record_auth(None)
+    return load_state().get("_auth_revision", 0)
+
+
+def record_auth(started, accepted=(), rejected=()):
+    pending = _pending.setdefault(STATE_FILE, set())
+    pending.update(rejected)
+    try:
+        markers = _denials()
+        pending.update(markers.values())
+        result = _commit_auth(started, accepted, pending)
+    except StateError:
+        if rejected:
+            try:
+                folder = STATE_FILE + ".denied"
+                os.makedirs(folder, exist_ok=True)
+                for scope in rejected:
+                    name = scope.replace(":", "-") + "." + uuid.uuid4().hex
+                    with open(os.path.join(folder, name), "xb"):
+                        pass
+            except OSError:
+                pass  # Retain the denial in memory if the whole directory is unavailable.
+        raise
+    pending.clear()
+    for marker in markers:
+        try:
+            os.unlink(marker)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise StateError("授权记录尚未完成恢复") from exc
+    return result
+
+
+def _commit_auth(started, accepted, pending):
+    # Every denial invalidates checks already in flight, even if a later
+    # request successfully revalidates the same scope before they finish.
+    with edit_state() as state:
+        revision = state.get("_auth_revision", 0)
+        fresh = started == revision and not pending
+        old = state.get("_login_required", [])
+        prior = set(old) if isinstance(old, list) else ({"legacy"} if old else set())
+        denied = prior.difference(accepted if fresh else ()).union(pending)
+        if pending:
+            state["_auth_revision"] = revision + 1
+        if denied != prior:
+            if denied:
+                state["_login_required"] = sorted(denied)
+            else:
+                state.pop("_login_required", None)
+    return fresh, denied != prior
+
+
+def access_status():
+    try:
+        state = load_state()
+        denied = bool(state.get("_login_required") or _pending.get(STATE_FILE) or _denials())
+    except StateError:
+        return {"stateUnavailable": True, "loginRequired": False}
+    return {"stateUnavailable": False, "loginRequired": denied}
+
+
+def reserve_notifications(cfg, hits, force=False):
+    # Reserve only actual vacancies, before contacting any notification service.
+    with edit_state() as state:
+        if state.get("_login_required") or _pending.get(STATE_FILE) or _denials():
+            return {}
+        real = {key: [item for item in rows if to_int(item.get("idle", 0)) > 0] for key, rows in hits.items()}
+        return dedupe(cfg, state, {k: rows for k, rows in real.items() if rows}, force)
+
+
+def save_state(state, expected=None):
     tmp = f"{STATE_FILE}.{os.getpid()}.tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(state, f, ensure_ascii=False, indent=2)
+            json.dump(state, f, ensure_ascii=False, indent=2, allow_nan=False)
+            f.flush()
+            os.fsync(f.fileno())
         # Windows 上杀软可能短暂占用目标文件，os.replace 抛 WinError 5，退避重试
         for attempt in range(12):
             try:
+                if expected is not None and load_state() != expected:
+                    raise StateError("充电站状态已更改，请重新读取")
                 os.replace(tmp, STATE_FILE)
+                _seen.add(STATE_FILE)
                 return
             except PermissionError:
                 if attempt == 11:
@@ -711,10 +912,6 @@ def print_tree(cfg, sites):
 # ---------------------------------------------------------------- 主流程
 
 
-def ensure_token(cfg):
-    # Only use credentials explicitly supplied in local configuration.
-    return cfg
-
 def record_history(cfg, sites):
     """把监控中电站的当前空位数落一份到 history.db，供界面画折线。"""
     try:
@@ -748,16 +945,58 @@ def record_history(cfg, sites):
         history.record(items)
 
 
-def run_round(cfg, state, force=False, verbose=False):
-    cfg = ensure_token(cfg)
+def poll_scopes(cfg, sites):
+    accepted, rejected = {"sites"}, set()
+    complete = True
+    for site in sites:
+        devices = auth_scope("devices", site.get("name", ""))
+        if site.get("error"):
+            complete = False
+            if auth_failed(site["error"]):
+                rejected.add(devices)
+            continue
+        if site.get("children"):
+            accepted.add(devices)
+        for child in site.get("children", []):
+            key = child.get("key")
+            device = auth_scope("ports", key) if key else devices
+            if child.get("login_required"):
+                rejected.add(device)
+            elif child.get("port_source") == "ports" and key:
+                accepted.add(device)
+            if child.get("port_source") == "unknown":
+                complete = False
+    watched = {auth_scope("ports", w["id"]) for w in cfg.get("watch", []) if w.get("id")}
+    if complete and not rejected and (not cfg.get("stage2", {}).get("enabled") or
+            (watched and watched.issubset(accepted))):
+        accepted.add("legacy")
+    return accepted, rejected, complete
+
+
+def read_config():
+    with open(CFG_PATH, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def run_round(cfg, state, force=False, verbose=False, refresh=None):
+    started = begin_auth_check()
     ok, payload, sites = collect(cfg)
-    if not ok:
-        log(f"请求失败：{payload}")
-        if any(k in str(payload) for k in ("401", "403", "登录", "token", "未授权", "失效")):
-            if time.time() - (state.get("_auth_alert_ts", 0) or 0) > 3600:
-                notify_all(cfg, "充电桩监控：登录态可能失效", str(payload)[:300])
-                state["_auth_alert_ts"] = time.time()
-        return state, {}
+    if refresh:
+        current = refresh()
+        if any(cfg.get(k) != current.get(k) for k in ("stage2", "endpoint")):
+            return load_state(), {}
+        cfg = current
+    if not ok or auth_failed(payload):
+        if auth_failed(payload):
+            record_auth(started, rejected={"sites"})
+            with edit_state() as current:
+                alert = time.time() - current.get("_auth_alert_ts", 0) > 3600
+                if alert:
+                    current["_auth_alert_ts"] = time.time()
+            if alert:
+                notify_all(cfg, "充电桩监控：登录态可能失效", "请检查充电站授权")
+        log("请求失败，请检查网络或站点授权")
+        return load_state(), {}
 
     if not sites:
         log("没解析出站点，检查 parse.list_path")
@@ -767,6 +1006,10 @@ def run_round(cfg, state, force=False, verbose=False):
     if verbose:
         print_tree(cfg, sites)
 
+    accepted, rejected, _ = poll_scopes(cfg, sites)
+    fresh_auth, _ = record_auth(started, accepted, rejected)
+    if not fresh_auth or rejected or any(access_status().values()):
+        return load_state(), {}
     record_history(cfg, sites)
     hits = evaluate(cfg, sites)
 
@@ -776,24 +1019,18 @@ def run_round(cfg, state, force=False, verbose=False):
             log(f"  有 {sum(len(v) for v in hits.values())} 个电站符合条件，但「排队模式」没开，不提醒")
         else:
             log("  目标电站暂时没有空位")
-        state["_last_run"] = time.time()
-        return state, hits
+        return load_state(), hits
 
-    fresh = dedupe(cfg, state, hits, force=force)
-
-    for sname, items in fresh.items():
-        # 二次校验：规则命中之后、真正推送之前，再确认一遍确实有空位
-        real = [it for it in items if to_int(it.get("idle", 0)) >= 1]
-        if not real:
-            log(f"  {sname}：规则命中但实际空闲为 0，跳过推送")
-            continue
+    fresh = reserve_notifications(cfg, hits, force)
+    for real in fresh.values():
+        if any(access_status().values()) or (refresh and refresh() != cfg):
+            break
         notify_all(cfg, vacancy_title(real), build_message(real))
 
     if not fresh:
         log("  有命中但都在冷却期内" if hits else "  排队中：目标电站暂时没有空位")
 
-    state["_last_run"] = time.time()
-    return state, hits
+    return load_state(), hits
 
 
 def cmd_list(cfg):
@@ -889,10 +1126,10 @@ def main():
     if not os.path.exists(args.config):
         print(f"找不到配置文件 {args.config}，先复制 config.example.json 改名。", file=sys.stderr)
         return 2
-    global CFG_PATH
+    global CFG_PATH, STATE_FILE
     CFG_PATH = os.path.abspath(args.config)
-    with open(args.config, "r", encoding="utf-8") as f:
-        cfg = json.load(f)
+    STATE_FILE = os.path.join(os.path.dirname(CFG_PATH), "state.json")
+    cfg = read_config()
 
     if args.dump:
         return cmd_dump(cfg)
@@ -903,10 +1140,8 @@ def main():
         log("测试通知已发出")
         return 0
 
-    state = load_state()
     if args.once:
-        state, _ = run_round(cfg, state, force=args.force, verbose=args.verbose)
-        save_state(state)
+        run_round(cfg, load_state(), force=args.force, verbose=args.verbose, refresh=read_config)
         return 0
 
     interval = to_int(cfg.get("poll_seconds", 120), 120)
@@ -914,8 +1149,7 @@ def main():
     log(f"开始轮询，间隔 {interval}s（±{jitter}s 抖动），Ctrl+C 停止")
     while True:
         try:
-            state, _ = run_round(cfg, state, force=args.force, verbose=args.verbose)
-            save_state(state)
+            run_round(read_config(), load_state(), force=args.force, verbose=args.verbose, refresh=read_config)
             args.force = False
         except KeyboardInterrupt:
             log("已停止")

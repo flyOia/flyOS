@@ -32,3 +32,9 @@ npm start
 - **DDNS** 的状态卡读取本地结果。使用阿里云更新脚本前，需安装阿里云 Python SDK，配置自己的 RAM 凭据和环境变量 `FLYOS_DDNS_DOMAIN`、`FLYOS_GATEWAY`、`FLYOS_GATEWAY_MAC`。运行 `update.py` 可能新增或更新根域 A 记录。只查看状态时无需运行更新脚本。
 - **充电站** 安装后将[示例配置](../packages/charger-monitor/app/config.example.json) 复制到 `data/plugins/charger-monitor/config.json`，填写自己的坐标，按需配置二级查询和授权。运行 `python -B plugins/charger-monitor/app/gui_server.py` 后，在本机打开 [充电站页面](http://127.0.0.1:8777/index.html)。
 - **原生集成** 的 TSX 和后台服务不会因为复制插件而自动编译或启动。[src/renderer/optional.tsx](../src/renderer/optional.tsx) 中仍有占位组件。公开版暂未启用 AI 额度汇总面板、充电站趋势卡、FlClash 网络详情与 SoundSwitch 混音器。宿主使用占位组件，主进程也没有这些集成的受信任版本记录。类型检查覆盖这些界面源码，实际启用仍需接入主进程服务并验证授权、数据和交互。
+
+### 充电站状态与通知
+
+- 接口明确返回 401 或 403 后，不能开始新排队，仍可结束已有排队。重新验证需要相同范围的有效结果。超时、空响应和其他设备的数据不会解除限制。
+- 状态文件 `state.json` 无法读取或已损坏时，暂停新排队和空位提醒。请保留原件及同目录的 `state.json.lock` 和 `state.json.denied`（如有），检查占用或从可信备份恢复。拒绝记录尚未合并时，下一次检查会先尝试保存该记录，再核验授权。
+- 开始、结束或重新启动监控都保留站点冷却。监控先保存冷却，再调用通知服务。若已发出但回执不明，冷却期内不会因普通轮询重复发送。

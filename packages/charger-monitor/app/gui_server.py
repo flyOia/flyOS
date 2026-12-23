@@ -39,7 +39,6 @@ PORT = 8777
 
 _lock = threading.RLock()  # 保护 config.json 的「读-改-写」全过程
 _sites_cache = {"ts": 0.0, "data": []}
-_tok = {"ts": 0.0, "ok": None}
 
 
 def load_cfg():
@@ -79,6 +78,20 @@ def mutate_cfg(fn):
         return cfg, result
 
 
+def set_armed(data):
+    want = data.get("armed")
+    if type(want) is not bool:
+        raise ValueError("排队请求无效")
+    with _lock:
+        cfg = load_cfg()
+        if want:
+            require_access(cfg)
+        if want != bool(cfg.get("armed")):
+            cfg.update(armed=want, armed_since=int(time.time()) if want else 0)
+            save_cfg(cfg)
+    return dict(ok=True, armed=want, since=int(cfg.get("armed_since") or 0))
+
+
 def bark_status(cfg):
     n=cfg.get('notify') or {}
     value=(n.get('bark_url') or '').strip().rstrip('/')
@@ -97,22 +110,68 @@ def spec2_of(cfg):
     }, (st2.get("parse") or cfg.get("parse", {}))
 
 
-def token_ok(cfg, force=False):
+def token_configured(cfg):
     header = cfg.get("stage2", {}).get("headers", {}).get("Authorization", "")
-    return header.startswith("Bearer ") and bool(header[7:].strip()) and "PASTE_TOKEN" not in header
+    return isinstance(header, str) and header.startswith("Bearer ") and bool(header[7:].strip()) and "PASTE_TOKEN" not in header
 
-def ensure(cfg):
-    return token_ok(cfg)
+
+def access_status(cfg):
+    status = monitor.access_status()
+    if cfg.get("stage2", {}).get("enabled") and not token_configured(cfg):
+        status["loginRequired"] = True
+    return status
+
+
+def token_ok(cfg):
+    return not any(access_status(cfg).values())
+
+
+def require_access(cfg):
+    status = access_status(cfg)
+    if status["stateUnavailable"]:
+        raise ValueError("充电站状态暂不可读，请检查 state.json 后重试")
+    if status["loginRequired"]:
+        raise ValueError("请检查充电站授权，等待验证成功后再开始排队")
+
+
+auth_scope = monitor.auth_scope
+
+
+def begin_auth_check():
+    with _lock:
+        return monitor.begin_auth_check()
+
+
+def record_auth(cfg, started, *, accepted=(), rejected=()):
+    with _lock:
+        current = load_cfg()
+        if current.get("stage2") != cfg.get("stage2") or current.get("endpoint") != cfg.get("endpoint"):
+            return False
+        if rejected:
+            _sites_cache.update(ts=0.0, data=[])
+            _dev_cache.clear()
+            _port_cache.clear()
+        fresh, _ = monitor.record_auth(started, accepted, rejected)
+    return fresh
+
 
 def get_sites(cfg, force=False):
-    if not force and time.time() - _sites_cache["ts"] < 30 and _sites_cache["data"]:
-        return _sites_cache["data"]
+    with _lock:
+        if not force and time.time() - _sites_cache["ts"] < 30 and _sites_cache["data"]:
+            return _sites_cache["data"]
+        started = begin_auth_check()
     ok, payload = monitor.call(cfg, cfg["endpoint"])
     if not ok:
+        if monitor.auth_failed(payload):
+            record_auth(cfg, started, rejected={"sites"})
+            raise RuntimeError("站点授权失效，请更新令牌")
         raise RuntimeError(str(payload))
     sites = monitor.parse_items(cfg, payload, cfg.get("parse", {}))
-    _sites_cache.update(ts=time.time(), data=sites)
-    return sites
+    with _lock:
+        if not record_auth(cfg, started, accepted={"sites"} if sites else ()):
+            return []
+        _sites_cache.update(ts=time.time(), data=sites)
+        return sites
 
 
 _dev_cache = {}     # site -> (ts, devices)，5 秒刷新时挡住重复的上游请求
@@ -120,9 +179,10 @@ DEV_TTL = 4.0
 
 
 def get_devices(cfg, area_name, force=False):
-    hit = _dev_cache.get(area_name)
-    if not force and hit and time.time() - hit[0] < DEV_TTL:
-        return hit[1]
+    with _lock:
+        hit = _dev_cache.get(area_name)
+        if not force and hit and time.time() - hit[0] < DEV_TTL:
+            return hit[1]
 
     spec2, pspec2 = spec2_of(cfg)
     pspec2 = {**pspec2, "distance_keys": []}
@@ -130,13 +190,24 @@ def get_devices(cfg, area_name, force=False):
         "areaName": area_name, "siteName": area_name, "name": area_name,
         "stationId": area_name, "siteId": area_name, "id": area_name,
     }
+    scope = auth_scope("devices", area_name)
+    started = begin_auth_check()
     ok, payload = monitor.call(cfg, spec2, ctx)
     if not ok:
+        if monitor.auth_failed(payload):
+            record_auth(cfg, started, rejected={scope})
+            raise RuntimeError("站点授权失效，请更新令牌")
         raise RuntimeError(str(payload))
     devs = monitor.parse_items(cfg, payload, pspec2)
     monitor.apply_blocked(devs, cfg, lambda cfg, key: get_ports(cfg, key, force))
-    _dev_cache[area_name] = (time.time(), devs)
-    return devs
+    if any(d.get("login_required") for d in devs):
+        # get_ports recorded the specific device whose request failed.
+        raise RuntimeError("站点授权失效，请更新令牌")
+    with _lock:
+        if not record_auth(cfg, started, accepted={scope} if devs else ()):
+            return []
+        _dev_cache[area_name] = (time.time(), devs)
+        return devs
 
 
 _port_cache = {}
@@ -144,13 +215,25 @@ _port_cache = {}
 
 def get_ports(cfg, dev, force=False):
     """拉某台设备的每个端口状态。GET /devicelists/port/getDevicePortStatus/<stMac>"""
-    hit = _port_cache.get(dev)
-    if not force and hit and time.time() - hit[0] < DEV_TTL:
-        return hit[1]
+    scope = auth_scope("ports", dev)
+    with _lock:
+        hit = _port_cache.get(dev)
+        if not force and hit and time.time() - hit[0] < DEV_TTL:
+            return hit[1]
+        started = begin_auth_check()
 
-    out = monitor.fetch_ports(cfg, dev)
-    _port_cache[dev] = (time.time(), out)
-    return out
+    try:
+        out = monitor.fetch_ports(cfg, dev)
+    except RuntimeError as exc:
+        if monitor.auth_failed(str(exc)):
+            record_auth(cfg, started, rejected={scope})
+        raise
+    valid = out and len({port["port"] for port in out}) == len(out)
+    with _lock:
+        if not record_auth(cfg, started, accepted={scope} if valid else ()):
+            return []
+        _port_cache[dev] = (time.time(), out)
+        return out
 
 
 def record_watched(cfg, site_name, devices):
@@ -225,8 +308,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(bark_status(cfg))
 
             if u.path == "/api/bootstrap":
-                ok = ensure(cfg)
-                sites = get_sites(cfg, force=q.get("refresh") == "1") if True else []
+                sites = get_sites(cfg, force=q.get("refresh") == "1")
+                ok = token_ok(cfg)
                 return self._json({
                     "ok": ok,
                     "sites": [node_out(s) for s in sites],
@@ -242,7 +325,7 @@ class Handler(SimpleHTTPRequestHandler):
                 name = q.get("site", "")
                 if not name:
                     return self._json({"error": "缺少 site 参数"}, 400)
-                if not ensure(cfg):
+                if not token_configured(cfg):
                     return self._json({"error": "请在本地配置中更新令牌"}, 503)
                 devs = get_devices(cfg, name, force=q.get("force") == "1")
                 try:
@@ -260,7 +343,7 @@ class Handler(SimpleHTTPRequestHandler):
                 dev = q.get("dev", "").strip()
                 if not dev:
                     return self._json({"error": "缺少 dev 参数"}, 400)
-                if not ensure(cfg):
+                if not token_configured(cfg):
                     return self._json({"error": "token 失效"}, 503)
                 ports = get_ports(cfg, dev)
                 return self._json({
@@ -281,6 +364,7 @@ class Handler(SimpleHTTPRequestHandler):
             if u.path == "/api/armed":
                 since = int(cfg.get("armed_since") or 0)
                 return self._json({
+                    **access_status(cfg),
                     "armed": bool(cfg.get("armed")),
                     "since": since,
                     "elapsed": int(time.time()) - since if since else 0,
@@ -288,7 +372,8 @@ class Handler(SimpleHTTPRequestHandler):
                 })
 
             if u.path == "/api/status":
-                return self._json({"ok": token_ok(cfg), "ts": time.strftime("%H:%M:%S")})
+                status = access_status(cfg)
+                return self._json({"ok": not any(status.values()), **status, "ts": time.strftime("%H:%M:%S")})
 
             return self._json({"error": "not found"}, 404)
 
@@ -341,25 +426,10 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json({"ok": True,"bark":bark_status(cfg)})
 
             if u.path == "/api/armed":
-                want = bool(data.get("armed"))
-
-                def _set_armed(c):
-                    c["armed"] = want
-                    c["armed_since"] = int(time.time()) if want else 0
-
-                cfg, _ = mutate_cfg(_set_armed)
-                if want:
-                    # 刚按下「开始排队」，清掉旧冷却，让第一次命中立刻提醒
-                    try:
-                        with open(os.path.join(os.path.dirname(HERE), "..", "..", "data", "plugins", "charger-monitor", "state.json"), "w", encoding="utf-8") as f:
-                            json.dump({}, f)
-                    except Exception:
-                        pass
-                return self._json({
-                    "ok": True,
-                    "armed": want,
-                    "since": int(cfg.get("armed_since") or 0),
-                })
+                try:
+                    return self._json(set_armed(data))
+                except ValueError as err:
+                    return self._json({"error": str(err)}, 409)
 
             if u.path == "/api/blocked":
                 dev = str(data.get("dev") or "").strip()
@@ -378,7 +448,7 @@ class Handler(SimpleHTTPRequestHandler):
 
             if u.path == "/api/refresh_token":
                 cfg = load_cfg()
-                ok = ensure(cfg)
+                ok = token_ok(cfg)
                 return self._json({"ok": ok})
 
             return self._json({"error": "not found"}, 404)

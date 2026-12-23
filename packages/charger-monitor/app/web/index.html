@@ -402,12 +402,13 @@ function updateQueueTime(){
 
 function renderQueue(){
   const active = !!queueState?.armed;
-  queueButton.disabled = queueSaving;
+  queueButton.disabled = queueSaving || (!active && !!(queueState?.loginRequired || queueState?.stateUnavailable));
   queueButton.setAttribute('aria-pressed', String(active));
   queueButton.title = active ? '点击结束排队' : queueState ? '开始排队' : '重新同步排队状态';
   $('#queueBanner').style.display = active ? 'block' : 'none';
   if (active) updateQueueTime();
-  else $('#queueLabel').textContent = queueState ? '开始排队' : '重试同步排队状态';
+  else $('#queueLabel').textContent = queueState?.stateUnavailable ? '状态暂不可读' :
+    queueState?.loginRequired ? '请更新授权' : queueState ? '开始排队' : '重试同步排队状态';
 }
 
 async function syncQueue(){
@@ -1075,7 +1076,7 @@ loadSites();
 timer = setInterval(tick, 5000);
 setInterval(loadBoard, 30000);
 setInterval(async () => {
-  try { const s = await api('/api/status'); setDot(s.ok, s.ok ? '登录正常' : '登录态失效'); }
+  try { const s = await api('/api/status'); setDot(s.ok, s.stateUnavailable ? '状态暂不可读' : s.ok ? '登录正常' : '登录态失效'); }
   catch(e){ setDot(false,'连接失败'); }
 }, 30000);
 </script>
