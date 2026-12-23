@@ -1,0 +1,225 @@
+const {test} = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
+const vm = require("node:vm"), {createRequire} = require("node:module");
+const {read} = require("../src/main/plugins.cjs");
+const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+const frame = "app/debug/oper/2026.12.23-12.12.16.357_raw.png";
+
+function fixture(t) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "flyos-recheck-"));
+  t.after(() => fs.rmSync(home, {recursive:true, force:true}));
+  const root = path.join(home, "plugins"), dir = path.join(root,"maa");
+  const file = path.join(dir, frame), grants = path.join(home, "enabled.json");
+  fs.mkdirSync(path.dirname(file), {recursive:true});
+  for (const key of ["manifest.json","worker.py","open.py","daily.py"])
+    fs.copyFileSync(path.resolve(__dirname,"../packages/maa",key), path.join(dir,key));
+  const {digest, parts} = read(dir);
+  fs.writeFileSync(grants, JSON.stringify({maa:digest}));
+  fs.writeFileSync(path.join(home,"maa-authorized-files.json"),JSON.stringify({digest,parts}));
+  const main = path.resolve(__dirname,"../src/main/main.cjs"), loader = createRequire(main);
+  let starts=0;
+  const mocks = {
+    child_process:{spawn(){
+      starts++;
+      const {PassThrough} = require("node:stream");
+      const child = new (require("node:events").EventEmitter)();
+      child.stdin=new PassThrough();
+      child.stderr=new PassThrough();
+      child.stdout=new PassThrough();
+      child.stdout.end("locked\n");
+      return child;
+    }},
+    electron:{protocol:{registerSchemesAsPrivileged(){}},app:{
+      getPath:()=>home,requestSingleInstanceLock:()=>false,quit(){}}},
+    "./layout.cjs":{base:home,system:home,plugins:root,data:()=>home,logs:home},
+  };
+  const ctx = vm.createContext({__dirname:path.dirname(main), process:{env:{}},
+    require:k=>mocks[k]??loader(k),setTimeout,clearTimeout,console});
+  const run = text => vm.runInContext(text,ctx);
+  run(fs.readFileSync(main,"utf8"));
+  run("scan()");
+  t.after(()=>run("clearTimeout(maaTimer)"));
+  assert.ok(run("enabled(registry.maa)"));
+  return {home,dir,file,grants,digest,run,starts:()=>starts,check:()=>run("recheckMaa()")};
+}
+
+test("复核未变化的 MAA 不扫描其他插件、重启服务或触发战报补发", t => {
+  const h = fixture(t);
+  h.run("let effects=0; services={sync(){effects++}}; maaReports={resume(){effects++}}");
+  const list = fs.readdirSync;
+  let enumerated = 0;
+  t.mock.method(fs,"readdirSync",(dir,...args)=>{
+    if(dir===path.dirname(h.dir)) enumerated++;
+    return list(dir,...args);
+  });
+  assert.ok(h.check());
+  assert.ok(h.check());
+  assert.equal(enumerated,0);
+  assert.equal(h.run("effects"),0);
+});
+
+test("仅 MAA 的合法调试截图增删不影响授权，异常图片和相邻路径仍受保护",t=>{
+  const h=fixture(t);
+  fs.writeFileSync(h.file,png);
+  assert.equal(read(h.dir).digest,h.digest);
+  assert.ok(h.check());
+  fs.writeFileSync(h.file,Buffer.concat([png,Buffer.from("extra")]));
+  assert.equal(h.check(),false);
+  assert.match(h.run("maaProblem()"),/PNG/);
+  fs.unlinkSync(h.file);
+  assert.ok(h.check());
+  fs.writeFileSync(h.file+".exe",png);
+  assert.equal(h.check(),false);
+});
+
+test("其他完整应用仍校验同名图片，MAA 的非法日期仍计入摘要",t=>{
+  const h=fixture(t);
+  const other=path.join(h.home,"other");
+  fs.cpSync(h.dir,other,{recursive:true});
+  const manifest=path.join(other,"manifest.json");
+  fs.writeFileSync(manifest,JSON.stringify({...JSON.parse(fs.readFileSync(manifest)),id:"other"}));
+  const initial=read(other).digest;
+  fs.writeFileSync(path.join(other,frame),png);
+  assert.notEqual(read(other).digest,initial);
+  fs.writeFileSync(h.file.replace("12.23","02.30"),png);
+  assert.notEqual(read(h.dir).digest,h.digest);
+});
+
+test("脚本属性读取失败没有运行文件的等待资格",t=>{
+  const h=fixture(t), stat=fs.lstatSync;
+  t.mock.method(fs,"lstatSync",(file,...args)=>{
+    if(file===path.join(h.dir,"worker.py"))throw Object.assign(Error("busy"),{code:"EBUSY"});
+    return stat(file,...args);
+  });
+  assert.equal(h.check(),false);
+  assert.ok(h.run("registry.maa.invalid"));
+  assert.ok(!h.run("registry.maa.runtimePending"));
+});
+
+for (const method of ["lstatSync","readFileSync"]) {
+  test("合法截图短暂占用只暂停 MAA，解锁后复核恢复 · "+method,t=>{
+    const h=fixture(t);
+    fs.writeFileSync(h.file,png);
+    const real=fs[method];
+    let once=true;
+    t.mock.method(fs,method,(file,...args)=>{
+      if(file===h.file&&once){once=false;throw Object.assign(Error("busy"),{code:"EBUSY"});}
+      return real(file,...args);
+    });
+    assert.equal(h.check(),false);
+    assert.equal(h.run("registry.maa.runtimePending"),true);
+    assert.equal(h.run("enabled(registry.maa)"),false);
+    assert.ok(h.run("list()[0].runtimePending"));
+    assert.equal(h.check(),true);
+    assert.equal(h.run("registry.maa.digest"),h.digest);
+  });
+}
+
+for (const mode of ["protected","revoked","timeout"]) {
+  test("截图属性受阻不能掩盖受保护文件变化、撤权或超时 · "+mode,t=>{
+    const h=fixture(t),real=fs.lstatSync;
+    fs.writeFileSync(h.file,png);
+    t.mock.method(fs,"lstatSync",(file,...args)=>{
+      if(file===h.file)throw Object.assign(Error("busy"),{code:"EBUSY"});
+      return real(file,...args);
+    });
+    assert.equal(h.check(),false);
+    assert.ok(h.run("registry.maa.runtimePending"));
+    if(mode==="protected")fs.appendFileSync(path.join(h.dir,"worker.py"),"\n# changed");
+    if(mode==="revoked")fs.writeFileSync(h.grants,"{}");
+    if(mode==="timeout")h.run("maaWriteStarted.at-=4000");
+    assert.equal(h.check(),false);
+    assert.ok(!h.run("registry.maa.runtimePending"));
+    if(mode==="protected")assert.match(h.run("maaProblem()"),/worker\.py/);
+    if(mode==="timeout"){
+      assert.match(h.run("maaProblem()"),/属性/);
+      assert.ok(!h.run("maaProblem()").includes(h.home));
+      assert.equal(h.check(),false);
+      assert.ok(!h.run("registry.maa.runtimePending"));
+    }
+  });
+}
+
+// Exercise the real scheduled entry. Only the worker and native reservation
+// are fakes. A late recovery may never launch a second worker.
+for(const mode of ["recover","cancel","script","revoke","expire"]){
+  test("定时触发等待复核后最多启动一次 · "+mode,async t=>{
+    const h=fixture(t);
+    h.run("maaRemote={reserve:()=>({release(){}})}");
+    const at=()=>new Date(2026,11,23,21,0,12);
+    const scheduler=require("../src/main/daily.cjs")({
+      home:h.home,now:at,load:()=>[],write(){},send(){},report(){},
+      run:(_,due)=>h.run("runMaa")(due),
+    });
+    scheduler.edit({op:"add",target:path.join(h.dir,"daily.py"),at:"21:00"});
+    fs.writeFileSync(h.file,png);
+    let busy=true;
+    const stat=fs.lstatSync;
+    t.mock.method(fs,"lstatSync",(file,...args)=>{
+      if(file===h.file&&busy)throw Object.assign(Error("locked"),{code:"EPERM"});
+      return stat(file,...args);
+    });
+    const tick=scheduler.tick();
+    assert.equal(h.starts(),0);
+    assert.ok(h.run("registry.maa.runtimePending"));
+    await assert.rejects(h.run("runMaa()"),/复核/);
+    if(mode==="cancel")scheduler.edit({op:"toggle",id:scheduler.list()[0].id});
+    if(mode==="script")fs.appendFileSync(path.join(h.dir,"worker.py"),"\n# changed");
+    if(mode==="revoke")fs.writeFileSync(h.grants,"{}");
+    if(mode==="expire")h.run("maaWriteStarted.at-=4000");
+    busy=false;
+    await tick;
+    h.check();
+    await scheduler.tick();
+    assert.equal(h.starts(),Number(mode==="recover"));
+  });
+}
+
+// Use the production request handler with a mock transport and emulator.
+// No loopback server, real account or native application is involved.
+for(const mode of ["ready","partial","revoked","edited","reauthorized","expired"]){
+  test("领取 LinkStart 时按原授权复核且不重复下发 · "+mode,async t=>{
+    const h=fixture(t);
+    const file=path.resolve(__dirname,"../src/main/maa/maa-remote.cjs"), load=createRequire(file);
+    let handler;
+    const server={on(){},listen(){}};
+    const ctx=vm.createContext({
+      module:{exports:{}},Buffer,process:{env:{ProgramFiles:h.home}},
+      require:key=>key==="node:http"?{createServer:fn=>{handler=fn;return server}}:
+        key==="./maa-records.cjs"?{begin:()=>null}:load(key),
+    });
+    vm.runInContext(fs.readFileSync(file,"utf8")+'\nprobe=async()=>{vm="ready"}',ctx);
+    const settings={user:"test",device:"demo",port:0};
+    const remote=ctx.module.exports(settings,h.run("()=>enabled(registry.maa)"),h.run("captureMaaGrant"));
+    async function poll(){
+      const req=Object.assign(require("node:stream").Readable.from([Buffer.from(JSON.stringify(settings))]),
+        {method:"POST",url:"/maa/getTask",headers:{}});
+      let reply;
+      await handler(req,{writeHead(){},end:s=>{reply=JSON.parse(s)}});
+      return reply.tasks;
+    }
+    await poll();
+    const lease=remote.reserve(), id=await lease.request("start");
+    if(mode==="revoked")fs.writeFileSync(h.grants,"{}");
+    if(mode==="edited")fs.appendFileSync(path.join(h.dir,"worker.py"),"\n# changed");
+    if(mode==="reauthorized"){
+      fs.writeFileSync(h.grants,"{}");
+      assert.equal(h.check(),false);
+      fs.writeFileSync(h.grants,JSON.stringify({maa:h.digest}));
+      assert.equal(h.check(),true);
+    }
+    if(mode==="partial"||mode==="expired"){
+      fs.writeFileSync(h.file,png.subarray(0,25));
+      assert.deepEqual(await poll(),[]);
+      if(mode==="expired"){
+        h.run("maaWriteStarted.at-=4000");
+        assert.deepEqual(await poll(),[]);
+      }
+      fs.writeFileSync(h.file,png);
+    }
+    assert.deepEqual(await poll(),["ready","partial"].includes(mode)?[{id,type:"LinkStart"}]:[]);
+    assert.deepEqual(await poll(),[]);
+    lease.release();
+  });
+}

@@ -60,7 +60,9 @@ module.exports=function daily({home,load,write,run,report,send,logDir,now=()=>ne
       audit("按时触发",t);mark("正在启动");
       try{
         if(!allowed.test(t.target)||!path.isAbsolute(t.target)||!fs.existsSync(t.target))throw Error("文件不存在或不受支持");
-        await run(t.target);
+        // A launch may be waiting for a runtime file. An edit cancels that wait.
+        await run(t.target,()=>tasks.some(a=>a.id===t.id&&a.enabled&&a.target===t.target&&
+          a.at===t.at&&a.last===day&&a.changed===t.changed));
         audit("启动已受理",t);mark("已启动 "+clock(d));
       }catch(e){
         audit("启动失败",t,e.message);mark("启动失败");

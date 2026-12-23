@@ -64,14 +64,28 @@ function digestFiles(dir,all,manifest){
   // Record the bytes actually covered by desktop approval. The mobile service
   // checks these hashes before caching any independently read web resources.
   const mobileHashes=new Map();
-  let size=0;
-  const entries=all.map(k=>{
-    const f=p.join(dir,k), st=fs.lstatSync(f,{bigint:true});
+  let size=0, unfinished;
+  // A partial package never enters the cache. Continue hashing protected
+  // files so a changed script takes precedence over a busy runtime file.
+  function pending(error) {
+    if(!policy.isRuntimePending(error))throw error;
+    unfinished??=error;
+  }
+  function validateState(f,rel,rule,st) {
+    try{return policy.validate(f,rel,rule,st)}
+    catch(error){pending(error);return null}
+  }
+  const entries=[];
+  for(const k of all){
+    const f=p.join(dir,k);
+    let st;
+    try{st=strict?policy.metadata(f,k.split(p.sep).join("/")):fs.lstatSync(f,{bigint:true})}
+    catch(err){pending(err);continue}
     if(!st.isFile() || (strict && st.nlink!==1n))throw Error(k+" · 非普通文件或多重硬链接");
     size+=Number(st.size);
     if(size>LIMITS.bytes)throw Error("插件超过 5 GiB");
-    return {k,f,st};
-  });
+    entries.push({k,f,st});
+  }
   const layered=manifest.application===true||all.length>100||size>LIMITS.inline;
   const h=hash();
   if(layered)h.update(strict?"flyOS-maa-v2\0":"flyOS-app-v1\0");
@@ -80,7 +94,14 @@ function digestFiles(dir,all,manifest){
       const rel=k.split(p.sep).join("/");
       const rule=policy.kind(rel);
       if(rule){
-        const sig=policy.validate(f,rel,rule,st);
+        if(rule==="frame"){
+          const stamp=fingerprint(st);
+          if(previous?.get(k)?.frame!==stamp)validateState(f,rel,rule,st);
+          next.set(k,{frame:stamp});
+          ignored.add(k);
+          continue;
+        }
+        const sig=validateState(f,rel,rule,st);
         if(!sig){ignored.add(k);continue}
         parts[rel]=sig.toString("hex");
         h.update(JSON.stringify([rel,"state-v2"])).update(sig);
@@ -106,6 +127,12 @@ function digestFiles(dir,all,manifest){
     next.set(k,record);
     if(mobile)mobileHashes.set(k,record.digest.toString("hex"));
     h.update(record.digest);
+  }
+  if(unfinished){
+    // A diagnostic comparison only. Never return or cache this as a plugin.
+    unfinished.protectedDigest=h.digest("hex");
+    unfinished.parts=parts;
+    throw unfinished;
   }
   if(layered){
     fileCache.set(key,next);

@@ -55,7 +55,8 @@ async function launch(){
  finally{launching=false;checked=0}
 }
 const http=require('node:http'),{randomUUID}=require('node:crypto')
-module.exports=({user,device,port},allowed)=>{
+module.exports=({user,device,port},allowed,captureGrant)=>{
+ const startChecks=new WeakMap()
  const types=['HeartBeat','StopTask','CaptureImageNow','LinkStart',...['Combat','Recruiting','Base','Mission','Mall','WakeUp'].map(v=>'LinkStart-'+v)]
  const logStarts=new WeakMap()
  let captured=0,seen=0,history=[],image='',imageId='',error=''
@@ -82,6 +83,16 @@ module.exports=({user,device,port},allowed)=>{
      if(req.url.endsWith('getTask')){
        seen=Date.now()
        const tasks=[]
+       // The worker can take seconds to poll. Check only an unclaimed start,
+       // before changing its status or handing its ID to the application.
+       const start=history.find(t=>t.state==="等待领取"&&t.type.startsWith("LinkStart"))
+       if(start){
+         const decision=startChecks.get(start)()
+         if(decision!=="allow"){
+           if(decision!=="wait")start.state="已取消"
+           return send(200,{tasks})
+         }
+       }
        if(!allowed())return send(200,{tasks})
        for(const t of history.slice().reverse())if(t.state==='等待领取'){
          if(t.type.startsWith('LinkStart'))logStarts.set(t,records.begin())
@@ -115,6 +126,7 @@ module.exports=({user,device,port},allowed)=>{
    if(type?.startsWith("LinkStart")&&owner&&owner!==token)throw Error("自动队列已占用 MAA")
    if(!allowed())throw Error('请先启用 MAA 插件')
    if(captured&&Date.now()-captured>600000){image='';imageId='';captured=0}
+   const check=type?.startsWith("LinkStart") ? token?.check ?? captureGrant() : null
    const warning=singleTaskWarning(type)
    if(warning)throw Error(warning)
    if(type==='launchVm'){await launch();type=''}
@@ -129,6 +141,7 @@ module.exports=({user,device,port},allowed)=>{
      if(type.startsWith("LinkStart")&&owner&&owner!==token)throw Error("自动队列已占用 MAA")
      if(history.some(t=>pending(t)&&(t.type===type||(type.startsWith('LinkStart')&&t.type.startsWith('LinkStart')))))throw Error('已有任务等待回执')
      history.unshift({id:randomUUID(),type,time:Date.now(),state:'等待领取'})
+     if(check)startChecks.set(history[0],check)
      history=history.filter((t,i)=>i<25||pending(t))
      if(token)return history[0]
    }
@@ -143,7 +156,7 @@ module.exports=({user,device,port},allowed)=>{
    refresh()
    if(!allowed()||error)throw Error(error||'MAA 插件不可用')
    if(owner||running())throw Error("已有 MAA 任务正在执行")
-   const token=owner={}
+   const token=owner={check:captureGrant()}
    let task
    return {
      async request(op){
