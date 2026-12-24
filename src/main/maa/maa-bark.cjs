@@ -89,7 +89,7 @@ function service(layout,remote,deps={}){
    return {...record,loot:loot[record.day]}
  }
  const poster=async r=>{
-   const tag=r.id+r.end+r.state+JSON.stringify([r.loot.items.map(x=>[x.id,x.qty]),r.loot.depot,r.loot.stages,r.loot.sanity])
+   const tag=r.id+r.end+r.state+JSON.stringify([r.loot.items.map(x=>[x.id,x.qty]),r.loot.depot,r.loot.stages,r.loot.sanity,r.loot.reportStatus])
    if(cache?.tag!==tag){
     let bytes
     try{bytes=await (deps.render||render)(r)}catch{throw Error("战报生成失败，请检查 Python、Pillow 与微软雅黑字体")}
@@ -115,7 +115,7 @@ function service(layout,remote,deps={}){
    const earned=screen?'':loot.items.map(t=>t.name+' ×'+t.qty.toLocaleString('en-US')).join('、')
    const net=loot?.depot?.items.map(t=>t.name+' +'+t.qty.toLocaleString('en-US')).join('、')
    const brief=(s,max)=>s.length>max?s.slice(0,max).split('、').slice(0,-1).join('、')+'…（完整清单见 flyOS）':s
-   const body=screen?'MuMu 12 · 实例 0':(earned?'作战掉落　'+brief(earned,360):'MAA 日报暂无可确认的作战掉落')+
+   const body=screen?'MuMu 12 · 实例 0':(loot.unconfirmed?'MAA 日报暂不可读，作战和掉落未确认':earned?'作战掉落　'+brief(earned,360):'MAA 日报暂无可确认的作战掉落')+
     (net?'\n仓库净增（含掉落）　'+brief(net,230):'')+'\n'+[
      r.date.slice(5)+' '+r.start.slice(0,5)+'–'+r.end.slice(0,5),
      Math.floor(r.seconds/60)+'分'+r.seconds%60+'秒',

@@ -58,6 +58,7 @@ const files = [
   "src/main/maa/maa-remote.cjs",
   "src/main/maa/maa-state.cjs",
   "src/main/maa/maa-window.py",
+  "src/main/maa/maa_callbacks.py",
   "src/main/main.cjs",
   "src/main/mobile.cjs",
   "src/main/notepad.cjs",

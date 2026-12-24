@@ -57,7 +57,14 @@ txt(53,169,"日常"+data["state"],64,ink,True)
 txt(58,244,data["start"]+"    —    "+data["end"],28,green)
 box((0,446,960,H),"#faf9f3")
 box((38,410,922,578),"#ffffff",26)
-for i,(title,val) in enumerate([("运行时长",duration(data["seconds"])),("作战场次",str(loot.get("count") or "—")),("消耗理智",str(loot.get("sanity") or data["sanity"] or "—"))]):
+def combat_value(field):
+    value = loot.get(field)
+    if loot.get("unconfirmed") or loot.get("reportStatus") == "absent" or value is None:
+        return "—"
+    return str(value)
+
+
+for i,(title,val) in enumerate([("运行时长",duration(data["seconds"])),("作战场次",combat_value("count")),("消耗理智",combat_value("sanity"))]):
     x=[73,406,672][i]
     if i:box((x-32,451,x-30,538),"#e2e9df")
     txt(x,460,title,23,muted)
@@ -81,7 +88,7 @@ for i,item in enumerate(items[:36]):
     text=item['name']
     txt(x+94,y+44,text if len(text)<=10 else text[:9]+"…",24 if len(text)<8 else 19,ink,True)
     txt(x+402,y+44,"× "+format(item['qty'],","),26,green,True,"rm")
-if not items:txt(58,720,"MAA 日报暂无已确认的作战掉落",23,muted)
+if not items:txt(58,720,"MAA 日报暂不可读，作战和掉落未确认" if loot.get("unconfirmed") else "MAA 日报暂无已确认的作战掉落",23,muted)
 txt(58,710+rows*103,"仅统计 MAA 识别的关卡掉落"+("，更多物品见看板" if len(items)>36 else ""),20,muted)
 if gains:
     y=785+rows*103

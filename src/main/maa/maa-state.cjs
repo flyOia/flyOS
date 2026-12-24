@@ -93,13 +93,26 @@ function project(bytes,modern){
  return JSON.stringify(canonical(root,[]));
 }
 const counts=o=>obj(o)&&Object.entries(o).every(([k,v])=>id(k)&&int(v));
-function daily(x){
- shape(x,["version","sessions"]);check(x.version===1&&Array.isArray(x.sessions));
+function daily(x,history=false){
+ // The read-only statistics view also accepts older rows without a time
+ // window or optional counters. Authorization still requires the full schema.
+ shape(x,history?["sessions"]:["version","sessions"],history?["version"]:[]);
+ check((x.version===1||(history&&x.version===undefined))&&Array.isArray(x.sessions));
  const keys=["times","rounds","sanity","medicinesUsed","expiringMedicinesUsed","stonesUsed"];
  for(const s of x.sessions){
-   shape(s,["stage","startTime","endTime","drops",...keys]);
-   check(id(s.stage)&&instant(s.startTime)&&instant(s.endTime)&&Date.parse(s.endTime)>=Date.parse(s.startTime)&&counts(s.drops)&&keys.every(k=>int(s[k])));
+   if(history)shape(s,["stage","drops","times","sanity"],
+     ["startTime","endTime","rounds","medicinesUsed","expiringMedicinesUsed","stonesUsed"]);
+   else shape(s,["stage","startTime","endTime","drops",...keys]);
+   if(!history||s.startTime!==undefined||s.endTime!==undefined)
+     check(instant(s.startTime)&&instant(s.endTime)&&Date.parse(s.endTime)>=Date.parse(s.startTime));
+   check(id(s.stage)&&counts(s.drops)&&keys.every(k=>(history&&s[k]===undefined)||int(s[k])));
+   if(history&&!s.times)check(!s.sanity&&!s.medicinesUsed&&!s.stonesUsed&&!s.expiringMedicinesUsed&&
+     !Object.values(s.drops).some(Boolean));
  }
+ return x.sessions;
+}
+function reportSessions(bytes){
+ return daily(parse(bytes).root,true);
 }
 function stats(k,x){
  if(k==="app/data/DepotData.json"){
@@ -155,4 +168,4 @@ function validate(f,k,type,st){
    return result||null;
  }catch{throw Error(k+" · JSON 不完整、含歧义或状态结构不符")}
 }
-module.exports={parse,kind,validate,project};
+module.exports={parse,reportSessions,kind,validate,project};
