@@ -13,9 +13,10 @@
     "precheck": "node scripts/icon-build.mjs",
     "check:plugins": "node scripts/local-plugin.cjs",
     "check:mobile": "node scripts/check-mobile.cjs",
+    "test:update": "node --test tests/plugin-update.test.cjs",
     "test:mobile": "node --test tests/mobile-*.test.cjs",
     "plugin:install": "node scripts/local-plugin.cjs",
-    "test": "npm run check && npm run check:plugins && npm run check:mobile && npm run test:mobile && node scripts/check-plugin.cjs examples/hello --sample && node scripts/check-plugin.cjs examples/disk-free --sample && npm run build"
+    "test": "npm run check && npm run check:plugins && npm run check:mobile && npm run test:update && npm run test:mobile && node scripts/check-plugin.cjs examples/hello --sample && node scripts/check-plugin.cjs examples/disk-free --sample && npm run build"
   },
   "devDependencies": {
     "@resvg/resvg-js": "^2.6.2",

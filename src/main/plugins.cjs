@@ -263,11 +263,16 @@ function importDirectory(dir,root){
   });
 }
 function copyChecked(dir,root){
+  const {checkRelease,runtimeSeal,checkRuntime}=require("./plugin-update.cjs");
   dir=p.resolve(dir);root=p.resolve(root);
   const a=read(dir),dest=p.join(root,a.id);
   if(dir.toLowerCase()!==dest.toLowerCase()){
-    if(fs.existsSync(dest))throw Error("同名插件已存在，请在插件目录中编辑或更新");
+    if(fs.existsSync(dest)){
+      checkRelease(read(dest),a);
+      throw Error("同名插件已存在，请在插件目录中编辑或更新");
+    }
     if(!p.isAbsolute(p.relative(dir,root)) && p.relative(dir,root).split(p.sep)[0]!=="..")throw Error("不能从插件根目录的上级导入");
+    const runtime=runtimeSeal(a);
     const tmp=fs.mkdtempSync(p.join(root,".import-"));
     try{
       for(const k of a.all){
@@ -276,7 +281,10 @@ function copyChecked(dir,root){
         fs.mkdirSync(p.dirname(f),{recursive:true});
         fs.copyFileSync(src,f,fs.constants.COPYFILE_EXCL);
       }
-      if(read(tmp).digest!==a.digest)throw Error("导入期间插件发生变化");
+      const staged=read(tmp),current=read(dir);
+      if(staged.digest!==a.digest||current.digest!==a.digest)throw Error("导入期间插件发生变化");
+      checkRuntime(staged,runtime);
+      checkRuntime(current,runtime);
       fs.renameSync(tmp,dest);
     }catch(e){
       if(p.dirname(tmp)===root && p.basename(tmp).startsWith(".import-") && !fs.lstatSync(tmp).isSymbolicLink())

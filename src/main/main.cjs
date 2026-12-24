@@ -90,6 +90,32 @@ function hasCharger() {
   const a = registry["charger-monitor"];
   return !!enabled(a) && a.digest === chargerDigest;
 }
+let updateHold;
+const updateBlocked=id=>!!updateHold&&(updateHold==="*"||updateHold===id);
+const recoveryMessage="插件恢复检查未通过，已暂停执行。请检查原版本和数据后重新启动。";
+async function checkPendingUpdate(){
+  const {pendingUpdate,verifyRestoredMaa}=require("./plugin-update.cjs");
+  // An interrupted switch needs its original updater. Only a restored,
+  // still-authorized MAA installation is eligible for a read-only probe.
+  updateHold="*";
+  try{
+    const pending=pendingUpdate(home);
+    if(!pending){updateHold=undefined;return}
+    const {tx}=pending;
+    updateHold=tx.id;
+    if(tx.id!=="maa"||tx.phase!=="verifying"||test)return;
+    const {parse}=require("./maa/maa-state.cjs");
+    const queueFile=p.join(layout.managed?p.join(layout.base,"data","plugins","maa"):home,"maa-queue.json");
+    await verifyRestoredMaa({system:home,transaction:tx,queueFile,
+      read:()=>plugins.read(p.join(root,"maa")),
+      approved:a=>!quitting&&a.digest===allowed.maa&&parse(fs.readFileSync(permissions)).root.maa===a.digest,
+      probe:a=>plugins.sample(bundled.provider(a)),
+      commit(retire){
+        retire();
+        updateHold=undefined;
+      }});
+  }catch{ /* Keep the record and deny all affected execution paths. */ }
+}
 function setupPlugins() {
   fs.mkdirSync(root, { recursive: true });
   const dest=p.join(root,"hello"); if(!fs.existsSync(permissions)&&!fs.existsSync(dest)) fs.cpSync(p.join(__dirname,"../../examples","hello"),dest,{recursive:true});
@@ -109,6 +135,7 @@ function recheckMaa(){
   return enabled(registry.maa);
 }
 function maaProblem(){
+  if(updateBlocked("maa"))return recoveryMessage;
   return registry.maa?.problem || (checkingMaa?"MAA 正在重新校验，请稍后重试":"请先在插件管理中启用 MAA");
 }
 function readInstalled(dir){
@@ -171,7 +198,7 @@ function scan() {
   }
 }
 function enabled(a) {
-  if(!a||a.invalid||!a.digest||(a.id==="maa"&&checkingMaa))return false;
+  if(!a||updateBlocked(a.id)||a.invalid||!a.digest||(a.id==="maa"&&checkingMaa))return false;
   if(a?.id==="ai-quota" && a.digest===aiDigest && allowed[a.id]===undefined)
     return true; // Built-in, no executable provider or launch action. Explicit disable wins.
   return a && allowed[a.id] === a.digest;
@@ -189,7 +216,7 @@ function list() {
     name: a.name,
     version: a.version,
     active: !!enabled(a),
-    problem:a.problem||"",invalid:!!a.invalid,canRevoke:a.id==="maa"&&!!allowed.maa&&!enabled(a),
+    problem:updateBlocked(a.id)?recoveryMessage:a.problem||"",invalid:!!a.invalid||updateBlocked(a.id),canRevoke:a.id==="maa"&&!!allowed.maa&&!enabled(a),
     service:enabled(a)?services?.state(a):undefined,
     defaultShortcut:!!a.meta?.defaultShortcut,
     aiQuota:a.id==="ai-quota" && a.digest===aiDigest,
@@ -265,6 +292,7 @@ async function tick(forceId, refreshFailed = false) {
 }
 async function approve(a) {
   if(!a||a.invalid)throw Error(a?.problem||"插件未通过校验");
+  if(updateBlocked(a.id))throw Error(recoveryMessage);
   const res = await dialog.showMessageBox(win, {
     type: "question",
     title: "启用本地插件",
@@ -748,9 +776,12 @@ else {
     require("./sensors.cjs").close();
   }
   app.whenReady().then(async () => {
+    await checkPendingUpdate();
     setupPlugins();
-    if (!fs.existsSync(permissions)) bundled.setup(root);
-    write(permissions, allowed);
+    if(!updateHold&&!fs.existsSync(permissions)){
+      bundled.setup(root);
+      fs.writeFileSync(permissions,JSON.stringify(allowed),{flag:"wx",mode:0o600});
+    }
     scan();
     protocol.handle("fly-widget", (request) => {
       const [id, key, digest] = new URL(request.url).pathname
