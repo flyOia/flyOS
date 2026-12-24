@@ -108,6 +108,14 @@ function recheckMaa(){
   invalidateMaa();scan();
   return enabled(registry.maa);
 }
+function currentMaaGrant(){
+  if(quitting||!enabled(registry.maa))return false;
+  try{
+    const st=fs.lstatSync(permissions);
+    return st.isFile()&&st.nlink===1&&
+      require("./maa/maa-state.cjs").parse(fs.readFileSync(permissions)).root.maa===registry.maa.digest;
+  }catch{return false}
+}
 function maaProblem(){
   return registry.maa?.problem || (checkingMaa?"MAA 正在重新校验，请稍后重试":"请先在插件管理中启用 MAA");
 }
@@ -153,7 +161,11 @@ function scan() {
   for (const id of Object.keys(memory)) {
     if (!enabled(next[id]) || next[id].digest !== memory[id].digest) delete memory[id];
   }
-  if(!enabled(registry.maa)){if(!checkingMaa||maaRetry>=3)releaseMaa()}
+  if(!enabled(registry.maa)){
+    maaRemote?.revoke?.();
+    maaReports?.revoke?.();
+    if(!checkingMaa||maaRetry>=3)releaseMaa()
+  }
   else if(maaReports)void maaReports.resume();
   services?.sync(registry,enabled);
   if (!test && !quitting) {
@@ -450,7 +462,7 @@ function bindQuick(){
 }
 const maaTarget=p.join(root,"maa","daily.py");
 async function runMaa(){
-  if(test || !recheckMaa())throw Error(maaProblem());
+  if(test || !recheckMaa() || !currentMaaGrant())throw Error(maaProblem());
   if(!maaRemote)throw Error("MAA 远程服务未配置")
   const lease=maaRemote.reserve()
   return new Promise((resolve,reject)=>{
@@ -840,9 +852,9 @@ else {
     ])
       screen.on(ev, fitDisplay);
     const remoteConfig=load(p.join(layout.data("maa"),"remote.json"),null)
-    if(!test&&remoteConfig)maaRemote=require("./maa/maa-remote.cjs")(remoteConfig,()=>!!enabled(registry.maa))
+    if(!test&&remoteConfig)maaRemote=require("./maa/maa-remote.cjs")(remoteConfig,currentMaaGrant)
     if(maaRemote){
-      maaReports=require("./maa/maa-bark.cjs").service(layout,maaRemote)
+      maaReports=require("./maa/maa-bark.cjs").service(layout,maaRemote,{authorized:currentMaaGrant})
       if(enabled(registry.maa))void maaReports.resume()
     }
     ipcMain.handle("fly", async (e, ...args) => {

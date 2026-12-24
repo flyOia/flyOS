@@ -748,9 +748,16 @@ def record_history(cfg, sites):
         history.record(items)
 
 
-def run_round(cfg, state, force=False, verbose=False):
+def read_config():
+    with open(CFG_PATH, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def run_round(cfg, state, force=False, verbose=False, refresh=None):
     cfg = ensure_token(cfg)
     ok, payload, sites = collect(cfg)
+    if refresh and refresh() != cfg:
+        return state, {}
     if not ok:
         log(f"请求失败：{payload}")
         if any(k in str(payload) for k in ("401", "403", "登录", "token", "未授权", "失效")):
@@ -779,6 +786,9 @@ def run_round(cfg, state, force=False, verbose=False):
         state["_last_run"] = time.time()
         return state, hits
 
+    # A stop and restart can have the same armed_since timestamp.
+    if refresh and refresh() != cfg:
+        return state, {}
     fresh = dedupe(cfg, state, hits, force=force)
 
     for sname, items in fresh.items():
@@ -905,7 +915,7 @@ def main():
 
     state = load_state()
     if args.once:
-        state, _ = run_round(cfg, state, force=args.force, verbose=args.verbose)
+        state, _ = run_round(cfg, state, force=args.force, verbose=args.verbose, refresh=read_config)
         save_state(state)
         return 0
 
@@ -914,7 +924,7 @@ def main():
     log(f"开始轮询，间隔 {interval}s（±{jitter}s 抖动），Ctrl+C 停止")
     while True:
         try:
-            state, _ = run_round(cfg, state, force=args.force, verbose=args.verbose)
+            state, _ = run_round(read_config(), state, force=args.force, verbose=args.verbose, refresh=read_config)
             save_state(state)
             args.force = False
         except KeyboardInterrupt:

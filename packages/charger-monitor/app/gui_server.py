@@ -307,6 +307,8 @@ class Handler(SimpleHTTPRequestHandler):
                     return self._json({"error": "watch 必须是数组"}, 400)
 
                 def _set_watch(c):
+                    if c.get("watch") != watch:
+                        c["queue_revision"] = c.get("queue_revision", 0) + 1
                     c["watch"] = watch
 
                 mutate_cfg(_set_watch)
@@ -344,17 +346,13 @@ class Handler(SimpleHTTPRequestHandler):
                 want = bool(data.get("armed"))
 
                 def _set_armed(c):
+                    if bool(c.get("armed")) == want:
+                        return
+                    c["queue_revision"] = c.get("queue_revision", 0) + 1
                     c["armed"] = want
                     c["armed_since"] = int(time.time()) if want else 0
 
                 cfg, _ = mutate_cfg(_set_armed)
-                if want:
-                    # 刚按下「开始排队」，清掉旧冷却，让第一次命中立刻提醒
-                    try:
-                        with open(os.path.join(os.path.dirname(HERE), "..", "..", "data", "plugins", "charger-monitor", "state.json"), "w", encoding="utf-8") as f:
-                            json.dump({}, f)
-                    except Exception:
-                        pass
                 return self._json({
                     "ok": True,
                     "armed": want,

@@ -59,9 +59,13 @@ function createCatalog(sampleFor, handlers) {
       return { data: null, updatedAt: null, status: "waiting" };
     const history = { data: previous?.data ?? null, updatedAt: previous?.updatedAt ?? null };
     // A desktop read can succeed without containing any usable mobile fields.
-    // Use the host fallback only when this version has no valid projection yet.
     let failed = !!(sample.refreshFailed || sample.data?.error);
-    const source = failed ? (history.data ? null : sample.lastSuccess) : sample;
+    // The phone may have missed the latest desktop update. Only advance
+    // history to a newer, valid projection from this authorization.
+    const prior = sample.lastSuccess;
+    const newer = Number.isFinite(prior?.time) && !prior.refreshFailed &&
+      (!history.data || prior.time > history.updatedAt);
+    const source = failed ? (newer ? prior : null) : sample;
     if (source?.digest === digest && source.data && !source.data.error) {
       const data = projectData(mobile.fields, source.data);
       if ((mobile.fields.length && !Object.keys(data).length) ||
