@@ -95,6 +95,7 @@ function Desk({ boot }) {
     [now, time] = useState(new Date()),
     [stats, stat] = useState<any>(),
     [tasks,setTasks] = useState<any[]>(boot.tasks),
+    [dailyIssue,setDailyIssue] = useState(boot.dailyIssue||""),
     [fullScreen,setFullScreen]=useState(boot.fullScreen),
     [shortcuts,setShortcuts] = useState(boot.shortcuts),
     [at,setAt] = useState("08:00"),
@@ -385,6 +386,7 @@ function Desk({ boot }) {
       if(e.widgetHome)navigate(false);
       if (e.quick)shortcutHandler.current(e.quick);
       if (e.tasks)setTasks(e.tasks);
+      if (typeof e.dailyIssue==="string")setDailyIssue(e.dailyIssue);
       if (typeof e.fullScreen==="boolean")setFullScreen(e.fullScreen);
       if (typeof e.shortcuts==="boolean")setShortcuts(e.shortcuts);
       if (e.plugins) {
@@ -484,7 +486,7 @@ function Desk({ boot }) {
     >
       <Paper
         rail={rail}
-        tasks={tasks} charging={typeof charging==="string" && charging.startsWith("plugin:") && detailPages.some(p=>"plugin:"+p.id===charging) ? charging : charging==="maa"?(maa?.active?"maa":false):charging==="audio"?(audioEnabled?"audio":false):charging==="network" ? (network?.active?"network":false) : charging && hasCharger}
+        tasks={tasks} dailyIssue={dailyIssue} charging={typeof charging==="string" && charging.startsWith("plugin:") && detailPages.some(p=>"plugin:"+p.id===charging) ? charging : charging==="maa"?(maa?.active?"maa":false):charging==="audio"?(audioEnabled?"audio":false):charging==="network" ? (network?.active?"network":false) : charging && hasCharger}
         shortcuts={shortcuts}
         hasCharger={hasCharger}
         navigate={navigate}
@@ -655,12 +657,16 @@ function Desk({ boot }) {
             {panel === "daily" && (
               <>
                 <small>按本机时间每天启动一次。看板隐藏到托盘后仍会运行，退出或休眠期间错过的任务不会补跑。</small>
-                <button onClick={async()=>{const path=await call("dailyPick");if(path)setFile(path)}}>
+                {dailyIssue&&<>
+                  <small role="alert">{dailyIssue} 恢复前暂停调度、补跑和编辑。</small>
+                  <button onClick={async()=>{await call("dailyRetry");info("已重新读取每日任务")}}>重新读取每日任务</button>
+                </>}
+                <button disabled={!!dailyIssue} onClick={async()=>{const path=await call("dailyPick");if(path)setFile(path)}}>
                   <FolderOpen/>选择程序或脚本
                 </button>
                 {file && <small>{file}</small>}
                 <input type="time" aria-label="每日启动时间" value={at} onChange={e=>setAt(e.target.value)}/>
-                <button disabled={!file||!at} className="primary" onClick={async()=>{
+                <button disabled={!!dailyIssue||!file||!at} className="primary" onClick={async()=>{
                   await call("dailyEdit",{op:"add",target:file,at});setFile("");info("已添加每日任务");
                 }}><Plus/>添加每日任务</button>
                 {!tasks.length && <small>暂无任务</small>}
@@ -669,11 +675,11 @@ function Desk({ boot }) {
                   <strong>{t.target.split(/[\\/]/).pop()}</strong>
                   <small>{t.target}</small>
                   <div className="line" data-no-sort>
-                    <input type="time" aria-label="调整时间" value={t.at} onChange={e=>{
+                    <input type="time" disabled={!!dailyIssue} aria-label="调整时间" value={t.at} onChange={e=>{
                       if(e.target.value)call("dailyEdit",{op:"time",id:t.id,at:e.target.value})
                     }}/>
-                    <button onClick={()=>call("dailyEdit",{op:"toggle",id:t.id})}>{t.enabled?"暂停":"启用"}</button>
-                    <button title="删除任务" onClick={()=>call("dailyEdit",{op:"delete",id:t.id})}><Trash2/></button>
+                    <button disabled={!!dailyIssue} onClick={()=>call("dailyEdit",{op:"toggle",id:t.id})}>{t.enabled?"暂停":"启用"}</button>
+                    <button disabled={!!dailyIssue} title="删除任务" onClick={()=>call("dailyEdit",{op:"delete",id:t.id})}><Trash2/></button>
                   </div>
                   <small>{t.enabled?"每日 "+t.at:"已暂停"}{t.last?" · "+t.last+" "+t.status:""}</small>
                 </section>)}
