@@ -105,7 +105,7 @@ for i,s in enumerate(steps):
     txt(902,y,duration(s["seconds"]),21,muted,False,"rm")
 if not steps:txt(60,695+extra,"本次没有记录到完整的任务用时",22,muted)
 box((56,H-105,904,H-103),"#dce4d9")
-txt(58,H-54,"模拟器已关闭" if data["closed"] else "模拟器关闭状态未确认",21,muted)
+txt(58,H-54,data.get("closingNote") or ("模拟器已关闭" if data.get("closed") else "模拟器关闭状态未确认"),21,muted)
 txt(900,H-54,"跳过 "+str(data["skips"])+" 项" if data["skips"] else "日常战报",21,green,True,"rm")
 img.resize((W,H),Image.Resampling.LANCZOS).save(sys.stdout.buffer,format="PNG")
 

@@ -55,6 +55,7 @@ const files = [
   "src/main/maa/maa-daily.py",
   "src/main/maa/maa-poster.py",
   "src/main/maa/maa-records.cjs",
+  "src/main/maa/maa-report-store.cjs",
   "src/main/maa/maa-remote.cjs",
   "src/main/maa/maa-state.cjs",
   "src/main/maa/maa-window.py",

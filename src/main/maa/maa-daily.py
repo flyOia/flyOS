@@ -21,6 +21,98 @@ def ask(op):
     if reply.get("error"):raise RuntimeError(reply["error"])
     return reply["result"]
 
+class DailyCallbacks:
+    """Reconcile the one LinkStart batch observed since this worker attached."""
+    def __init__(self, pid):
+        self.marker = "[Px%d]" % pid
+        self.started = []
+        self.completed = []
+        self.active = None
+        self.uuid = None
+        self.failed = self.invalid = self.final = False
+
+    def observe(self, line):
+        label = "Assistant::append_callback | "
+        if self.marker not in line or label not in line:
+            return
+        event, _, raw = line.split(label, 1)[1].partition(" ")
+        if event == "TaskChainStopped":
+            raise InterruptedError("已停止")
+        if event not in ("TaskChainStart", "TaskChainCompleted", "TaskChainError", "AllTasksCompleted"):
+            return
+        if event == "TaskChainError":
+            self.failed = True
+        if self.final:
+            self.invalid = True
+            return
+        self.final = event == "AllTasksCompleted"
+        try:
+            meta = json.loads(raw)
+            task_id, chain = meta["taskid"], meta["taskchain"]
+            if type(task_id) is not int or task_id <= 0 or not isinstance(chain, str) or not chain:
+                raise ValueError()
+            if meta.get("uuid"):
+                if self.uuid is not None and self.uuid != meta["uuid"]:
+                    raise ValueError()
+                self.uuid = meta["uuid"]
+            task = (task_id, chain)
+            if event == "TaskChainStart":
+                if self.active or task_id in self.started:
+                    raise ValueError()
+                self.active = task
+                self.started.append(task_id)
+            elif self.final:
+                finished = meta["finished_tasks"]
+                if (self.active or not self.completed or self.completed[-1] != task or
+                        not isinstance(finished, list) or not all(type(i) is int for i in finished) or
+                        finished != self.started or finished != [i for i, _ in self.completed]):
+                    raise ValueError()
+            else:
+                if self.active != task:
+                    raise ValueError()
+                self.completed.append(task)
+                self.active = None
+        except (KeyError, TypeError, ValueError):
+            self.invalid = True
+
+    def verified(self):
+        return self.final and not self.invalid and not self.failed
+
+
+def complete(status, failed):
+    # First commit the execution receipt. A later MuMu failure cannot change it.
+    result = "有报错" if failed else "已完成"
+    status.update(execution=result, ended=int(time.time()*1000), closed=None)
+    start = str(status["started"])
+    try:
+        status["reportTicket"] = ask("capture:"+start)
+    except (OSError, RuntimeError, ValueError):
+        status["reportTicket"] = {"unverified": True}
+    save("执行结果 · "+start+" · "+result)
+    try:
+        if ask("stage:"+start):
+            status.pop("reportTicket", None)
+    except (OSError, RuntimeError, ValueError):
+        pass
+    try:
+        control("shutdown")
+        for _ in range(30):
+            time.sleep(2)
+            if not vm()["is_process_started"]:
+                break
+        else:
+            raise ValueError("MuMu 未能关闭")
+        status["closed"] = True
+    except Exception:
+        status["closed"] = False
+    closing = "模拟器已关闭" if status["closed"] else "模拟器关闭失败"
+    save(("队列有报错" if failed else "队列已结束")+" · "+closing, False)
+    try:
+        print("report:"+start, flush=True)
+    except OSError:
+        pass
+
+
 def execute():
     data.mkdir(parents=True,exist_ok=True)
     log.mkdir(parents=True,exist_ok=True)
@@ -79,23 +171,20 @@ def execute():
         if ask("heartbeat")!="无远程任务":raise ValueError("MAA 远程队列忙或心跳未确认")
         gui=Tail(p/'debug/gui.log')
         core=Tail(p/'debug/asst.log')
-        linked=failed=done=False
+        batch=DailyCallbacks(pid)
+        failed=False
         def pump():
-            nonlocal linked,failed,done
+            nonlocal failed
             for line in gui.read():
-                if 'LinkStart Enter' in line and not linked:save('MAA 已收到启动请求')
+                if 'LinkStart Enter' in line and not batch.started:save('MAA 已收到启动请求')
                 if '[TaskQueueViewModel]' not in line:continue
                 msg=line.split('> ',1)[-1].strip()
                 if '任务出错' in msg or '任务出现错误' in msg:failed=True
                 if re.search('[一-龥]',msg) and len(msg)<110 and 'http' not in msg and 'GPU' not in msg:save(msg)
                 if msg=='已停止':raise ValueError('已停止，未发送完成通知')
             for line in core.read():
-                if '[Px%d]'%pid not in line or 'Assistant::append_callback | ' not in line:continue
-                event=line.split('Assistant::append_callback | ',1)[1].split(' ',1)[0]
-                if event=='TaskChainStart':linked=True
-                if event=='TaskChainError':failed=True
-                if event=='TaskChainStopped':raise ValueError('手动停止，未发送完成通知')
-                if event=='AllTasksCompleted' and linked:done=True
+                batch.observe(line)
+            failed = failed or batch.failed
         task=ask("start")
         save("已提交远程 LinkStart · "+task[:8])
         started=time.monotonic()
@@ -112,22 +201,21 @@ def execute():
                     save("已收到 MAA 远程回执")
                 elif state not in ("已下发","等待领取"):
                     raise ValueError("远程启动"+state+"，未重试")
-            if done:
+            if batch.final:
                 if receipt:break
                 if finished is None:finished=time.monotonic()
                 if time.monotonic()-finished>60:raise ValueError("日志已结束但缺少远程回执，保留模拟器")
-            if not linked and time.monotonic()-started>180:raise ValueError("未检测到任务启动日志，请检查 MAA 弹窗")
-        save('队列结束，正在关闭模拟器')
-        control('shutdown')
-        for i in range(30):
-            time.sleep(2)
-            if not vm()['is_process_started']:break
-        else:raise ValueError('MuMu 未能关闭')
-        save(('队列有报错' if failed else '队列已结束')+' · 模拟器已关闭',False)
-        try:print("report:"+str(status["started"]),flush=True)
-        except OSError:pass
+            if not batch.started and time.monotonic()-started>180:raise ValueError("未检测到任务启动日志，请检查 MAA 弹窗")
+        if batch.invalid or (not batch.verified() and not batch.failed):
+            save("队列结果未确认 · 核心任务回调缺失或矛盾",False)
+            return
+        complete(status,failed)
     except Exception as e:
-        save('未完成 · '+str(e)[:160],False)
+        if "execution" not in status:
+            save('未完成 · '+str(e)[:160],False)
+        else:
+            # Retry only the failed checkpoint, never shutdown or LinkStart.
+            save(status["message"],False)
     finally:lock.close()
 
 if __name__=="__main__":execute()

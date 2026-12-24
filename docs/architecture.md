@@ -48,3 +48,9 @@ MAA 控制逻辑位于 [主进程适配层](../src/main/maa)，界面位于 [前
 - 开发版从仓库根目录的 plugins/ 加载已安装副本。packages/ 里的源码改动不会自动同步。部分插件按约定使用 data/plugins/ 下的独立目录。
 - [layout.cjs](../src/main/layout.cjs) 决定实际路径。普通模式使用 Electron userData 保存宿主状态，打包后在可执行文件旁查找 plugins/。使用 flyos.layout.json 的托管安装则从管理根目录读取 plugins/ 和 data/system/。
 - 运行 `npm run pack` 会生成 Windows 发行目录，默认目标为 release/flyOS，已有目标时会停止。可用 `npm run pack -- release/test-build` 选择新目录。打包清单包含宿主运行文件、Hello 示例和受信任的 flyOS Mobile 源文件，不会自动启用手机服务或收集本机安装的插件和个人数据。确认新版本可用后再单独发布 GitHub Release。
+
+## MAA 日常结束与战报恢复
+
+[日常执行器](../src/main/maa/maa-daily.py)核对远程回执和本次任务链，先把执行结论、结束时间及当时的推送设置写入 `state.json`，再请求关闭模拟器。日常记录用同一轮的开始时间关联结论和战报。收尾中断显示关闭结果未确认，重启不会重跑任务或再次关机。
+
+[战报服务](../src/main/maa/maa-bark.cjs)在收尾前登记、收尾后投递。恢复时只处理原开启周期内、结束未满 24 小时且仍有插件授权的待发项。[战报存储](../src/main/maa/maa-report-store.cjs)在提交前写入防重记录。提交后未取得明确回执时显示「战报未确认送达」，避免自动重发。可运行 `npm run test:persistence` 模拟进程中断、写入失败、关机失败和回执超时。

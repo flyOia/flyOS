@@ -76,7 +76,11 @@ def save(message,active=True):
     status.update(message=message,active=active,time=time.strftime('%m-%d %H:%M:%S'))
     status['lines']=(status['lines']+[time.strftime('%H:%M:%S ')+message])[-60:]
     tmp=data/'state.tmp'
-    tmp.write_text(json.dumps(status,ensure_ascii=False),'utf8')
+    with tmp.open('w',encoding='utf8') as stream:
+        json.dump(status,stream,ensure_ascii=False)
+        if "execution" in status:
+            stream.flush()
+            os.fsync(stream.fileno())
     tmp.replace(state)
     with (log/'daily.log').open('a',encoding='utf8') as f:print(status['time'],message,file=f)
 def labels(tasks):return [t.get('Name') or names.get(t['TaskType'],t['TaskType']) for t in tasks]
@@ -184,7 +188,10 @@ def report():
         try:
             with (data/'run.lock').open('r+b') as lock:
                 msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
-                s.update(active=False,message='上次执行中断，请检查 MAA')
+                if s.get("execution") in ("已完成", "有报错"):
+                    s.update(active=False,message=s["execution"]+" · 模拟器关闭结果未确认")
+                else:
+                    s.update(active=False,message='上次执行中断，请检查 MAA')
         except OSError:pass
     try:
         p=source()
@@ -192,6 +199,7 @@ def report():
         s.update(profile=c['Current'],checked=labels(t),version=json.loads((p/'MAA.deps.json').read_text('utf-8-sig'))['runtimeTarget']['name'])
         s['version']=next((k.split('/')[1] for k in json.loads((p/'MAA.deps.json').read_text('utf-8-sig'))['libraries'] if k.startswith('MAA/')),'')
     except Exception as e:s['error']=str(e)
+    s.pop('reportTicket',None)
     print(json.dumps(dict(maa=s,widgets={'open':{'title':'MAA'}})))
 if __name__=='__main__':
     if sys.argv[1:]==['--ensure']:print(session()[0])
