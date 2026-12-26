@@ -32,7 +32,11 @@ function project(bytes,modern){
    for(const t of q){
      check(obj(t));
      if(t.$type==="MallTask"&&t.TaskType==="Mall"){
-       mask(t,"VisitFriendsLastTime",v=>text(v,/^20\d\d\/\d\d\/\d\d 00:00:00$/)&&day(v.slice(0,10).replaceAll('/','-')));
+       // MAA 6.23.5 MallTask uses DateTime.MinValue before the first visit.
+       // Only this field on this exact task type may be absent or initialized.
+       mask(t,"VisitFriendsLastTime",v=>v==="0001/01/01 00:00:00"||
+         text(v,/^20\d\d\/\d\d\/\d\d 00:00:00$/)&&day(v.slice(0,10).replaceAll('/','-')));
+       t.VisitFriendsLastTime=undefined;
      }
    }
    for(const k of ["DoNotShow","DoNotShowAgain"])mask(root.AnnouncementInfo,k,v=>typeof v==="boolean");

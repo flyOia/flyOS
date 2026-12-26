@@ -101,6 +101,111 @@ test("指定关卡回调中数值异常时整轮未确认，不返回可累计�
   python(temp(t),"sample-callbacks.py");
 });
 
+test("FlClash 历史用量、健康状态和恢复只采用成功样本",async t=>{
+  const {createBusiness}=require("../src/main/business.cjs");
+  const {createCatalog}=require("../packages/flyos-mobile/services/catalog.cjs");
+  const {createCenter}=require("../src/main/devkit/center.cjs");
+  const root=temp(t),plugin=plugins.read(path.resolve(__dirname,"../packages/flclash"));
+  const api=createBusiness({root,sandbox:true,enabled:()=>true,trusted:()=>false,changed(){}});
+  let sample,clock=Date.now()-1000;
+  const catalog=createCatalog(id=>api.read(id,()=>sample),api.handlers);
+  const center=createCenter({layout:{system:root,lab:root},root,registry:()=>({flclash:plugin}),
+    memory:()=>sample,enabled:()=>true,approved:()=>true,interval:()=>30,failures:()=>""});
+  const device={grants:[{id:"flclash",digest:plugin.digest,actions:[]}]};
+  catalog.sync([plugin]);
+  async function load(quota){
+    const data=await api.sample(plugin,async()=>({widgets:{quota}}));
+    sample={time:++clock,data,digest:plugin.digest,
+      lastSuccess:data.error?(sample?.data.error?sample.lastSuccess:sample):undefined};
+    catalog.update("flclash");
+    const phone=catalog.snapshot(device).plugins[0];
+    const health=(await center.command({op:"list"})).items[0];
+    return {phone,health};
+  }
+  const failed={note:"暂时无法读取订阅信息",detail:"private"};
+  const first=await load(failed);
+  assert.equal(first.phone.status,"error");
+  assert.equal(first.phone.updatedAt,null);
+  assert.equal(first.health.health,"插件异常");
+  assert.equal(first.health.time,undefined);
+  const zero=await load({used:0,total:42,value:0});
+  assert.equal(zero.phone.data.used,0);
+  for(const q of [failed,{status:"error",note:"private"},{}]){
+    const stale=await load(q);
+    assert.equal(stale.phone.status,"stale");
+    assert.equal(stale.phone.data.used,0);
+    assert.equal(stale.phone.updatedAt,zero.phone.updatedAt);
+    assert.equal(stale.health.time,zero.phone.updatedAt);
+    assert.equal(stale.health.health,"插件异常");
+    assert.ok(!JSON.stringify(stale).includes("private"));
+  }
+  const empty=await load({note:"当前配置未提供额度"});
+  assert.equal(empty.phone.status,"ready");
+  assert.equal(empty.phone.data.used,null);
+  const restored=await load({status:"ready",used:5,total:10,value:50});
+  assert.equal(restored.phone.data.used,5);
+  assert.equal(restored.health.health,"正常");
+  center.close();
+});
+
+for(const period of ["week","month"]){
+  test("按游戏日拆分 GUI 和自选来源，排除未确认与损坏回执 · "+period,t=>{
+    const {statistics}=require("../src/main/maa/maa-records.cjs");
+    const home=temp(t),layout={plugins:home,data:()=>home};
+    const dir=path.join(home,"maa","app","data","DailyReport");
+    fs.mkdirSync(dir,{recursive:true});
+    const noon=+new Date(2026,11,23,12);
+    const when=delta=>new Date(noon+delta).toISOString();
+    const daily={daily:true,started:noon,ended:noon+90000,status:"未确认"};
+    const custom={started:noon,ended:noon+1000,status:"成功",stats:{stage:"1-7",count:4,sanity:24,medicine:0,stones:0,drops:{"30012":5}}};
+    const history=[daily,custom,{...custom,status:"失败"},{...custom,status:"未确认"},
+      {...custom,stats:{...custom.stats,medicine:-1}}];
+    const file=path.join(dir,date+".json");
+    fs.writeFileSync(file,JSON.stringify({version:1,sessions:[
+      {...session,startTime:when(2000),endTime:when(50000)},
+      {...session,startTime:when(120000),endTime:when(180000)}
+    ]}));
+    const compute=()=>statistics(layout,history,period,0,false,noon);
+    let reads=0,blocked=false;
+    const read=fs.readFileSync;
+    t.mock.method(fs,"readFileSync",(f,...args)=>{
+      if(f===file){
+        reads++;
+        if(blocked)throw Object.assign(Error("busy"),{code:"EBUSY"});
+      }
+      return read(f,...args);
+    });
+    const stats=compute();
+    assert.equal(reads,1);
+    assert.deepEqual([stats.guiCount,stats.customCount,stats.count,stats.sanity,stats.medicine],[2,4,6,36,1]);
+    assert.deepEqual(stats.drops,[{name:"30012",qty:8}]);
+    assert.equal(stats.excludedSessions,1);
+    assert.equal(stats.invalidRuns,1);
+    assert.deepEqual(stats.incompleteDays,[]);
+    blocked=true;
+    const partial=compute();
+    assert.deepEqual(partial.incompleteDays,[date]);
+    assert.equal(partial.count,4);
+    blocked=false;
+    assert.deepEqual(compute(),stats);
+    assert.equal(reads,3);
+  });
+}
+
+test("跨凌晨四点时只按相应游戏日读取，损坏文件与没有记录分开",t=>{
+  const {statistics}=require("../src/main/maa/maa-records.cjs");
+  const home=temp(t),layout={plugins:home,data:()=>home};
+  const dir=path.join(home,"maa","app","data","DailyReport");
+  fs.mkdirSync(dir,{recursive:true});
+  fs.writeFileSync(path.join(dir,"2026-11-30.json"),JSON.stringify({sessions:[session]}));
+  fs.writeFileSync(path.join(dir,"2026-12-01.json"),"{");
+  const month=h=>statistics(layout,[],"month",0,false,+new Date(2026,11,1,h));
+  assert.equal(month(3).guiCount,2);
+  assert.deepEqual(month(3).incompleteDays,[]);
+  assert.equal(month(4).guiCount,0);
+  assert.deepEqual(month(4).incompleteDays,["2026-12-01"]);
+});
+
 test("替换发生在日报读取中时不使用旧文件，重读恢复到新内容",t=>{
   const h=report(t);
   h.write([session]);
