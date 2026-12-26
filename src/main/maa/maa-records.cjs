@@ -151,11 +151,18 @@ function legacyRun(layout,id){
  if(matches.length!==1||!matches[0].verified)return null
  return {...matches[0],day:reportDate(matches[0])}
 }
-let itemCache,iconCache=new Map()
-function resourceKey(file){
- const st=fs.lstatSync(file,{bigint:true})
- if(!st.isFile()||st.nlink!==1n)throw Error("物品资源无效")
- return [file,st.dev,st.ino,st.size,st.mtimeNs,st.ctimeNs].join("/")
+// Equal-sized updates can share timestamps on Windows. Use the file
+// identity to detect a replacement during a read, never as a content key.
+let itemCache
+function resourceBytes(file,limit){
+ const before=fs.lstatSync(file,{bigint:true})
+ if(!before.isFile()||before.nlink!==1n||before.size>limit)throw Error("物品资源无效")
+ const bytes=fs.readFileSync(file)
+ const after=fs.lstatSync(file,{bigint:true})
+ if(!after.isFile()||after.nlink!==1n||BigInt(bytes.length)!==before.size||
+    ["dev","ino","size","mtimeNs","ctimeNs"].some(key=>before[key]!==after[key]))
+   throw Error("物品资源正在更新")
+ return bytes
 }
 function getItem(dir,id,images=true){
  if(!/^[a-z0-9_-]{1,96}$/i.test(id))return {id:"?",name:"未知物品"}
@@ -164,27 +171,16 @@ function getItem(dir,id,images=true){
  const filename=item?.icon||id+'.png'
  if(images&&/^[a-z0-9_-]+\.png$/i.test(filename)){
    const file=path.join(dir,'resource','template','items',filename)
-   try{
-     const key=resourceKey(file)
-     if(iconCache.get(file)?.key!==key){
-       if(fs.statSync(file).size>160000)throw Error("物品图标过大")
-       const bytes=fs.readFileSync(file)
-       if(bytes.length>160000||resourceKey(file)!==key)throw Error("物品图标正在更新")
-       if(iconCache.size>180)iconCache.clear()
-       iconCache.set(file,{key,data:bytes.toString("base64")})
-     }
-     icon=iconCache.get(file).data
-   }catch{iconCache.delete(file)}
+   try{icon=resourceBytes(file,160000).toString("base64")}catch{}
  }
  return {id,name:String(item?.name||id).slice(0,32),icon}
 }
 function loadItems(dir){
  try{
-   const f=path.join(dir,'resource','item_index.json'),key=resourceKey(f)
-   if(itemCache?.key!==key){
-     const data=JSON.parse(fs.readFileSync(f,'utf8').replace(/^\uFEFF/,''))
-     if(resourceKey(f)!==key)throw Error("物品索引正在更新")
-     itemCache={key,data}
+   const bytes=resourceBytes(path.join(dir,'resource','item_index.json'),1024*1024)
+   if(!itemCache?.bytes.equals(bytes)){
+     const data=JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/,''))
+     itemCache={bytes,data}
    }
  }catch{itemCache=null}
 }

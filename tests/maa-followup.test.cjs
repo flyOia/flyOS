@@ -250,3 +250,39 @@ for(const mode of ["name","icon","remove"]){
     assert.equal(h.posts.length,0);
   });
 }
+
+test("相同时间戳和字节数的索引或图标替换后仍刷新预览",async t=>{
+  const h=setup(t);
+  h.lines.push("队列已结束");h.save();h.advance(10000);
+  const app=path.join(h.layout.plugins,"maa/app"),index=path.join(app,"resource/item_index.json");
+  const icon=path.join(app,"resource/template/items/30012.png");
+  const item=name=>({"30012":{name,icon:"30012.png"}});
+  const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64");
+  function art(intent){
+    const block=Buffer.from("00000001735247420000000000","hex");
+    block[8]=intent;
+    block.writeUInt32BE(require("node:zlib").crc32(block.subarray(4,9)),9);
+    const image=Buffer.concat([png.subarray(0,33),block,png.subarray(33)]);
+    require("../src/main/maa/maa-png.cjs").validateFrame(image);
+    return image;
+  }
+  write(index,item("旧名"));
+  fs.mkdirSync(path.dirname(icon),{recursive:true});
+  fs.writeFileSync(icon,art(0));
+  write(path.join(app,"data/DailyReport",h.day+".json"),{version:1,sessions:[{
+    stage:"1-7",times:1,sanity:6,drops:{"30012":2},startTime:new Date(h.start+1000).toISOString(),
+    endTime:new Date(h.start+3000).toISOString()
+  }]});
+  const before=new Map([index,icon].map(f=>[f,fs.lstatSync(f,{bigint:true})]));
+  const real=fs.lstatSync;
+  t.mock.method(fs,"lstatSync",(file,opt)=>opt?.bigint&&before.has(file)?before.get(file):real(file,opt));
+  const r=service(h.layout,null,{render:async record=>Buffer.from(JSON.stringify(record.loot.items[0]))});
+  const view=async()=>JSON.parse(Buffer.from((await r.action({op:"preview",id:h.day+"T12:00:00"})).split(",")[1],"base64"));
+  const old=await view();
+  write(index,item("新名"));fs.writeFileSync(icon,art(1));
+  const fresh=await view();
+  assert.equal(old.name,"旧名");
+  assert.equal(fresh.name,"新名");
+  assert.notEqual(old.icon,fresh.icon);
+  assert.equal(fresh.icon,art(1).toString("base64"));
+});
