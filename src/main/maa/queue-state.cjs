@@ -1,6 +1,7 @@
 "use strict";
 
 const fs = require("node:fs");
+const {parse} = require("../strict-json.cjs");
 const {isDeepStrictEqual} = require("node:util");
 
 const problem = "无法读取 MAA 队列历史或请求记录，请检查本地数据";
@@ -17,7 +18,11 @@ function readState(file) {
     const stat=fs.lstatSync(file,{throwIfNoEntry:false});
     if(!stat)return null;
     if(!stat.isFile() || stat.nlink!==1)throw Error();
-    const {history,pending,requests,dailyReceipts}=JSON.parse(fs.readFileSync(file,"utf8"));
+    // Reject duplicate keys (including escaped aliases) before a later
+    // occurrence can replace an admission or a request map.
+    // The queue also compares this snapshot with ordinary structured clones
+    // at handoff. Normalize the strict parser's null-prototype objects.
+    const {history,pending,requests,dailyReceipts}=structuredClone(parse(fs.readFileSync(file)).root);
     if(!Array.isArray(history)||!Array.isArray(pending)||!Array.isArray(requests))throw Error();
     const ids=new Set(),keys=new Set();
     for(const row of [...history,...pending]){

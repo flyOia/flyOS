@@ -1,0 +1,124 @@
+"use strict";
+const {test}=require("node:test");
+const assert=require("node:assert/strict");
+const fs=require("node:fs"),path=require("node:path"),os=require("node:os");
+const {createQueue}=require("../src/main/maa/queue.cjs");
+const {service}=require("../src/main/maa/maa-bark.cjs");
+const {readState}=require("../src/main/maa/queue-state.cjs");
+const write=(file,data)=>{
+  fs.mkdirSync(path.dirname(file),{recursive:true});
+  fs.writeFileSync(file,typeof data==="string"?data:JSON.stringify(data));
+};
+function setup(t) {
+  const base=fs.mkdtempSync(path.join(os.tmpdir(),"flyos-finish-"));
+  t.after(()=>fs.rmSync(base,{recursive:true,force:true}));
+  const layout={plugins:path.join(base,"plugins"),logs:path.join(base,"logs"),data:()=>base};
+  const app=path.join(layout.plugins,"maa","app"), daily=path.join(layout.logs,"maa","daily.log");
+  for(const k of ["MAA.exe","MaaCore.dll","resource/config.json","config/gui.new.json"])write(path.join(app,k),{});
+  const noon=new Date();
+  noon.setDate(noon.getDate()-1);
+  const start=noon.setHours(12,0,0,0);
+  let now=start;
+  t.mock.method(Date,"now",()=>now);
+  const day=[noon.getFullYear(),noon.getMonth()+1,noon.getDate()].map(n=>String(n).padStart(2,"0")).join("-");
+  const lines=["已读取勾选 · 更新数据","已连接原版 MAA · PID 42","开始任务: 更新数据 (仓库识别)",
+    "完成任务: 更新数据 (仓库识别)","已收到 MAA 远程回执"];
+  const save=()=>write(daily,lines.map((s,i)=>day.slice(5)+" 12:00:0"+i+" "+s).join("\n"));
+  const depot=path.join(base,"depot-history.json"), scan=path.join(app,"data/DepotData.json");
+  write(scan,{done:true,syncTime:new Date(start+3000).toISOString(),data:{"30012":8}});
+  const history=path.join(base,"maa-queue.json"),report=path.join(base,"reports.json");
+  let authorized=true;
+  const posts=[],renders=[];
+  const allowed=()=>authorized;
+  const open=()=>service(layout,null,{authorized:allowed,key:async()=>"mock",network:async()=>({}),
+    render:async r=>{renders.push(r.id);return Buffer.from("mock")},publish:async()=>({url:"https://mock.invalid/test",close(){}}),
+    post:async message=>posts.push(message.image)});
+  return {layout,start,day,lines,save,depot,scan,daily,history,report,posts,renders,allowed,open,
+    authorize(value){authorized=value},advance(ms){now+=ms}};
+}
+for(const mode of ["normal","off","switched","expired","missing","different","busy"]){
+  test("恢复独立核对仓库和投递，不重跑或关机 · "+mode,async t=>{
+    const h=setup(t),reports=h.open();
+    let executions=0,shutdowns=0;
+    if(mode==="off")await reports.action({op:"auto",value:false});
+    const queue=createQueue({layout:h.layout,remote:{},reports,allowed:h.allowed,runner:{
+      async run(_,ctx){
+        executions++;ctx.claim();
+        h.lines.push("队列已结束");h.save();h.advance(6000);h.authorize(false);
+        return {state:"success"};
+      },async shutdown(){shutdowns++;return true}
+    }});
+    await queue.submit({daily:true},{requestId:"original-request"});
+    await queue.stop("drain");
+    await reports.resume();
+    assert.equal(h.posts.length,0);
+    assert.equal(fs.existsSync(h.depot),false);
+    if(mode==="switched")for(const value of [false,true])await reports.action({op:"auto",value});
+    if(mode==="expired")h.advance(25*3600000);
+    if(mode==="missing")fs.renameSync(h.daily,h.daily+".old");
+    if(mode==="different")write(h.scan,{done:true,syncTime:new Date(h.start+100000).toISOString(),data:{"30012":20}});
+    if(mode==="busy")write(h.depot,"{");
+    h.authorize(true);
+    const fresh=h.open();
+    await fresh.resume();
+    if(mode==="busy"){
+      assert.equal(fs.readFileSync(h.depot,"utf8"),"{");
+      write(h.depot,{});
+      await fresh.resume();
+    }
+    const before=fs.statSync(h.depot,{throwIfNoEntry:false,bigint:true})?.ino;
+    await fresh.resume();
+    await h.open().resume();
+    assert.equal(fs.statSync(h.depot,{throwIfNoEntry:false,bigint:true})?.ino,before);
+    if(["missing","different"].includes(mode))assert.equal(before,undefined);
+    else{
+      assert.equal(JSON.parse(fs.readFileSync(h.depot))[h.day].data["30012"],8);
+      assert.match((await fresh.action({op:"summary"})).runs[0].depotStatus,/已入库/);
+    }
+    assert.equal(h.posts.length,Number(!["off","switched","expired"].includes(mode)));
+    if(h.posts.length&&mode!=="missing")assert.ok(h.posts[0]);
+    assert.deepEqual([executions,shutdowns],[1,1]);
+  });
+}
+test("主线独立日常在入库前失去授权，旧票据重启只补齐原轮",async t=>{
+  const h=setup(t),r=h.open(),started=h.start/1000;
+  h.lines.push("执行结果 · "+started+" · 已完成");h.save();h.advance(6000);
+  const state={started,ended:h.start+5000,execution:"已完成"};
+  write(path.join(h.layout.data(),"state.json"),{...state,reportTicket:r.capture(started)});
+  assert.ok(await r.stage(started));
+  h.lines.push("队列已结束 · 模拟器已关闭");h.save();
+  write(path.join(h.layout.data(),"state.json"),{...state,closed:true,active:false});
+  h.authorize(false);r.defer(started);
+  await r.resume();
+  assert.equal(fs.existsSync(h.depot),false);
+  assert.equal(h.posts.length,0);
+  h.authorize(true);
+  await h.open().resume();await h.open().resume();
+  assert.equal(h.posts.length,1);
+  assert.equal(JSON.parse(fs.readFileSync(h.depot))[h.day].data["30012"],8);
+});
+test("日志轮转后 100 条过期旧票据不会挤占新战报",async t=>{
+  const h=setup(t);
+  write(h.report,{auto:true,pendingRounds:Array.from({length:100},(_,i)=>({
+    id:"daily:"+i,ended:h.start-90000000,status:"已完成",ticket:{auto:true}
+  }))});
+  const r=h.open();
+  await r.resume();
+  const outcome=await r.round({id:"next",title:"自选",status:"成功",source:"电脑",started:h.start-3000,ended:h.start},true);
+  assert.match(outcome,/Bark 已接收/);
+  assert.equal(h.posts.length,1);
+  assert.equal(JSON.parse(fs.readFileSync(h.report)).pendingRounds.length,0);
+});
+for(const field of ['"requests"','"requ\\u0065sts"','"history"']){
+  test("重复队列键拒绝执行并保留原件 · "+field,async t=>{
+    const h=setup(t);
+    const raw='{"history":[],"pending":[],"requests":[["original-01","prior"]],'+field+':[]}';
+    write(h.history,raw);
+    assert.throws(()=>readState(h.history),/队列/);
+    let n=0;
+    const q=createQueue({layout:h.layout,sandbox:true,allowed:()=>true,runner:{async run(){n++}}});
+    await assert.rejects(q.submit({daily:true},{requestId:"original-01"}));
+    assert.equal(n,0);
+    assert.equal(fs.readFileSync(h.history,"utf8"),raw);
+  });
+}

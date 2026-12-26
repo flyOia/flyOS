@@ -1,5 +1,11 @@
 # MAA 明日方舟 · maa
 
+- **2026-12-26　恢复与请求去重**　旧待发及共享队列按原轮证据补齐仓库历史，过期旧票据独立清除，队列拒绝重复字段。模拟回归见 `tests/maa-followup.test.cjs`，全套 560 项、构建和发行目录检查通过。没有调用真实游戏或 Bark。后续核对真实文件占用、授权切换和仓库识别回调。
+
+- **2026-12-26　新需求 [#21](https://github.com/flyOia/flyOS/issues/21)**　主线和 #20 的 `maa-records.cjs` 仅按「已确认招募」计数。模拟两条记录返回 `recruits=2`，不能据此推断已获得的干员或待选标签。下一步先核对可归属本轮的招募结果和招募位事件，再让日常页和 `maa-poster.py` 共用同一份数据。用同一招募位多个组合的样例检查只计最高保底星级，待确认与已获得分列。
+
+- **2026-12-26　合入 #14 后的复查记录**　[#5](https://github.com/flyOia/flyOS/issues/5) 已转为官方纯数据资源更新和授权恢复。#20 尚无资源更新开关。先检查 `maa-bark.cjs` 的 `defer`、`resumeDaily`、`round`，分别验证主线旧待发升级和新队列关闭推送时的仓库入库。再核对无日志的过期旧轮释放和 `queue-state.cjs` 的重复字段保护。已在临时副本使用模拟任务和消息复现，见[专项复查](../../agent.md#2026-12-26-合入-14-后的专项复查)。原始冷启动问题仍待实机核实。
+
 - **2026-12-26　缓存和规则管理**　`maa-cache.cjs` 校验两份已知缓存，`maa-state.cjs` 限定七类规则。插件管理中可切换严格、智能和自定义模式。授权摘要绑定非默认选择，更新与回退沿用本机设置。临时目录下已验证缓存增删、错误来源、分段写入、取消、重启、回退及旧版待发恢复。入口见 `tests/maa-cache.test.cjs`、`tests/maa-approval.test.cjs`、`tests/maa-authorization.test.cjs`、`tests/maa-persistence.test.cjs`。下一步在 Windows 11 复测冷启动、手动和定时 LinkStart、收尾及 Bark，保留脱敏的首次差异。
 
 - **2026-12-25 第八阶段**　主进程和队列在等待前记录授权代次。停用会作废待领取请求、截图缓存和取图链接。更新等待后台战报回执，冷启动回滚复核期间保留尚未受理的定时轮。已用 `tests/state-integration.test.cjs`、`tests/maa-approval-read.test.cjs`、`tests/host-lifecycle.test.cjs` 验证。Windows 实机需继续核对回调时序与非正常退出。
