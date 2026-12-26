@@ -46,6 +46,25 @@ let win,
   memory = {},
   pending = new Map(),
   prev = "";
+const {openSnapshot} = require("./json-snapshot.cjs");
+let desktop;
+function readDesktop() {
+  try {
+    const snapshot = openSnapshot(cfg, data => {
+      if (!data || ![undefined, 1, 2].includes(data.version)) return false;
+      const items = data.version === 2 ? data.entries : data.tiles;
+      return Array.isArray(items) && items.every(t => t?.kind === "app" || t?.kind === "plugin");
+    });
+    // A missing file following a failed or successful read is not a fresh profile.
+    if (snapshot.value === null && (desktop === null || desktop?.value))
+      throw Error("原桌面布局已消失");
+    desktop = snapshot;
+    return {config:desktop.value};
+  } catch {
+    desktop = null;
+    return {config:{version:2, entries:[]}, layoutIssue:true};
+  }
+}
 function load(f, d) {
   try {
     return JSON.parse(fs.readFileSync(f, "utf8"));
@@ -440,7 +459,7 @@ function savePreferences(){
 let quickItems=[];
 function bindQuick(){
   if(!quick)return;
-  const saved=load(cfg,{}).entries||[];
+  const saved=desktop?.value?.entries||[];
   quick.update(!shortcuts?[]:quickItems.map(item=>{
     const target=saved.find(t=>t.id===item.id&&t.kind==="app")?.target;
     const appId=target&&bundled.launcher(target);
@@ -572,7 +591,7 @@ async function action(op, arg) {
       return {
         shortcuts, fullScreen:wantsFullScreen(), hideKey, tasks:daily.list(),
         pluginRoot: root,
-        config: load(cfg, null),
+        ...readDesktop(),
         desktop: app.getPath("desktop"),
         plugins: list(),
         errors,
@@ -582,7 +601,8 @@ async function action(op, arg) {
         ),
       };
     case "save":
-      write(cfg, arg);
+      if (!desktop || arg?.version !== 2) throw Error("桌面布局尚未读取，已暂停保存");
+      desktop.save(arg);
       bindQuick();
       return;
     case "open":

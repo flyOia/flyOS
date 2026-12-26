@@ -135,12 +135,16 @@ function reportDate(r){
 
 // Only compare completed scans on adjacent game days. Never treat a missing
 // item as zero, or add a net change to the corresponding combat drop.
+function openLedger(layout){
+ const file=path.join(layout.data('maa'),'depot-history.json')
+ return require("../json-snapshot.cjs").openSnapshot(file,days=>
+   days && typeof days==="object" && !Array.isArray(days) &&
+   Object.entries(days).every(([date,row])=>/^\d{4}-\d\d-\d\d$/.test(date) &&
+     Number.isFinite(row?.at) && row.data && typeof row.data==="object" && !Array.isArray(row.data)))
+}
+// Only the read-only report view may omit an unavailable depot comparison.
 function ledger(layout){
- try{
-  const d=JSON.parse(fs.readFileSync(path.join(layout.data('maa'),'depot-history.json'),'utf8'))
-  if(d&&typeof d==='object'&&!Array.isArray(d))return d
- }catch{}
- return {}
+ try{return openLedger(layout).value ?? {}}catch{return {}}
 }
 function harvest(layout,r,dir=folder()){
  if(!dir||!r?.verified||!r.closed||!r.pid||!r.steps.some(s=>s.end&&/仓库识别/.test(s.name)))return false
@@ -173,13 +177,12 @@ function harvest(layout,r,dir=folder()){
  if(!scan)return false
  const data=Object.fromEntries(Object.entries(scan.data||{}).filter(([k,n])=>/^[a-z0-9_-]{1,96}$/i.test(k)&&Number.isSafeInteger(n)&&n>=0))
  if(!Object.keys(data).length)return false
- const days=ledger(layout)
+ const snapshot=openLedger(layout)
+ const days=snapshot.value??{}
  if(days[r.day]?.at>=scan.at)return false
  days[r.day]={at:scan.at,data}
- const file=path.join(layout.data('maa'),'depot-history.json')
  const keys=Object.keys(days).filter(k=>/^\d{4}-\d\d-\d\d$/.test(k)).sort().slice(-31)
- fs.writeFileSync(file+'.tmp',JSON.stringify(Object.fromEntries(keys.map(k=>[k,days[k]]))))
- fs.renameSync(file+'.tmp',file)
+ snapshot.save(Object.fromEntries(keys.map(k=>[k,days[k]])))
  return true
 }
 function gains(days,date,dir){
