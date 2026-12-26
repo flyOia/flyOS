@@ -20,6 +20,11 @@ def valid_tags(tags):
             all(isinstance(tag, str) and tag.strip() and TAG.fullmatch(tag) for tag in tags))
 
 
+def better_offer(level, tags, previous):
+    return (not previous or level > previous["stars"] or
+            (level == previous["stars"] and len(tags) < len(previous["tags"])))
+
+
 def highest(details):
     """A combination's level is its guarantee, not the rarest possible pick."""
     tags = details.get("tags")
@@ -42,7 +47,7 @@ def highest(details):
                 isinstance(v, dict) and type(v.get("level")) is int and level <= v["level"] <= 6 for v in opers
             ) or min(v["level"] for v in opers) != level:
                 continue
-        if not best or level > best["stars"] or level == best["stars"] and len(chosen) < len(best["tags"]):
+        if better_offer(level, chosen, best):
             best = {"stars": level, "tags": chosen, "observed": list(dict.fromkeys(tags))}
     return best
 
@@ -207,7 +212,7 @@ class Recruitment:
                 self.slot = int(hit[1])+1
                 self.current = self.slot_tags = None
             elif "Found slot index" in line:
-                self.slot = self.slot_tags = None
+                self.current = self.slot = self.slot_tags = None
                 self.uncertain = True
             return
         event, _, raw = line.split(LABEL, 1)[1].partition(" ")
@@ -272,7 +277,7 @@ class Recruitment:
                 self.uncertain = True
                 return
             best = highest(info)
-            if best and best["stars"] >= self.pending.get(self.slot, {}).get("stars", 0):
+            if best and better_offer(best["stars"], best["tags"], self.pending.get(self.slot)):
                 self.pending[self.slot] = best
         except (ValueError, TypeError, AttributeError, RecursionError):
             self.uncertain = True

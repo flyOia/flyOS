@@ -270,6 +270,33 @@ with tempfile.TemporaryDirectory() as root:
         if mode == "lower":
             assert "高级资深干员" not in view["pending"][0]["observed"]
 
+    # A later, longer guarantee for the same slot must not replace the
+    # simpler choice in an earlier callback for the same tag group.
+    tracker = recruit.Recruitment(42, app, None, lambda: False)
+    tracker.begin()
+    tags = ["资深干员", "治疗", "支援"]
+    def offer(chosen):
+        return event(what="RecruitResult", details={"tags":tags,
+            "result":[{"level":5,"tags":chosen,"opers":[{"level":5}]}]})
+    send(slot(1), offer(tags[:1]), offer(tags), offer(tags[:2]))
+    assert tracker.result()["pending"][0]["tags"] == tags[:1]
+    send(slot(1), offer(tags[:2]))
+    assert tracker.result()["pending"][0]["tags"] == tags[:2]
+
+    # An invalid location must end the capture window for the previous
+    # settlement just like a valid move. A later panel cannot supply frame 2.
+    tracker = recruit.Recruitment(42, app, None, lambda: True)
+    tracker.begin()
+    send(action("RecruitFinish"), action("RecruitFinish", kind="SubTaskCompleted"))
+    with patch.object(recruit, "crop", return_value="one") as capture, patch.object(
+            recruit, "recognize", side_effect=lambda frames: [["示例甲"] for _ in frames]):
+        tracker.poll()
+        send(slot(7))
+        tracker.poll()
+        view = tracker.result()
+        assert capture.call_count == 1
+        assert not view["hired"] and view["unread"] == 1 and view["uncertain"]
+
     # A malformed combination must not invalidate the entire report in the host.
     chosen = recruit.highest({"tags":["防护", "近战位"], "result":[
         {"level":6, "tags":["防护", "防护"]}, {"level":5, "tags":["近战位"]}]})
