@@ -55,7 +55,7 @@ function validateIndex(raw){
 }
 // Git blob IDs are compared to a host-obtained directory listing at the
 // identical path. Full plugin grants continue to use SHA-256.
-function inspect(file,name,st){
+function inspect(file,name,st,prior){
   if(!eligible(name)||!st.isFile()||st.nlink!==1n||st.size>limit(name))return null;
   if(!st.size)throw new MissingJSONInput();
   const bytes=fs.readFileSync(file);
@@ -63,6 +63,10 @@ function inspect(file,name,st){
   check(end.isFile()&&end.nlink===1n);
   if(!["size","dev","ino","ctimeNs","mtimeNs"].every(k=>end[k]===st[k])||bytes.length!==Number(st.size))
     throw new MissingJSONInput();
+  // Equal-length writes can share a timestamp. Only reuse the parsed
+  // structure and official blob ID after comparing the actual bytes.
+  const digest=crypto.createHash("sha256").update(bytes).digest("hex");
+  if(prior?.digest===digest)return prior;
   if(name===index)validateIndex(bytes);
   else {
     try{validateFrame(bytes)}
@@ -72,7 +76,7 @@ function inspect(file,name,st){
     }
   }
   return {size:bytes.length,sha:crypto.createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest("hex"),
-    digest:crypto.createHash("sha256").update(bytes).digest("hex")};
+    digest};
 }
 function verifier(initial,fetchTree=download){
   let current,prior,fetching,started;

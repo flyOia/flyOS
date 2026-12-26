@@ -47,7 +47,8 @@ function inline(f,encoding){
   return fs.readFileSync(f,encoding);
 }
 function digestFiles(dir,all,manifest,maaPolicy,options){
-  const items=maaPolicy?.resources?require("./maa/maa-items.cjs"):null;
+  const itemFiles=maaPolicy?require("./maa/maa-items.cjs"):null;
+  const items=maaPolicy?.resources?itemFiles:null;
   const pins=items&&options.maaPolicy?.pins;
   const approvedItems=Object.create(null);
   const key=p.resolve(dir), previous=fileCache.get(key), next=new Map();
@@ -121,14 +122,15 @@ function digestFiles(dir,all,manifest,maaPolicy,options){
   // to approval even when no matching files are present yet.
   if(strict&&(maaPolicy.mode!=="smart"||items))h.update(JSON.stringify(["runtime-policy",maaPolicy]));
   for(const {k,f,st} of entries){
+    const rel=strict?k.split(p.sep).join("/"):k;
+    const itemPath=itemFiles?.eligible(rel);
     if(strict){
-      const rel=k.split(p.sep).join("/");
-      if(items?.eligible(rel)){
+      if(items&&itemPath){
         const stamp=st&&fingerprint(st);
         let entry=previous?.get(k),writing=!st;
-        if(!writing&&(!entry?.item||entry.stamp!==stamp)){
+        if(!writing){
           try{
-            const item=items.inspect(f,rel,st);
+            const item=items.inspect(f,rel,st,entry?.item);
             entry=item?{stamp,item,digest:Buffer.from(item.digest,"hex")}:null;
           }catch(error){
             writing=pins&&items.writing(error);
@@ -182,7 +184,7 @@ function digestFiles(dir,all,manifest,maaPolicy,options){
       }
     }
     if(ignored.has(k))continue;
-    h.update(JSON.stringify([strict?k.split(p.sep).join("/"):k,Number(st.size)]));
+    h.update(JSON.stringify([rel,Number(st.size)]));
     const mobile=k.startsWith("mobile"+p.sep);
     if(!layered){
       const copyHash=mobile||native?hash():null;
@@ -192,11 +194,11 @@ function digestFiles(dir,all,manifest,maaPolicy,options){
     }
     const stamp=fingerprint(st);
     let record=previous?.get(k);
-    if(!record||record.stamp!==stamp){
+    if(itemPath||!record||record.stamp!==stamp){
       const part=hash();try{feed(part,f,st)}catch{throw Error(k+" · 读取失败或写入中")}
       record={stamp,digest:part.digest()};
     }
-    if(strict)parts[k.split(p.sep).join("/")]=record.digest.toString("hex");
+    if(strict)parts[rel]=record.digest.toString("hex");
     next.set(k,record);
     if(mobile||native)recordDigest(k,record.digest);
     h.update(record.digest);

@@ -225,3 +225,36 @@ for(const timing of ["on-click","just-finished","disk-revoked"]){
     assert.equal(executions,timing==="disk-revoked"?0:1);
   });
 }
+
+// Some Windows writes leave consecutive revisions with the same file ID,
+// size and timestamps. The byte change must still reach the verifier.
+for(const enabled of [true,false]){
+  test("同一时间戳等长改写必须重读物品内容 · 豁免="+enabled,async t=>{
+    const {dir,write,current,review,original}=setup(t);
+    const file=path.join(dir,index);
+    const grant=enabled?original:read(dir);
+    const before=fs.lstatSync(file,{bigint:true});
+    const lstat=fs.lstatSync,fstat=fs.fstatSync;
+    t.mock.method(fs,"lstatSync",(f,options)=>f===file&&options?.bigint?before:lstat(f,options));
+    t.mock.method(fs,"fstatSync",(fd,options)=>{
+      const now=fstat(fd,options);
+      return options?.bigint&&now.ino===before.ino&&now.dev===before.dev?before:now;
+    });
+    let calls=0;
+    const gate=Promise.withResolvers(),real=items.verify;
+    items.verify=items.verifier(null,()=>{calls++;return gate.promise}).verify;
+    t.after(()=>{items.verify=real});
+    write(index,item("新版"));
+    assert.equal(BigInt(Buffer.byteLength(item("新版"))),before.size);
+    if(enabled){
+      assert.equal(review().plugin.runtimePending,true);
+      assert.equal(calls,1);
+      gate.reject(Error("offline"));
+      await new Promise(setImmediate);
+      assert.notEqual(current(true).digest,grant.digest);
+    }else{
+      assert.notEqual(read(dir).digest,grant.digest);
+      assert.equal(calls,0);
+    }
+  });
+}
