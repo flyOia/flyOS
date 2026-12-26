@@ -106,3 +106,36 @@ with tempfile.TemporaryDirectory() as root:
         tracker.poll()
         view=tracker.result()
         assert not view["hired"] and not tracker.frames and view["uncertain"]
+
+    # Each tag group needs its own position, unless this slot was explicitly refreshed.
+    def detect(stars, detected=True):
+        label = "高级资深干员" if stars == 6 else "资深干员"
+        tags = [label, "治疗", "防护", "输出", "支援"]
+        if detected:
+            send(event(what="RecruitTagsDetected", details={"tags":tags}))
+        send(event(what="RecruitResult",details={"tags":tags,"result":[
+            {"level":stars,"tags":[label],"opers":[{"level":stars}]}]}))
+
+    for mode in ("no-index", "no-header", "invalid-index", "after-confirm", "complete", "refreshed"):
+        tracker = recruit.Recruitment(42, app, None, lambda: False)
+        tracker.begin()
+        send(slot(2))
+        detect(5)
+        if mode=="complete":
+            send(slot(4))
+        if mode=="invalid-index":
+            send(slot(7))
+        if mode=="refreshed":
+            send(action("RecruitRefreshConfirm"),event(what="RecruitTagsRefreshed"))
+        if mode=="after-confirm":
+            send(action("RecruitConfirm"))
+        detect(6, mode!="no-header")
+        view = tracker.result()
+        pairs = [(v["slot"],v["stars"]) for v in view["pending"]]
+        expected={"complete":[(2,5),(4,6)],"refreshed":[(2,6)],"after-confirm":[]}
+        assert pairs==expected.get(mode,[(2,5)]), (mode,pairs)
+        assert view["uncertain"] == (mode not in ("complete","refreshed")), mode
+        if mode=="no-index":
+            send(action("RecruitConfirm"),slot(3))
+            detect(6)
+            assert [(v["slot"],v["stars"]) for v in tracker.result()["pending"]] == [(2,5),(3,6)]

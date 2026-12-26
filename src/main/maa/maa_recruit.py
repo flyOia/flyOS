@@ -120,7 +120,7 @@ class Recruitment:
         self.app, self.adb, self.allowed = app, adb, allowed
         self.pending = {}
         self.seen = self.uncertain = False
-        self.slot = self.current = None
+        self.slot = self.current = self.slot_tags = None
         self.groups = {}
         self.frames = []
         self.completed = set()
@@ -128,7 +128,7 @@ class Recruitment:
 
     def begin(self):
         self.seen = True
-        self.slot = self.current = None
+        self.slot = self.current = self.slot_tags = None
         self.enabled = self.allowed()
 
     def observe(self, line, task, uuid):
@@ -138,7 +138,10 @@ class Recruitment:
             hit = SLOT.search(line)
             if hit:
                 self.slot = int(hit[1])+1
-                self.current = None
+                self.current = self.slot_tags = None
+            elif "Found slot index" in line:
+                self.slot = self.slot_tags = None
+                self.uncertain = True
             return
         event, _, raw = line.split(LABEL, 1)[1].partition(" ")
         if event not in ("SubTaskStart", "SubTaskCompleted", "SubTaskExtraInfo", "SubTaskError"):
@@ -166,19 +169,39 @@ class Recruitment:
                 elif event == "SubTaskCompleted" and key in self.groups:
                     self.completed.add(key)
                 return
-            if event in ("SubTaskStart", "SubTaskCompleted") and step in ("RecruitConfirm", "RecruitRefreshConfirm"):
+            action = event in ("SubTaskStart", "SubTaskCompleted")
+            if what == "RecruitTagsRefreshed" or (action and step == "RecruitRefreshConfirm"):
+                # Only an explicit refresh allows another group in the same slot.
                 self.pending.pop(self.slot, None)
-                if step == "RecruitConfirm":
-                    self.slot = None
-            if what in ("RecruitTagsRefreshed", "RecruitError", "RecruitTagsDetected"):
+                self.slot_tags = None
+                return
+            if what == "RecruitError" or (action and step == "RecruitConfirm"):
                 self.pending.pop(self.slot, None)
-            if what == "RecruitResult" and event == "SubTaskExtraInfo":
-                self.current = None
-                best = highest(info)
-                if not self.slot:
-                    self.uncertain = True
-                elif best and best["stars"] >= self.pending.get(self.slot, {}).get("stars", 0):
-                    self.pending[self.slot] = best
+                self.slot = self.slot_tags = None
+                return
+            if event != "SubTaskExtraInfo" or what not in ("RecruitTagsDetected", "RecruitResult"):
+                return
+            self.current = None
+            tags = info.get("tags")
+            if (self.slot is None or not isinstance(tags, list) or not 1 <= len(tags) <= 5 or
+                    not all(isinstance(tag, str) and TAG.fullmatch(tag) for tag in tags)):
+                self.slot = self.slot_tags = None
+                self.uncertain = True
+                return
+            signature = tuple(sorted(tags))
+            if self.slot_tags is not None and (what == "RecruitTagsDetected" or self.slot_tags != signature):
+                # A missing location must never erase or upgrade the last verified
+                # slot. Wait for a fresh index before accepting any more results.
+                self.slot = self.slot_tags = None
+                self.uncertain = True
+                return
+            self.slot_tags = signature
+            if what == "RecruitTagsDetected":
+                self.pending.pop(self.slot, None)
+                return
+            best = highest(info)
+            if best and best["stars"] >= self.pending.get(self.slot, {}).get("stars", 0):
+                self.pending[self.slot] = best
         except (ValueError, TypeError, AttributeError, RecursionError):
             self.uncertain = True
 
