@@ -81,6 +81,52 @@ function scan(home) {
     steps:[{name:"仓库识别",end:true}],verified:true,closed:true,state:"已完成"},home);
 }
 
+for (const mode of ["negative","fraction","array","oversized","duplicate","log","text-log"]) {
+  test("异常仓库快照不能用部分物品覆盖同日完整记录 · "+mode,t=>{
+    const home=temporary(t), collect=scan(home);
+    const file=path.join(home,"depot-history.json");
+    const previous=JSON.stringify({"2026-12-23":{at:1,data:{"30012":4,"30013":7}}});
+    fs.writeFileSync(file,previous);
+    const time="2026-12-23T12:00:01";
+    const bad='{"30012":8,"30013":-1}';
+    const depot=path.join(home,"data","DepotData.json");
+    if(mode.endsWith("log")){
+      fs.unlinkSync(depot);
+      fs.mkdirSync(path.join(home,"debug"));
+      const data=mode==="log"?bad:JSON.stringify('{"30012":8,"30012":7}');
+      fs.writeFileSync(path.join(home,"debug","asst.log"),
+        '[2026-12-23 12:00:01.000][Px42] Assistant::append_callback | SubTaskExtraInfo '+
+        '{"what":"DepotInfo","details":{"done":true,"data":'+data+'}}');
+    }else{
+      const data={negative:bad,oversized:JSON.stringify({valid:1,['x'.repeat(97)]:2}),fraction:'{"30012":8,"30013":0.5}',array:'[1,2]',
+        duplicate:'{"30012":8,"\\u0033\\u0030\\u0030\\u0031\\u0032":1}'}[mode];
+      fs.writeFileSync(depot,'{"done":true,"syncTime":"'+time+'","data":'+data+'}');
+    }
+    assert.equal(collect(),false);
+    assert.equal(fs.readFileSync(file,"utf8"),previous);
+    fs.writeFileSync(depot,JSON.stringify({done:true,syncTime:time,data:{"30012":8,"30013":0}}));
+    if(mode.endsWith("log"))fs.unlinkSync(path.join(home,"debug","asst.log"));
+    assert.equal(collect(),true);
+    assert.equal(collect(),false);
+    assert.equal(JSON.parse(fs.readFileSync(file))["2026-12-23"].data["30013"],0);
+  });
+}
+
+for(const encoded of [true,false]){
+  test("仓库回调接受完整对象及字符串，恢复后不重复写入 · "+encoded,t=>{
+    const home=temporary(t),collect=scan(home);
+    fs.unlinkSync(path.join(home,"data","DepotData.json"));
+    fs.mkdirSync(path.join(home,"debug"));
+    const data={"30012":5,"30013":0};
+    const event={what:"DepotInfo",details:{done:true,data:encoded?JSON.stringify(data):data}};
+    fs.writeFileSync(path.join(home,"debug","asst.log"),
+      "[2026-12-23 12:00:01.000][Px42] Assistant::append_callback | SubTaskExtraInfo "+JSON.stringify(event));
+    assert.equal(collect(),true);
+    assert.equal(collect(),false);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(home,"depot-history.json")))["2026-12-23"].data,data);
+  });
+}
+
 const history = JSON.stringify({"2026-12-22":{at:1,data:{"30012":2}}});
 for (const fault of ["busy","truncated","unexpected"]) {
   test("仓库历史不可读时保留原件，恢复后按天合并 · "+fault, t => {

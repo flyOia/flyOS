@@ -238,5 +238,5 @@ function validate(f,k,type,st){
    throw Error(message);
  }
 }
-module.exports={rules,selection,publicChoice,checkingResource,incomplete,allows,parse,reportSessions,kind,validate,project,metadata,isRuntimePending:err=>err instanceof RuntimeWrite,
+module.exports={rules,selection,publicChoice,checkingResource,incomplete,allows,parse,reportSessions,counts,kind,validate,project,metadata,isRuntimePending:err=>err instanceof RuntimeWrite,
  isConfigPending:err=>err instanceof ConfigWrite};

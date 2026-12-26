@@ -1,4 +1,5 @@
-const {reportSessions}=require("./maa-state.cjs")
+const {reportSessions,counts}=require("./maa-state.cjs")
+const {parseData}=require("../strict-json.cjs")
 const fs=require("node:fs"),path=require("node:path")
 function tail(file,limit=1024*1024,offset=0){
  let fd
@@ -342,23 +343,26 @@ function harvest(layout,r,dir=folder(layout)){
    const at=Date.parse(line.slice(1,24).replace(' ','T'))
    if(!valid(at))continue
    try{
-    const event=JSON.parse(line.split(label)[1])
+    const event=parseData(Buffer.from(line.slice(line.indexOf(label)+label.length)))
     if(event.what==='DepotInfo'&&event.details?.done===true){
      const raw=event.details.data
-     scan={at,data:typeof raw==='string'?JSON.parse(raw):raw}
+     scan={at,data:typeof raw==='string'?parseData(Buffer.from(raw)):raw}
      break
     }
    }catch{}
  }
  if(!scan){
    try{
-    const d=JSON.parse(fs.readFileSync(path.join(dir,'data','DepotData.json'),'utf8').replace(/^\uFEFF/,''))
+    const d=parseData(resourceBytes(path.join(dir,'data','DepotData.json'),8388608))
     if(d.done===true&&valid(Date.parse(d.syncTime)))scan={at:Date.parse(d.syncTime),data:d.data}
    }catch{}
  }
- if(!scan)return false
- const data=Object.fromEntries(Object.entries(scan.data||{}).filter(([k,n])=>/^[a-z0-9_-]{1,96}$/i.test(k)&&Number.isSafeInteger(n)&&n>=0))
- if(!Object.keys(data).length)return false
+ // A scan is a complete replacement, not a patch. Filtering a bad entry
+ // would erase its previous count and make an incomplete scan look valid.
+ if(!scan||!counts(scan.data))return false
+ const ids=Object.keys(scan.data)
+ if(!ids.length||ids.some(id=>id.length>96))return false
+ const data=scan.data
  const snapshot=openLedger(layout)
  const days=snapshot.value??{}
  if(days[r.day]?.at>=scan.at)return false
