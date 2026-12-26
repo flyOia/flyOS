@@ -156,7 +156,7 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
     // Compare with the last committed snapshot, even when an active row has
     // made progress in memory. Every writer must observe this same barrier.
     let disk;
-    try { disk = JSON.stringify(storage.readState(file)); }
+    try { disk = storage.comparable(file,lastSaved,bytes); }
     catch (error) {
       if (transientIO.has(error.code)) throw Object.assign(error, { queueRead: true });
       // A missing or malformed history cannot authorize a replacement.
@@ -175,6 +175,7 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
     const temp = file + ".tmp";
     const bytes = JSON.stringify({ history, pending, requests: [...nextRequests],
       dailyReceipts: receipts.size ? [...receipts] : undefined });
+    storage.validateCandidate(bytes,!!nextJob || nextRequests!==requests);
     // Admission uses the same uncached check as recovery. Preserve the IO
     // error code so a scheduled round can wait without writing or launching.
     if (checkDestination(bytes)) {
@@ -224,7 +225,7 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
           return true;
         } catch (next) { error = next; }
       }
-      if (writeFault !== conflict) writeFault = saveFailed;
+      if (writeFault !== conflict) writeFault = error.code==="QUEUE_CAPACITY"?error.message:saveFailed;
       return false;
     } finally {
       // Keep the save barrier up until every timer that fired during this
@@ -668,6 +669,7 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
         notify();
         throw source === "定时" ? missedSchedule(writeFault) : Error(writeFault);
       }
+      if(error.code==="QUEUE_CAPACITY")throw timer?missedSchedule(error.message):error;
       if (source !== "定时" || !selected.daily) throw Error("MAA 无法保存本轮请求");
       if (!transientIO.has(error.code)) throw missedSchedule("MAA 无法保存本轮请求");
       await retryTimer(commit, nextJob, requestId, starting, due, error.queueRead);

@@ -155,3 +155,49 @@ for(const source of ["电脑","定时"]){
     assert.equal(JSON.parse(fs.readFileSync(h.depot))[h.day].data["30012"],8);
   });
 }
+
+function olderDaily(h,total,legacy=false,padding=""){
+  const lines=[],history=[];
+  for(let i=0;i<total;i++){
+    const at=h.start+i*60000;
+    const clock=h.day.slice(5)+" 12:"+String(i).padStart(2,"0")+":0";
+    const messages=i===0?[...h.lines]:["已读取勾选 · 后续日常","已收到 MAA 远程回执"];
+    if(legacy&&i===0)messages.push("执行结果 · "+at/1000+" · 已完成");
+    messages.push("队列已结束 · 模拟器已关闭");
+    lines.push(...messages.map((msg,n)=>clock+n+" "+msg));
+    if(!i&&padding)lines.push(padding);
+    history.unshift({id:i===0&&legacy?"daily:"+at/1000:"job-"+i,daily:true,started:at,ended:at+7000,
+      title:"完整日常",source:"定时",closed:true,cleanup:"closed",status:"成功"});
+  }
+  const target=history.at(-1);
+  write(h.history,{history:legacy?history.slice(0,-1):history,requests:[],pending:[]});
+  write(h.daily,lines.join("\n"));
+  write(h.report,{auto:true,pendingRounds:[legacy?{id:target.id,status:"已完成",ticket:{auto:true},ended:target.ended}:target]});
+  h.advance(65*60000);
+  return target;
+}
+for(const [total,legacy,large] of [[30,false,false],[31,false,false],[31,true,false],[45,false,true]]){
+  test("展示只保留 30 条，恢复按原轮查询 · "+[total,legacy,large].join("/"),async t=>{
+    const h=setup(t),target=olderDaily(h,total,legacy,large?"模拟填充\n".repeat(110000):"");
+    const service=h.open();
+    assert.ok((await service.action({op:"summary"})).runs.length<=30);
+    await service.resume();
+    await h.open().resume();
+    assert.equal(h.posts.length,1);
+    assert.ok(h.posts[0]);
+    assert.deepEqual(h.renders,[h.day+"T12:00:00"]);
+    assert.equal(JSON.parse(fs.readFileSync(h.depot))[h.day].data["30012"],8);
+    const state=JSON.parse(fs.readFileSync(h.report));
+    assert.equal(state.pendingRounds.length,0);
+    assert.deepEqual(state.roundIds,[target.id]);
+  });
+}
+test("恢复窗口跨过展示边界仍拒绝两份相同日志，不拿邻轮补仓库或图片",async t=>{
+  const h=setup(t);olderDaily(h,30);
+  const old=fs.readFileSync(h.daily,"utf8");
+  write(h.daily,old.split("\n").slice(0,6).join("\n")+"\n"+old);
+  await h.open().resume();
+  assert.equal(fs.existsSync(h.depot),false);
+  assert.equal(h.renders.length,0);
+  assert.deepEqual(h.posts,[undefined]);
+});

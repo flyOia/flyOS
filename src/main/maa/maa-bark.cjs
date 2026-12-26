@@ -3,7 +3,7 @@ const {randomBytes}=require('node:crypto')
 const {parse}=require('./maa-state.cjs')
 const {spawn}=require('node:child_process')
 const {createReportStore,unknown,cancelled,unregistered}=require('./maa-report-store.cjs')
-const {summary,harvest,reconcileDepot,roundLoot,withinRound}=require('./maa-records.cjs')
+const {summary,harvest,reconcileDepot,roundLoot,legacyRun}=require('./maa-records.cjs')
 function program(file,args,stdin,timeout=12000,env={}){
  return new Promise((ok,fail)=>{
   const proc=spawn(file,args,{windowsHide:true,env:{...process.env,...env},stdio:['pipe','pipe','ignore']})
@@ -201,10 +201,10 @@ function service(layout,remote,deps={}){
  function dailyRecord(row){
    if(!row.daily||!['成功','失败'].includes(row.status))return null
    try{
-     const {runs}=summary(layout)
-     const matches=runs.filter(run=>run.verified&&run.state!=="未确认"&&withinRound(run,row))
-     if(matches.length!==1)return null
-     const [entry]=matches
+     const {runs}=summary(layout,row)
+     if(runs.length!==1)return null
+     const [entry]=runs
+     if(!entry.verified||entry.queueUnconfirmed||entry.state==="未确认")return null
      const record={...entry,state:row.status==="成功"?"已完成":"有报错",closed:row.closed,
        closingNote:row.detail||(row.cleanup==="none"?"未接管模拟器":"模拟器供下一轮复用")}
      try{harvest(layout,record)}catch{log('本次仓库记录不可用')}
@@ -296,7 +296,7 @@ function service(layout,remote,deps={}){
  }
  function outcome(state){
    const id=roundId(state.started)
-   const run=summary(layout).runs.find(r=>r.roundId===id&&r.verified)
+   const run=legacyRun(layout,id)
    if(!run||run.state!==state.execution||!Number.isFinite(state.ended)||!state.reportTicket)return
    return {id,ended:state.ended,status:run.state,ticket:state.reportTicket}
  }
@@ -321,9 +321,8 @@ function service(layout,remote,deps={}){
    if(closing.has(row.id))return
    // The old daily worker did not write a queue row. Only its verified
    // execution receipt can supply a report. Never synthesize a queue result.
-   const runs=summary(layout).runs.filter(r=>r.roundId===row.id&&r.verified)
-   if(runs.length!==1||runs[0].state!==row.status)return
-   const [run]=runs
+   const run=legacyRun(layout,row.id)
+   if(!run||run.state!==row.status)return
    return enqueueRound(row,{...run,loot:roundLoot(layout,run)},row.ticket)
  }
  let resuming
@@ -396,7 +395,7 @@ function service(layout,remote,deps={}){
   async finish(start){
    if(closing.delete(roundId(start))){
      try{
-       const run=summary(layout).runs.find(r=>r.roundId===roundId(start))
+       const run=legacyRun(layout,roundId(start))
        if(run)harvest(layout,run)
      }catch{log("本次仓库记录不可用")}
      return this.resume(()=>true)

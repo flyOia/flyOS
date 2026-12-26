@@ -6,7 +6,7 @@ const obj=x=>x!==null && typeof x==="object" && !Array.isArray(x);
 // Strict lexical pass, including escaped duplicate keys. Keep numeric lexemes in the
 // protected projection so that lossy JS number conversion cannot hide edits.
 class MissingJSONInput extends Error {}
-function document(bytes,accept){
+function document(bytes,accept,limit=250000,keepLexemes=true){
  const decoder=new TextDecoder("utf-8",{fatal:true});
  const s=decoder.decode(bytes,{stream:true});
  // A split UTF-8 character is incomplete input. Invalid bytes in the middle
@@ -33,26 +33,27 @@ function document(bytes,accept){
  function string(t){check(t.startsWith('"'));const v=JSON.parse(t);check(!/[\uD800-\uDFFF]/u.test(v));return v}
  const values=Object.create(null);
  function value(t,depth,loc){
-   check(depth<=64&&++count<=250000);
+   check(depth<=64);
+   if(++count>limit)throw Object.assign(Error("JSON value limit"),{code:"JSON_LIMIT"});
    if(t==="{"){
      const seen=new Set(),o=Object.create(null);
      let k=take();if(k==="}")return o;
      for(;;){
        const key=string(k), fold=key.normalize("NFC").toLowerCase();
        check(key.length<=1024&&!seen.has(fold)&&!key.includes("\0")&&take()===":");
-       seen.add(fold);o[key]=value(take(),depth+1,loc.concat(key));
+       seen.add(fold);o[key]=value(take(),depth+1,keepLexemes?loc.concat(key):null);
        const end=take();if(end==="}")return o;check(end===",");k=take();
      }
    }
    if(t==="["){
      const a=[];let item=take();if(item==="]")return a;
-     for(;;){a.push(value(item,depth+1,loc.concat(a.length)));const end=take();if(end==="]")return a;check(end===",");item=take()}
+     for(;;){a.push(value(item,depth+1,keepLexemes?loc.concat(a.length):null));const end=take();if(end==="]")return a;check(end===",");item=take()}
    }
    if(t[0]==='"')return string(t);
    const v=JSON.parse(t);
    if(typeof v==="number"){
      check(Number.isFinite(v)&&(!Number.isInteger(v)||Number.isSafeInteger(v)));
-     values[JSON.stringify(loc)]=t;
+     if(keepLexemes)values[JSON.stringify(loc)]=t;
    }
    return v;
  }
@@ -62,6 +63,8 @@ function document(bytes,accept){
 
 module.exports={
   parse:bytes=>document(bytes,obj),
+  // Queue snapshots need duplicate-key and UTF-8 checks but no numeric projection.
+  parseData:(bytes,limit)=>document(bytes,obj,limit,false).root,
   parseArray:bytes=>document(bytes,Array.isArray).root,
   MissingJSONInput
 };
