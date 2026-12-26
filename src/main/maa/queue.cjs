@@ -6,6 +6,7 @@ const { randomUUID } = require("node:crypto");
 const { setTimeout: delay } = require("node:timers/promises");
 const { catalog, sandboxCatalog, plan } = require("./maa-plan.cjs");
 const { windows, simulated } = require("./maa-runner.cjs");
+const { normalizeRecruitment } = require("./maa-recruit.cjs");
 const { statistics, validCombatStats } = require("./maa-records.cjs");
 const storage = require("./queue-state.cjs");
 const { waitLimit } = require("./maa-auth.cjs");
@@ -39,7 +40,7 @@ function summary({ id, title, source, status, step, started, submitted, ended, d
 function createQueue({ layout, remote, reports, initialState, sandbox = false, allowed, recheck = allowed, digest = () => null,
   runtimePending = () => false, pendingApproval = () => null, generation = () => 0,
   isCurrent = () => true, reportsRestored = () => {}, changed = () => {},
-  runner = sandbox ? simulated() : windows({ layout, remote }) }) {
+  runner = sandbox ? simulated() : windows({ layout, remote, reports }) }) {
   const dir = path.join(layout.plugins, "maa", "app");
   const home = layout.data("maa");
   const file = path.join(home, "maa-queue.json");
@@ -442,6 +443,10 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
         row.status = Object.hasOwn(states, result?.state) ? states[result.state] : states.unknown;
         if (result?.detail === "另一份 MAA 正在运行") row.detail = result.detail;
         if (Object.hasOwn(reasons, result?.reason)) row.detail = reasons[result.reason];
+        if (round.daily && result?.state === "success" && result.recruitment) {
+          const recruitment = normalizeRecruitment(result.recruitment);
+          if (recruitment) row.recruitment = recruitment;
+        }
         if (result?.state === "success" && result.stats && (round.steps || sandbox)) {
           const fight=round.steps?.find(step=>step.type==="Fight")?.params;
           if ((fight || (sandbox && round.daily)) && validCombatStats(result.stats,fight))

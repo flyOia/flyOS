@@ -330,7 +330,7 @@ function summary(layout){
  const dir=folder(layout),loot={},days=ledger(layout)
  let rounds=[]
  try{
-   rounds=JSON.parse(fs.readFileSync(path.join(layout.data("maa"),"maa-queue.json"),"utf8"))
+   rounds=require("../strict-json.cjs").parse(fs.readFileSync(path.join(layout.data("maa"),"maa-queue.json"))).root
      .history.filter(row=>row.daily&&row.started)
  }catch{}
  const unconfirmed=rounds.filter(row=>row.status==="未确认")
@@ -343,6 +343,9 @@ function summary(layout){
      run.closed=match.closed
      run.closingNote=match.cleanup==="pending"?"模拟器收尾待确认":match.detail
      run.report=match.report
+     if(run.verified&&run.state==="已完成"&&match.status==="成功"&&match.recruitment&&
+        runs.filter(other=>!other.roundId&&withinRound(other,match)).length===1)
+       run.recruitment=require("./maa-recruit.cjs").report(match.recruitment)
    }
    run.day=reportDate(run)
    if(scanned(run)){

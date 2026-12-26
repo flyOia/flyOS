@@ -154,3 +154,21 @@ verify("failed", [first, event("TaskChainError"), final])
 verify("stopped", [first, event("TaskChainStopped")])
 assert json.dumps(checked) == original
 assert not (plugin / "__pycache__").exists()
+
+# Daily LinkStart with tagged opportunities only. Neither hiring candidates
+# nor an automatic confirmation are actual acquired operators.
+prior_request=env["ask"]
+env["ask"]=lambda op:False if op=="recruitScan" else prior_request(op)
+recruit_start=event("TaskChainStart",chain="Recruit")
+recruit_done=event("TaskChainCompleted",chain="Recruit")
+recruit_final=event("AllTasksCompleted",chain="Recruit",finished_tasks=[11])
+recruit_result=event("SubTaskExtraInfo",chain="Recruit",what="RecruitResult",details={
+    "tags":["资深干员","治疗","防护","重装干员","高级资深干员"],
+    "result":[{"level":5,"tags":["资深干员"],"opers":[{"name":"候选","level":5}]}]})
+slot="[Px42] [Tx11] Found slot index 1 ."
+verify("success",[recruit_start,slot,recruit_result,recruit_done,recruit_final])
+assert receipts[-1][3]["hired"]==[]
+assert receipts[-1][3]["pending"]==[{"slot":2,"stars":5,"tags":["资深干员"],
+                                     "observed":["资深干员","治疗","防护","重装干员","高级资深干员"]}]
+verify("unknown",[recruit_start,slot,recruit_result,recruit_done,recruit_final],status="已下发")
+assert len(receipts[-1])==3

@@ -226,6 +226,27 @@ function Zoom({src,close}){
  React.useEffect(()=>{const key=e=>{if(e.key==="Escape")close()};window.addEventListener("keydown",key);return ()=>window.removeEventListener("keydown",key)},[close])
  return <div className="mZoom" role="dialog" aria-label="图片预览" onClick={close}><button aria-label="关闭预览" autoFocus><X/></button><img src={src} alt="图片预览"/></div>
 }
+function Recruitment({value}){
+ if(!value)return null
+ return <section className="mCard mRecruit" aria-label="公开招募">
+   <div className="mBetween"><h2><Users/>公开招募</h2><small>本轮日常</small></div>
+   <h3>已招募</h3>
+   {value.groups.length?value.groups.map(group=><div className="mRecruitRow" key={group.stars}>
+     <strong>{group.stars}★ × {group.count}</strong>
+     <span>{group.names.join("、")||"未识别名字"}</span>
+   </div>):<p className="mFine">{value.earned}</p>}
+   {!!value.unread&&<p className="mFine">有 {value.unread} 次领取结果未识别</p>}
+   <h3>待手动确认</h3>
+   <div className="mRecruitCounts">{value.guarantees.map(row=>
+     <strong key={row.stars} data-active={!!row.count}>{row.stars}★ × {row.count}</strong>)}</div>
+   {value.pending.map(row=><div className="mRecruitRow" key={row.slot}>
+     <strong>{row.slot} 号位 · {row.stars}★</strong><span>{row.tags.join(" + ")}
+       {row.observed.length>row.tags.length&&<small style={{display:"block"}}>其他标签　{row.observed.filter(tag=>!row.tags.includes(tag)).join("、")}</small>}
+     </span>
+   </div>)}
+   <p className="mFine">{value.uncertain?"部分记录无法核实，请在游戏内确认。":"每个招募位仅计最高保底星级，未计入已招募。"}</p>
+ </section>
+}
 function Reports({data,refresh,notice}){
  const [id,pick]=React.useState(""),[image,img]=React.useState(""),[problem,fail]=React.useState(""),[busy,setBusy]=React.useState(false),[zoom,expand]=React.useState(false)
  const runs=(data?.runs||[]).filter(x=>x.state!=="未确认"),run=runs.find(r=>r.id===id)||runs[0]
@@ -235,12 +256,12 @@ function Reports({data,refresh,notice}){
    img("");fail("")
    if(run)api("preview",{id:run.id}).then(x=>live&&img(x)).catch(e=>live&&fail(err(e)))
    return ()=>{live=false}
- },[run?.id,run?.state,run?.closingNote,run?.closed,loot?.reportStatus,loot?.count,loot?.depot?.to])
+ },[run?.id,run?.state,run?.closingNote,run?.closed,JSON.stringify(run?.recruitment),loot?.reportStatus,loot?.count,loot?.depot?.to])
  async function change(op){
    setBusy(true)
    try{
-    const result=await api(op,op==="auto"?{value:!bark?.auto}:{id:run?.id})
-    notice(op==="auto"?(result.auto?"每轮结束后将推送战报":"已关闭战报推送，MAA 原生通知不变"):result)
+    const result=await api(op,["auto","recruitScan"].includes(op)?{value:!bark?.[op]}:{id:run?.id})
+    notice(op==="recruitScan"?(result.recruitScan?"已开启本机公招识别":"已关闭本机公招识别"):op==="auto"?(result.auto?"每轮结束后将推送战报":"已关闭战报推送，MAA 原生通知不变"):result)
     await refresh()
    }catch(e){notice(err(e))}finally{setBusy(false)}
  }
@@ -254,11 +275,15 @@ function Reports({data,refresh,notice}){
       {run.depotStatus&&<p className="mFine">仓库识别 · {run.depotStatus}</p>}
       {!!loot?.stages?.length&&<div className="mStage">{loot.stages.map(x=><span key={x.name}>{x.name} × {x.count}</span>)}{loot.medicine>0&&<span>用药 {loot.medicine}</span>}{loot.stones>0&&<span>源石 {loot.stones}</span>}</div>}</>:<p className="mFine">日常结束后在这里查看战报。</p>}
     </div>
-    {run&&<><Loot loot={loot}/><Depot depot={loot?.depot}/><div className="mCard"><Bars run={run}/><Log lines={run.logs}/></div></>}
+    {run&&<><Recruitment value={run.recruitment}/><Loot loot={loot}/><Depot depot={loot?.depot}/><div className="mCard"><Bars run={run}/><Log lines={run.logs}/></div></>}
   </div>
   <div className="mColumn mBark">
    <div className="mCard"><div className="mBetween"><h2><Smartphone/>Bark 战报</h2><button role="switch" aria-checked={!!bark?.auto} aria-label="每轮结束后自动发送" className="mSwitch" disabled={!bark||busy} onClick={()=>change("auto")}><i/></button></div>
     <p className="mFine">{data?.reportProblem?"暂时无法核对推送设置":bark?.auto?"每轮结束后自动发送":"仅手动发送"}。文字战报在 Bark 归档，不设过期时间。图片链接最长有效 12 小时，需电脑和服务在线。过期后可选择历史战报重发。MAA 原生通知独立保留。</p>
+    <div className="mBetween mRecruitOption"><h3>本机识别公招结果</h3>
+      <button type="button" role="switch" aria-checked={!!bark?.recruitScan} aria-label="本机识别公招结果"
+        className="mSwitch" disabled={!bark||busy} onClick={()=>change("recruitScan")}><i/></button></div>
+    <p className="mFine">开启后，日常领取期间通过本机 ADB 读取模拟器画面，使用 Windows 中文 OCR 核对干员。截图不保存、不上传。识别结果会出现在本轮战报中。待选标签无需开启。</p>
     {data?.reportProblem?<small className="mWarn">{data.reportProblem}</small>:!bark?.hasKey&&<small>未找到本地 Bark 密钥。</small>}
     {bark?.last&&<div className="mReceipt"><small>{new Date(bark.last.at).toLocaleString("zh-CN")} · {bark.last.kind}</small><div>{bark.last.status}</div></div>}
     <div className="mActions"><button className="mPrimary" onClick={()=>change("report")} disabled={!run||!bark?.hasKey||busy||bark?.busy}><Send/>{busy||bark?.busy?"处理中…":"发到 Bark"}</button>

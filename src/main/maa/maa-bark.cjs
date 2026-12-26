@@ -28,8 +28,8 @@ async function privateNetwork(){
  return output.toString().trim().split(/\s+/).map(x=>x.split('/')).filter(([ip,len])=>/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip)&&+len>=8&&+len<=30).map(([ip,prefix])=>({ip,prefix:+prefix}))[0]
 }
 function render(r){
- const {date,start,end,state,seconds,steps,stages,sanity,recruits,skips,closed,closingNote,loot}=r
- return program('python',['-B','-X','utf8',path.join(__dirname,'maa-poster.py')],JSON.stringify({date,start,end,state,seconds,steps,stages,sanity,recruits,skips,closed,closingNote,loot}))
+ const {date,start,end,state,seconds,steps,stages,sanity,recruitment,skips,closed,closingNote,loot}=r
+ return program('python',['-B','-X','utf8',path.join(__dirname,'maa-poster.py')],JSON.stringify({date,start,end,state,seconds,steps,stages,sanity,recruitment,skips,closed,closingNote,loot}))
 }
 const number=addr=>addr.split('.').reduce((n,x)=>(n<<8)+Number(x),0)
 async function publish({ip,prefix},buf,lifetime=600000,onRead=()=>{},authorized=()=>true){
@@ -99,7 +99,7 @@ function service(layout,remote,deps={}){
      if(Date.now()-last.at>=(last.lifetime||600000))last.status="取图链接已过期 · 未检测到下载"
      else if(![...shares.values()].some(v=>v.at===last.at&&v.id===last.id))last.status="Bark 已接收 · 取图链接已关闭"
    }
-   return {auto:s.auto===true,hasKey:fs.existsSync(keyfile),last,busy}
+   return {auto:s.auto===true,recruitScan:s.recruitScan===true,hasKey:fs.existsSync(keyfile),last,busy}
  }
  const find=id=>{
    const {runs}=summary(layout)
@@ -108,7 +108,7 @@ function service(layout,remote,deps={}){
    return {...record,loot:roundLoot(layout,record)}
  }
  const poster=async r=>{
-   const tag=r.id+r.end+r.state+(r.closingNote||"")+JSON.stringify([r.loot.items.map(x=>[x.id,x.qty]),r.loot.depot,r.loot.stages,r.loot.sanity,r.loot.unconfirmed])
+   const tag=r.id+r.end+r.state+(r.closingNote||"")+JSON.stringify([r.recruitment,r.loot.items.map(x=>[x.id,x.qty]),r.loot.depot,r.loot.stages,r.loot.sanity,r.loot.unconfirmed])
    if(cache?.tag!==tag){
     let bytes
     try{bytes=await (deps.render||render)(r)}catch{throw Error("战报生成失败，请检查 Python、Pillow 与微软雅黑字体")}
@@ -164,6 +164,7 @@ function service(layout,remote,deps={}){
    }catch{fallback='图片服务不可用'}
    if(screen&&!link)throw Error(fallback+'，未发送截图')
    const message={device_key:key,title,body,group:'明日方舟'}
+   if(r?.recruitment)message.body+="\n公开招募 · "+r.recruitment.lines.join("\n")
    if(screen)message.ttl=600
    else message.isArchive='1'
    if(link)message.image=link.url
@@ -329,6 +330,9 @@ function service(layout,remote,deps={}){
  return {
   // The updater must also wait for background retries and receipt writes.
   isBusy:()=>busy||!!resuming||active.size>0,
+  canScanRecruitment(){
+    try{return load().recruitScan===true&&deps.authorized?.()===true}catch{return false}
+  },
   capture,stage,
   restore:store.restore,
   restoreReceipt:store.restoreReceipt,
@@ -425,6 +429,10 @@ function service(layout,remote,deps={}){
         }
         return {...data,bark}
       }catch(e){return {...data,reportProblem:e.message}}
+    }
+    if(op==="recruitScan"&&typeof value==="boolean"){
+      save({recruitScan:value})
+      return prefs()
     }
     if(op==='auto'&&typeof value==='boolean'){
       store.setAutomatic(value)
