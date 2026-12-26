@@ -501,8 +501,9 @@ function recordSample(a, data, refreshFailed, ms) {
   // A manual check and the subsequent desktop read have independent results.
   // Only the mobile catalog decides which fields and attempts are usable.
   const next = { time: Date.now(), digest: a.digest, data, refreshFailed, ms };
-  if ((refreshFailed || data?.error) && cached?.digest === a.digest)
-    next.lastSuccess = cached.refreshFailed || cached.data?.error ? cached.lastSuccess : cached;
+  if (business.missingSnapshot(a.id,data)) next.missingSnapshot=true;
+  if ((refreshFailed || data?.error || next.missingSnapshot) && cached?.digest === a.digest)
+    next.lastSuccess = cached.refreshFailed || cached.data?.error || cached.missingSnapshot ? cached.lastSuccess : cached;
   memory[a.id] = next;
   send({ sample: a.id, data });
   mobile.changed(a.id);

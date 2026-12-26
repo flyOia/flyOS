@@ -66,7 +66,7 @@ def sample():
     if not message:
         message = '快照 · 点「打开应用」同步'
     if d is None:
-        return {'widgets':{'board':{'message':message},'pending':{'value':'—','note':message}}}
+        return {'widgets':{'board':{'message':message,'snapshotMissing':True},'pending':{'value':'—','note':message}}}
     rows = d['rows']
     for r in rows:
         r['group'] = category(r['status'])

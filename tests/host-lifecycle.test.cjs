@@ -1473,3 +1473,29 @@ for(const outcome of ["ready","failed","edited"]){
     timer.close();
   });
 }
+
+test("手机目录重建仍能读回作业最近成功样本，停用后清除旧历史",async t=>{
+  const h=host(t,{id:"homework"});
+  const save=h.run("d=>recordSample(registry.homework,d,false,5)");
+  const project=h.run("()=>business.read('homework',id=>memory[id])");
+  const missing={widgets:{board:{message:"尚未同步",snapshotMissing:true}}};
+  save(missing);
+  assert.equal(project().lastSuccess,undefined);
+  save({widgets:{board:{at:1,rows:[{title:"模拟作业",group:"未交"}]}}});
+  const stamp=project().time;
+  save(missing);
+  save(missing);
+  assert.equal(project().lastSuccess.data.pending,1);
+  assert.equal(project().lastSuccess.time,stamp);
+  const catalog=require("../packages/flyos-mobile/services/catalog.cjs").createCatalog(project,new Map());
+  catalog.sync([h.run("registry.homework")]);
+  const device={grants:catalog.authorize(catalog.status().plugins)};
+  const reading=catalog.snapshot(device).plugins[0];
+  assert.equal(reading.status,"stale");
+  assert.equal(reading.updatedAt,stamp);
+  assert.equal(reading.data.pending,1);
+  await h.ctx.action("toggle","homework");
+  assert.equal(h.run("memory.homework"),undefined);
+  catalog.sync([]);
+  assert.equal(catalog.snapshot(device).plugins.length,0);
+});

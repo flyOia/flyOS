@@ -62,7 +62,8 @@ function createCatalog(sampleFor, handlers, cover) {
       return { data: null, updatedAt: null, status: "waiting" };
     const history = { data: previous?.data ?? null, updatedAt: previous?.updatedAt ?? null };
     // A desktop read can succeed without containing any usable mobile fields.
-    let failed = !!(sample.refreshFailed || sample.data?.error);
+    const missing=sample.missingSnapshot===true;
+    let failed = !!(missing || sample.refreshFailed || sample.data?.error);
     // The phone may have missed the latest desktop update. Only advance
     // history to a newer, valid projection from this authorization.
     const prior = sample.lastSuccess;
@@ -79,6 +80,8 @@ function createCatalog(sampleFor, handlers, cover) {
       }
     }
     if (sample.refreshing) return { ...history, status: "refreshing" };
+    if (missing && !history.data && !sample.refreshFailed)
+      return {data:null,updatedAt:null,status:"waiting",error:"等待电脑同步"};
     if (failed) return history.data
       ? { ...history, status: "stale", error: "刷新失败，当前为历史数据" }
       : { ...history, status: "error", error: "数据暂不可用" };

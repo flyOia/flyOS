@@ -499,3 +499,73 @@ test("超过上限的待交清单按截止时间保留，其他分组提示只�
   elements.groups.children[2].onclick();
   assert.match(elements.assignments.children[0].textContent,/部分/);
 });
+
+test("作业已同步后快照暂时消失保留读数和原成功时间，恢复或空表能替换",async t=>{
+  const base=temporary(t),live=path.join(base,"plugins/homework");
+  fs.cpSync(plugin("homework").dir,live,{recursive:true});
+  const hw=read(live),file=path.join(base,"data/plugins/homework/snapshot.json");
+  fs.mkdirSync(path.dirname(file),{recursive:true});
+  const business=createBusiness({root:path.dirname(live),sandbox:true,enabled:()=>true,trusted:()=>true,changed(){}});
+  let source;
+  const catalog=createCatalog(id=>business.read(id,()=>source),business.handlers);
+  const sample=require("../src/main/plugins.cjs").sample;
+  async function update(time,rows){
+    if(rows)fs.writeFileSync(file,JSON.stringify({at:Date.now()/1000,rows}));
+    source={digest:hw.digest,time,data:await sample(hw)};
+    catalog.sync([hw]);
+    return catalog.snapshot({grants:catalog.authorize(catalog.status().plugins)}).plugins[0];
+  }
+  const first=await update(1000);
+  assert.equal(first.status,"waiting");
+  assert.equal(first.updatedAt,null);
+  assert.equal(first.data,null);
+  const task={title:"模拟作业",course:"公开课",status:"未交",due:12345};
+  const good=await update(2000,[task]);
+  fs.renameSync(file,file+".hold");
+  for(const at of [3000,4000]){
+    const absent=await update(at);
+    assert.equal(absent.status,"stale");
+    assert.equal(absent.updatedAt,2000);
+    assert.deepEqual(absent.data,good.data);
+    assert.match(absent.error,/历史/);
+  }
+  fs.renameSync(file+".hold",file);
+  assert.equal((await update(5000)).status,"ready");
+  const cleared=await update(6000,[]);
+  assert.equal(cleared.data.pending,0);
+  assert.deepEqual(cleared.data.titles,[]);
+  fs.renameSync(file,file+".hold");
+  const noFile=await update(7000);
+  assert.equal(noFile.updatedAt,6000);
+  assert.equal(noFile.data.pending,0);
+  catalog.sync([]);
+  assert.equal((await update(8000)).data,null);
+});
+
+test("作业快照缺失时只取同一摘要的有效历史，兼容旧版未同步采样",t=>{
+  const hw=plugin("homework");
+  const business=createBusiness({root:temporary(t),sandbox:true,enabled:()=>true,trusted:()=>true,changed(){}});
+  const data={widgets:{board:{at:1,rows:[{title:"模拟作业",group:"未交"}]}}};
+  const absent={widgets:{board:{message:"尚未同步"},pending:{value:"—"}}};
+  const input={digest:hw.digest,time:3000,data:absent};
+  const catalog=createCatalog(id=>business.read(id,()=>input),business.handlers);
+  const snap=()=>{
+    catalog.sync([hw]);
+    return catalog.snapshot({grants:catalog.authorize(catalog.status().plugins)}).plugins[0];
+  };
+  input.lastSuccess={digest:"other",time:2500,data};
+  assert.equal(snap().data,null);
+  input.lastSuccess={digest:hw.digest,time:2000,data};
+  const row=snap();
+  assert.equal(row.status,"stale");
+  assert.equal(row.updatedAt,2000);
+  assert.equal(row.data.pending,1);
+  input.lastSuccess={digest:hw.digest,time:2800,data:absent};
+  assert.equal(snap().updatedAt,2000);
+  catalog.sync([]);
+  input.digest="new";
+  catalog.sync([{...hw,digest:"new"}]);
+  const after=catalog.snapshot({grants:catalog.authorize(catalog.status().plugins)}).plugins[0];
+  assert.equal(after.data,null);
+  assert.equal(after.updatedAt,null);
+});

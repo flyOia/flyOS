@@ -1,5 +1,7 @@
 # flyOS 全部 Issue 和开放 PR 复查
 
+**六项修复结果**　[P0 队列与历史](https://github.com/flyOia/flyOS/pull/27) 通过 592 项，[P1 招募与在线核验](https://github.com/flyOia/flyOS/pull/28) 通过 606 项。P2 图片与作业修复后 612 项通过，另有发行目录和隐藏界面检查。各批均含上游回归，不相加。以下内容保留原审查时间点的状态。
+
 **后续进展**　下文保留复查时的基线和失败对照。[工作流 PR #26](https://github.com/flyOia/flyOS/pull/26) 已将检查覆盖到不同目标分支和 PR 编辑事件。原有十个开放 PR 已同步工作流并通过 Windows 检查。后续修复见 [agent.md](../agent.md#2026-12-26-复查至-pr-25)。
 
 2026-12-26 核对 [GitHub 仓库](https://github.com/flyOia/flyOS)。主线为 `a60cd99`，整合版为 [#25](https://github.com/flyOia/flyOS/pull/25) 的 `92a669f`。工作区中 294 个源码及文档文件在复查前与该提交内容一致，忽略 CRLF 差异。
