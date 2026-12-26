@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import {
-  Headphones, Footprints,
+  Headphones,
   Zap,
   RefreshCw,
   LayoutGrid,
@@ -35,7 +35,8 @@ import {Banner} from "./cover";
 import { pad, PluginPage } from "./widgets";
 import "./paper.css";
 import {holdSort,ordered,useDisplayOrder} from "./hold-sort";
-import {RailButtons} from "./rail";
+import {SideRail} from "./rail";
+import StationTrend from "../../packages/charger-monitor/ui/station-trend";
 function Tool({ title, run, children, cls = "",drag }: any) {
   return (
     <button
@@ -283,11 +284,24 @@ function Charger({ version }) {
     <div className="chargerMessage">正在连接本地充电站监控…</div>
   );
 }
-import Mixer from "./optional"
-import Network from "./optional"
+function ChargingStation({sample,version,sandbox}) {
+  const [manage,setManage] = useState(false);
+  const data = sample?.widgets?.availability ?? sample;
+  return <>
+    <div className="stationActions">
+      <button onClick={()=>(window as any).fly.call("refresh","charger-monitor")}><RefreshCw/>刷新空位</button>
+      {!sandbox&&<button onClick={()=>setManage(!manage)}><Settings/>{manage?"返回趋势和排队":"管理关注站点"}</button>}
+    </div>
+    {manage?<Charger version={version}/>:<div className="snapshotPage">
+      {Array.isArray(data?.items)?<StationTrend data={data}/>:<small>{data?.error?"充电站数据读取失败，请检查配置。":"正在读取站点…"} </small>}
+    </div>}
+  </>;
+}
+import {Network} from "./optional"
 import MaaPage from "./maa/maa-page"
 export function Paper({
   tasks, dailyIssue,
+  sandbox, quick,
   rail,
   charging,
   hasCharger,
@@ -338,15 +352,7 @@ export function Paper({
   return (
     <div className="paperRoot" style={{ zoom }}>
       <div className="linear">
-        <div className="rail">
-          <Tool title="小组件首页" cls={charging ? "" : "selected"} run={() => navigate(false)}>
-            <LayoutGrid />
-          </Tool>
-          <RailButtons rail={rail} current={charging}/>
-          <Tool title="设置" run={() => modal("settings")}>
-            <Settings />
-          </Tool>
-        </div>
+        <SideRail rail={rail} current={charging} home={()=>navigate(false)} settings={()=>modal("settings")}/>
         {charging ? (
           <div className="darkbody chargePage">
             <header>
@@ -368,33 +374,36 @@ export function Paper({
                 </Tool>
               </div>
             </header>
-            {detailPlugin?<PluginPage key={version} plugin={detailPlugin} sample={samples[detailPlugin.id]}/>:charging==="maa"?<MaaPage panel={panel} key={version} data={samples.maa} tasks={tasks} dailyIssue={dailyIssue} settings={()=>modal("daily")}/>:charging==="audio"?<Mixer key={version}/>:charging==="network"?<Network key={version} quota={samples.flclash?.widgets?.quota}/>:<Charger version={version} />}
+            {detailPlugin?<PluginPage key={version} plugin={detailPlugin} sample={samples[detailPlugin.id]}/>:charging==="maa"?<MaaPage panel={panel} key={version} data={samples.maa} tasks={tasks} dailyIssue={dailyIssue} settings={()=>modal("daily")}/>:charging==="audio"?
+              <div className="snapshotPage">{String(samples.soundswitch?.note||"请先安装音频控制服务")}</div>:
+              charging==="network"?<Network key={version} sample={samples.flclash}/>:
+              <ChargingStation sample={samples["charger-monitor"]} version={version} sandbox={sandbox}/>}
           </div>
         ) : (
           <div className="darkbody">
             <header>
               <strong>flyOS</strong>
               <ChevronRight />
-              小组件
+              小组件{sandbox&&<div className="sandboxLabel">开发沙盒</div>}
                 <Tool title="配置小组件" cls="addWidget" run={()=>modal("library")}>
                   <Settings/>配置小组件
                 </Tool>
               <span />
               <div className={"cornerTools" + (sorting ? " sorting" : "")}>
-                <Tool
+                {quick&&<Tool
                   cls="search"
                   title="快速启动 · Ctrl K"
                   run={() => modal("search")}
                 >
                   <Search />
                   搜索应用<kbd>Ctrl K</kbd>
-                </Tool>
-                <Tool
+                </Tool>}
+                {quick&&<Tool
                   title={sorting ? "完成排序" : "编辑快捷启动"}
                   run={() => sort(!sorting)}
                 >
                   {sorting ? <Check /> : <Pencil />}
-                </Tool>
+                </Tool>}
                 <Tool title="添加与管理" run={() => modal("settings")}>
                   <Plus />
                 </Tool>
@@ -434,6 +443,7 @@ export function Paper({
                       </h2>
                       <div className="widgetSurface content" key={current.id}>{surface}</div>
                       {current.id!=="builtin-notepad"&&<footer>
+                        {current.plugin==="maa"&&<button onClick={()=>navigate("maa")}>打开任务队列<ArrowUpRight/></button>}
                         {current.plugin==="soundswitch" && sound && <button onClick={()=>navigate("audio")}>打开音频控制<ArrowUpRight/></button>}
                         {current.plugin==="flclash" && net?.active &&
                           <button onClick={()=>navigate("network")}>打开网络看板<ArrowUpRight/></button>}
@@ -445,7 +455,7 @@ export function Paper({
                 </section>
               })}
             </div>
-              <div className="launchColumn">
+              {quick&&<div className="launchColumn">
               <div className="links">
                 <h2>
                   快速启动
@@ -526,7 +536,7 @@ export function Paper({
                   )}
                 </div>
               </div>
-              </div>
+              </div>}
           </div>
         )}
       </div>

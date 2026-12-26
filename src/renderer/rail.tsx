@@ -1,80 +1,117 @@
 import React from "react";
-import {Zap,Gamepad2,Globe,Headphones,Footprints,Search,Blocks,CalendarClock,CalendarDays,GripVertical,Check,Radar} from "lucide-react";
+import {
+  Zap, Gamepad2, Globe, Headphones, Search, Blocks, CalendarClock, CalendarDays,
+  GripVertical, Check, Radar, Smartphone, CodeXml, Puzzle, LayoutGrid, Settings,
+} from "lucide-react";
 import {holdSort,ordered,useDisplayOrder} from "./hold-sort";
+import {railOrder} from "./desktop-model.mjs";
 import "./rail.css";
 
-type Page = boolean | "maa" | "network" | "audio" | `plugin:${string}`;
+export type RailPage = boolean | "maa" | "network" | "audio" | "mobile" | "plugins" | "developer" | `plugin:${string}`;
 type Entry = {
-  id:string; title:string; Icon:typeof Zap; available?:boolean;
-  page?:Page; style?:string; run:()=>void;
+  id: string; title: string; Icon: typeof Zap; available?: boolean; optional?: boolean;
+  page?: RailPage; style?: string; plugin?: string; run: () => void;
 };
 type Context = {
-  maa?:{active:boolean;problem?:string}; hasCharger:boolean; network?:{active:boolean}; audioEnabled:boolean;
-  details?:{id:string;title:string}[];
-  navigate:(page:Page)=>void; modal:(panel:string)=>void;
+  plugins: any[]; quick: boolean;
+  navigate: (page: RailPage) => void; modal: (panel: string) => void;
+  settings: (id: string) => void;
 };
 
-export function useRail({maa,hasCharger,network,audioEnabled,details,navigate,modal}:Context){
-  const [order,saveOrder]=useDisplayOrder("flyos.railOrder");
-  const [hidden,saveHidden]=useDisplayOrder("flyos.railHidden.v1");
-  const catalog:Entry[]=[
-    {id:"charger",title:"充电站监控",Icon:Zap,available:hasCharger,page:true,style:"chargeButton",run:()=>navigate(true)},
-    {id:"network",title:"FlClash 网络看板",Icon:Globe,available:!!network,page:"network",style:"flRail",run:async()=>{
-      if(network?.active || await (window as any).fly.call("toggle","flclash"))navigate("network");
-    }},
-    {id:"maa",title:maa?.active?"MAA · 明日方舟":"MAA · 已停用，查看插件管理",Icon:Gamepad2,available:!!maa,page:"maa",run:()=>maa?.active?navigate("maa"):modal("plugins")},
-    {id:"audio",title:"SoundSwitch 音频控制",Icon:Headphones,available:audioEnabled,page:"audio",run:()=>navigate("audio")},
-    ...(details||[]).map(item=>({id:"plugin:"+item.id,title:item.title,Icon:Radar,page:("plugin:"+item.id) as Page,run:()=>navigate(("plugin:"+item.id) as Page)})),
-    {id:"search",title:"搜索应用",Icon:Search,run:()=>modal("search")},
-    {id:"plugins",title:"插件管理",Icon:Blocks,run:()=>modal("plugins")},
+export function useRail({plugins,quick,navigate,modal,settings}: Context) {
+  const [order,saveOrder] = useDisplayOrder("flyos.railOrder");
+  const [hidden,saveHidden] = useDisplayOrder("flyos.railHidden.v1");
+  const [added,saveAdded] = useDisplayOrder("flyos.railPinned.v1");
+  function pluginEntry(p): Entry {
+    function page(id: string, title: string, Icon: typeof Zap, target: RailPage, style?: string): Entry {
+      return { id, title, Icon, available: p.active, plugin: p.id, style, page: target, run: () => navigate(target) };
+    }
+    // Keep the legacy IDs even when the host reports a capability as false
+    // while disabled. They are also used by previously saved order and pins.
+    switch (p.id) {
+      case "charger-monitor":
+        if (p.sidebar || !p.active) return page("charger","充电站监控",Zap,true,"chargeButton");
+        break;
+      case "flclash":
+        if (p.network || !p.active) return page("network","FlClash 网络看板",Globe,"network","flRail");
+        break;
+      case "maa": return page("maa","MAA · 明日方舟",Gamepad2,"maa");
+      case "soundswitch":
+        if (p.audio || !p.active) return page("audio","SoundSwitch 音频控制",Headphones,"audio");
+        break;
+      case "flyos-mobile":
+        return {...page("mobile","手机看板与配对",Smartphone,"mobile"), optional:true, run:()=>settings(p.id)};
+    }
+    const id = `plugin:${p.id}` as const;
+    if (p.detail) return page(id,p.widgets.find(w=>w.key===p.detail)?.name || p.name,Radar,id);
+    return {id, title:p.name, plugin:p.id, Icon:Puzzle, available:p.active, optional:true, page:id, run:()=>settings(p.id)};
+  }
+  const catalog: Entry[] = [
+    ...plugins.map(pluginEntry),
+    {id:"search",title:"搜索应用",Icon:Search,available:quick,plugin:":quick",run:()=>modal("search")},
+    {id:"plugins",title:"插件管理",Icon:Blocks,page:"plugins",run:()=>modal("plugins")},
     {id:"daily",title:"每日任务",Icon:CalendarClock,run:()=>modal("daily")},
     {id:"month",title:"查看月历",Icon:CalendarDays,run:()=>modal("month")},
+    {id:"developer",title:"开发者中心",Icon:CodeXml,page:"developer",run:()=>modal("developer")},
   ];
-  // Earlier versions stored translated button titles instead of stable IDs.
-  const ids=order.map(key=>catalog.find(item=>item.title===key)?.id??key);
-  const all=ordered(catalog,ids,item=>item.id);
-  const items=all.filter(item=>item.available!==false);
-  const visible=items.filter(item=>!hidden.includes(item.id));
-  function reorder(next:string[]){
-    // Keep hidden and temporarily unavailable entries in their previous slots.
-    let i=0;
-    saveOrder(all.map(item=>next.includes(item.id)?next[i++]:item.id));
+  const ids = railOrder(order,catalog);
+  const items = ordered(catalog,ids,item=>item.id).filter(item=>item.available!==false);
+  const pinned = (item: Entry) => !hidden.includes(item.id) && (!item.optional || added.includes(item.id));
+  const visible = items.filter(pinned);
+  function reorder(next:string[]) { saveOrder(railOrder(ids, catalog, next)); }
+  function toggle(id:string) {
+    const item = catalog.find(item=>item.id===id);
+    if (!item) return;
+    const show = !pinned(item);
+    saveHidden(show ? hidden.filter(key=>key!==id) : [...hidden,id]);
+    if (show && item.optional && !added.includes(id)) saveAdded([...added,id]);
+    saveOrder(ids);
   }
-  function toggle(id:string){
-    saveHidden(hidden.includes(id)?hidden.filter(key=>key!==id):[...hidden,id]);
+  function restore() {
+    const active = new Set(items.map(item=>item.id));
+    saveHidden(hidden.filter(id=>!active.has(id)));
+    saveAdded([...new Set([...added,...items.filter(item=>item.optional).map(item=>item.id)])]);
   }
-  return {items,visible,hidden,toggle,reorder,restore:()=>saveHidden([])};
+  return {items,visible,pinned,toggle,reorder,restore};
 }
 
-type Rail=ReturnType<typeof useRail>;
-export function RailButtons({rail,current}:{rail:Rail,current:Page}){
-  return <nav className="railEntries" aria-label="侧边栏">
-    {rail.visible.map(({id,title,Icon,run,page,style})=>
-      <button key={id} type="button" title={title} aria-label={title}
-        aria-current={page===current?"page":undefined}
-        className={[style,page===current?"selected":""].filter(Boolean).join(" ")}
-        {...holdSort(id,"y",rail.reorder,"rail")} onClick={run}><Icon/></button>)}
-  </nav>;
+type Rail = ReturnType<typeof useRail>;
+export function SideRail({rail,current,home,settings}: {
+  rail: Rail; current: RailPage; home: () => void; settings: () => void;
+}) {
+  return <div className="rail">
+    <button title="小组件首页" aria-label="小组件首页" className={!current?"selected":""} onClick={home}>
+      <LayoutGrid/>
+    </button>
+    <nav className="railEntries" aria-label="侧边栏">
+      {rail.visible.map(({id,title,Icon,run,page,style})=>
+        <button key={id} type="button" title={title} aria-label={title}
+          aria-current={page===current?"page":undefined}
+          className={[style,page===current?"selected":""].filter(Boolean).join(" ")}
+          {...holdSort(id,"y",rail.reorder,"rail")} onClick={run}><Icon/></button>)}
+    </nav>
+    <button aria-label="设置" title="设置" onClick={settings}><Settings/></button>
+  </div>;
 }
 
 export function RailSettings({rail,done}:{rail:Rail,done:()=>void}){
   return <>
     <div className="railSummary"><span>显示 {rail.visible.length} / {rail.items.length}</span>
-      <button onClick={rail.restore} disabled={!rail.hidden.length}>全部显示</button>
+      <button onClick={rail.restore} disabled={rail.items.length===rail.visible.length}>全部显示</button>
     </div>
     <small>首页和设置固定显示。长按拖动可调整顺序，隐藏入口不会停用插件。</small>
     <section className="railOptions" aria-label="侧边栏显示项目">
-      {rail.items.map(({id,title,Icon})=>{
-        const checked=!rail.hidden.includes(id);
+      {rail.items.map(item=>{
+        const {id,title,Icon}=item;
         return <div key={id} {...holdSort(id,"y",rail.reorder,"railSettings")}>
           <GripVertical size={16} aria-hidden="true"/><Icon size={18} aria-hidden="true"/>
           <span>{title}</span>
-          <button role="switch" aria-checked={checked} aria-label={title} data-no-sort
+          <button role="switch" aria-checked={rail.pinned(item)} aria-label={title} data-no-sort
             onClick={()=>rail.toggle(id)}><i/></button>
         </div>;
       })}
     </section>
-    <small>找不到入口？请在插件管理中启用支持侧边栏的插件。</small>
+    <small>停用插件会暂时隐藏入口，重新启用后保留原位置和固定偏好。</small>
     <button className="primary" onClick={done}><Check/>完成</button>
   </>;
 }

@@ -21,3 +21,12 @@
 .paperHome .settingsSheet .quitFly{color:#984a37;border-top:1px solid #eaeae2;margin-top:6px}
 .paperHome .settingsSheet .quitFly svg{color:inherit}
 
+.coverSharePreview {position:relative;overflow:hidden;width:min(100%,380px);aspect-ratio:2.5;border-radius:10px}
+.sceneControls {display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin:5px 0 12px;font-size:14px}
+.sceneControls button {padding:7px 10px;gap:6px}
+.sceneControls button svg {width:16px;height:16px}
+.sceneControls button[aria-pressed=true] {background:#e1e9db;color:#40553c}
+.sceneControls label {margin-right:auto;display:flex;align-items:center;gap:8px;cursor:pointer}
+.sceneControls input {accent-color:var(--accent);width:16px;height:16px}
+.coverEditor .coverStage {justify-content:center;margin-top:7px}
+.coverSheet .coverEditor {flex:none}

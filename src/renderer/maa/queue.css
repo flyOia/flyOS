@@ -1,0 +1,31 @@
+@scope (.mMist) {
+  .mqPair {margin-block:18px;align-items:start}
+  .mqChecks {display:flex;flex-wrap:wrap;gap:8px;margin-block:16px}
+  .mqChecks button {border:1px solid var(--m-line);font-size:14px}
+  .mqChecks button[aria-pressed=true] {background:var(--m-green);color:white}
+  .mqField {display:flex;align-items:center;gap:10px;margin:10px 0;font-size:14px;flex-wrap:wrap}
+  .mqField label {display:flex;align-items:center;gap:6px;margin-right:auto}
+  .mqField input[type=checkbox] {width:16px;height:16px;accent-color:var(--m-green)}
+  .mqField select,.mqField input[type=number] {display:block;border:1px solid var(--m-line);border-radius:9px;padding:7px 9px;background:var(--m-soft)}
+  .mqField select {flex:1;min-width:100px}
+  .mqField input[type=number] {width:75px;cursor:text}
+  .mqField :disabled {opacity:.5}
+  .mqAdvanced {padding-block:8px;font-size:14px}
+  .mqAdvanced summary {cursor:pointer;color:var(--m-green);font-weight:600}
+  .mqBudget {padding:13px 16px;background:var(--m-pale);border-radius:14px;margin:12px 0;line-height:1.7}
+  .mqBudget small,.mqRow small {display:block}
+  .mqHeading,.mqTotals {margin-top:20px}
+  .mqRecovery {margin-top:12px;padding:14px 16px;background:#fcf1df;color:#79451e;border-radius:12px;line-height:1.6}
+  .mqRecovery p {margin:5px 0;font-size:14px}
+  .mqRecovery small {display:block}
+  .mqRecovery button {margin-top:10px}
+  .mqHistory {max-height:230px;overflow:auto;scrollbar-width:thin}
+  .mqRow {font-size:14px;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;overflow-wrap:anywhere}
+  .mqRow span {max-width:40%;text-align:right}
+  .mqRow b {font-weight:600}
+  .mqRow+.mqRow {border-top:1px solid var(--m-line)}
+  .mqTotals .mStage {margin-top:10px}
+  .mqStats .mStats {grid-template-columns:1fr 1.45fr 1fr}
+  .mqStats .mTabs {width:auto}
+  .mqStats .mBetween svg {display:block}
+}
