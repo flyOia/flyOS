@@ -37,9 +37,9 @@ function plans(layout){
  }))
 }
 const pad=n=>String(n).padStart(2,"0")
-function records(text,now=new Date()){
+function parseRuns(lines,now,keepLogs){
  let r,rows=[]
- for(const line of text.split(/\r?\n/)){
+ for(const line of lines){
   const m=/^(\d\d-\d\d) (\d\d:\d\d:\d\d) (.+)$/.exec(line)
   if(!m)continue
   const [,md,clock,msg]=m
@@ -48,7 +48,7 @@ function records(text,now=new Date()){
   const stamp=year+"-"+md+"T"+clock
   if(msg.startsWith("已读取勾选")||(!r&&msg.startsWith("未完成 ·"))){
    r={id:stamp,date:stamp.slice(0,10),start:clock,steps:[],stages:[],skips:0,recruits:0,sanity:null,logs:[],state:"未确认",verified:false}
-   rows.unshift(r)
+   rows.push(r)
   }
   if(msg.startsWith("本轮自选"))r=null
   if(!r)continue
@@ -58,8 +58,10 @@ function records(text,now=new Date()){
     r.end=clock
     r.seconds=Math.max(0,(Date.parse(stamp)-Date.parse(r.id))/1000)
   }
-  const safe=msg.replace(/https?:\/\/\S+/g,"[链接]").replace(/任务Id:.+$/i,"").replace(/[,，]$/,'').replace(/[a-f0-9-]{32,}/gi,"…").slice(0,220)
-  r.logs.push(clock+" "+safe)
+  if(keepLogs){
+    const safe=msg.replace(/https?:\/\/\S+/g,"[链接]").replace(/任务Id:.+$/i,"").replace(/[,，]$/,'').replace(/[a-f0-9-]{32,}/gi,"…").slice(0,220)
+    r.logs.push(clock+" "+safe)
+  }
   const event=/^(开始|完成)任务[:：]\s*(.+)/.exec(msg)
   if(event){
     const [,op,name]=event
@@ -100,7 +102,54 @@ function records(text,now=new Date()){
     r=null
   }
  }
- return rows.slice(0,30).map(x=>({...x,logs:x.logs.slice(-300)}))
+ return rows.reverse()
+}
+function records(text,now=new Date()){
+ return parseRuns(text.split(/\r?\n/),now,true).slice(0,30).map(x=>({...x,logs:x.logs.slice(-300)}))
+}
+
+// The desktop page is deliberately small. Recovery has to find the original
+// receipt even after it leaves the page or the last MiB of the log. Stream
+// one stable file snapshot and keep only structured evidence, not log text.
+const recoveryCache=new WeakMap()
+function* dailyLines(fd,size){
+ const buf=Buffer.alloc(128*1024)
+ const decoder=new (require("node:string_decoder").StringDecoder)("utf8")
+ let prefix=""
+ for(let at=0;at<size;){
+   const n=fs.readSync(fd,buf,0,Math.min(size-at,buf.length),at)
+   if(!n)throw Error("日常日志读取中断")
+   at+=n
+   const lines=(prefix+decoder.write(buf.subarray(0,n))).split(/\r?\n/)
+   prefix=lines.pop()
+   if(prefix.length>1024*1024)throw Error("日常日志行过长")
+   yield* lines
+ }
+ prefix+=decoder.end()
+ if(prefix)yield prefix
+}
+function recoveryRuns(layout){
+ const file=path.join(layout.logs,"maa","daily.log")
+ const now=new Date()
+ const signature=st=>[st.dev,st.ino,st.size,st.mtimeNs,st.ctimeNs,now.toDateString()].join("/")
+ let fd
+ try{
+   const st=fs.lstatSync(file,{bigint:true,throwIfNoEntry:false})
+   if(!st||!st.isFile()||st.nlink!==1n)return []
+   const key=signature(st),prior=recoveryCache.get(layout)
+   if(prior?.key===key)return prior.rows
+   fd=fs.openSync(file,"r")
+   if(signature(fs.fstatSync(fd,{bigint:true}))!==key)throw Error("日常日志已变化")
+   const rows=parseRuns(dailyLines(fd,Number(st.size)),now,false)
+   if(signature(fs.lstatSync(file,{bigint:true}))!==key)throw Error("日常日志已变化")
+   recoveryCache.set(layout,{key,rows})
+   return rows
+ }finally{if(fd!==undefined)fs.closeSync(fd)}
+}
+function legacyRun(layout,id){
+ const matches=recoveryRuns(layout).filter(run=>run.roundId===id)
+ if(matches.length!==1||!matches[0].verified)return null
+ return {...matches[0],day:reportDate(matches[0])}
 }
 let itemCache,iconCache=new Map()
 function getItem(dir,id,images=true){
@@ -244,14 +293,14 @@ function scanWindow(run,at){
 function reconcileDepot(layout){
  const dir=folder(layout)
  if(!dir)return
- const runs=records(tail(path.join(layout.logs,"maa","daily.log")))
+ const runs=recoveryRuns(layout)
  if(!runs.some(scanned))return
  const days=openLedger(layout).value??{}
  let history
  const matches=(run,row)=>!run.roundId&&withinRound(run,row)
- for(const r of runs){
-   if(!scanned(r)||!r.verified||!["已完成","有报错"].includes(r.state))continue
-   r.day=reportDate(r)
+ for(const source of runs){
+   if(!scanned(source)||!source.verified||!["已完成","有报错"].includes(source.state))continue
+   const r={...source,day:reportDate(source)}
    const prior=days[r.day]?.at
    if(prior>=Date.parse(r.id))continue
    if(r.roundId){
@@ -323,8 +372,10 @@ function gains(days,date,dir){
  return {from:yesterday.at,to:today.at,items}
 }
 
-function summary(layout){
- const runs=records(tail(path.join(layout.logs,"maa","daily.log")))
+function summary(layout,target){
+ const runs=target?recoveryRuns(layout)
+   .filter(run=>!run.roundId&&withinRound(run,target)).map(run=>({...run})):
+   records(tail(path.join(layout.logs,"maa","daily.log")))
  const events=tail(path.join(layout.logs,"scheduler.log"),65536).trim().split(/\r?\n/).filter(Boolean)
  const heartbeat=events.filter(x=>x.includes("调度心跳")).at(-1)?.slice(0,19)
  const dir=folder(layout),loot={},days=ledger(layout)
@@ -336,6 +387,7 @@ function summary(layout){
  const unconfirmed=rounds.filter(row=>row.status==="未确认")
  for(const run of runs){
    const matches=run.roundId?[]:rounds.filter(row=>withinRound(run,row))
+   if(target&&matches.length&&(matches.length!==1||matches[0].id!==target.id))return {runs:[]}
    if(matches.some(row=>row.status==="未确认"))run.queueUnconfirmed=true
    if(matches.length===1){
      const [match]=matches
@@ -448,4 +500,4 @@ function statistics(layout, history, period = "week", offset = 0, sandbox = fals
  return {...stats,stages:items(stages),net:items(net),results:items(results),
    drops:items(drops).map(({name,qty})=>({qty,name:sandbox?(name==="30012"?"固源岩":name):getItem(dir,name,false).name}))}
 }
-module.exports={summary,reconcileDepot,config,records,begin,outcome,dayLoot,roundLoot,withinRound,reportDate,harvest,gains,statistics,validCombatStats}
+module.exports={summary,legacyRun,reconcileDepot,config,records,begin,outcome,dayLoot,roundLoot,withinRound,reportDate,harvest,gains,statistics,validCombatStats}
