@@ -28,6 +28,11 @@ def read_with_retry(first, extra):
         return rows, ocr.call_args.args[0]
 
 
+# A coarse Windows clock can return the same timestamp on every read.
+# (4.036 + 12) - 4.036 rounds above the allowed 12 seconds.
+with patch.object(recruit.time, "monotonic", return_value=4.036):
+    read_with_retry([[]], [["示例甲"], [], []])
+
 rows, retry = read_with_retry([[], ["示例乙"], ["噪声"]], [
     ["示例甲"], ["示 例 甲"], [], [], ["示例甲"], []
 ])

@@ -136,7 +136,7 @@ def smaller_panels(packet):
 
 
 def read_panels(panels, names, allowed):
-    deadline = time.monotonic() + OCR_TIMEOUT
+    started = time.monotonic()
     rows = recognize(panels)
     missing = [i for i, lines in enumerate(rows) if not evidence(lines, names)[0]]
     if not missing or not names:
@@ -148,7 +148,7 @@ def read_panels(panels, names, allowed):
     try:
         retries = []
         for i in missing:
-            if time.monotonic() >= deadline:
+            if time.monotonic() - started >= OCR_TIMEOUT:
                 return rows
             retries.extend((i, image) for image in smaller_panels(panels[i]))
     except (OSError, ValueError):
@@ -156,7 +156,7 @@ def read_panels(panels, names, allowed):
     if not allowed():
         raise PermissionError("招募识别已关闭")
     try:
-        remaining = deadline - time.monotonic()
+        remaining = OCR_TIMEOUT - (time.monotonic() - started)
         if remaining <= 0:
             return rows
         extra = recognize([image for _, image in retries], timeout=remaining)
