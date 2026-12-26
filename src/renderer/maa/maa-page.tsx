@@ -91,15 +91,22 @@ function Queue({s,plans,open}){
 }
 
 
-export default function MaaPage({data,tasks,settings,panel}){
+export default function MaaPage({data,tasks,dailyIssue,settings,panel}){
  const s=data?.maa, call=(window as any).fly.call
- const task=tasks.find(t=>t.target.replaceAll("\\","/").toLowerCase().endsWith("/plugins/maa/daily.py"))
+ const schedules=tasks.filter(t=>t.target.replaceAll("\\","/").toLowerCase().endsWith("/plugins/maa/daily.py"))
  const today=new Date().toLocaleDateString("sv-SE")
+ const task=schedules.find(t=>t.enabled&&t.missed===today&&t.last!==today)??schedules[0]
  const missed=task?.enabled&&task.missed===today&&task.last!==today&&!s?.active
+ const blocked=!!dailyIssue&&missed
  const [note,set]=React.useState("")
  async function run(){
+   if(blocked)return
+   const intent=missed?{kind:"makeup",id:task.id,day:today,at:task.at,changed:task.changed,revision:task.revision}:{kind:"manual"}
    set("正在请求启动…")
-   try{await call("maaRun");set("正在准备模拟器与 MAA…")}catch(e){set(String(e))}finally{setTimeout(()=>set(""),10000)}
+   try{
+     const result=await call("maaRun",intent)
+     set(result?.dailyIssue?"任务已受理，每日记录暂未保存，请勿重复提交":"正在准备模拟器与 MAA…")
+   }catch(e){set(String(e))}finally{setTimeout(()=>set(""),10000)}
  }
 
  const [dock,showDock]=React.useState(false)
@@ -165,15 +172,17 @@ export default function MaaPage({data,tasks,settings,panel}){
     <button onClick={settings} className="mClock" title={"调度器最近心跳 · "+(detail?.heartbeat||"等待记录")}><Clock3/>{task?(task.enabled?"每天 ":"已暂停 ")+task.at:"设置每日任务"}<ChevronRight/></button>
    </div>
    {failure&&<div className="mProblem">{failure}</div>}
+   {dailyIssue&&<div className="mProblem" role="alert">每日记录暂不可用，补跑已暂停。请在每日任务中重新读取配置。
+     <button className="mLink" onClick={settings}>检查每日任务</button></div>}
    {page===0?<><div className="mHero">
     <Pine/>
     <div className="mHeroText">
       <div className={"mKicker"+(failed||taskFailed||missed?" mWarn":"")}><i/>{subtitle}{latest&&!missed&&!active&&!taskFailed&&<small>{fmtDay(latest.date)} · {latest.end}</small>}</div>
       <h1>{headline}</h1>
-      <div className="mMeta">{missed?"不会自动补跑。手动补跑将按当前勾选执行。":failed||active||taskFailed?(taskFailed?"请检查插件权限和远程连接":s?.error||data?.error||s?.message):
+      <div className="mMeta">{blocked?"补跑前需要核对原任务。":missed?"不会自动补跑。手动补跑将按当前勾选执行。":failed||active||taskFailed?(taskFailed?"请检查插件权限和远程连接":s?.error||data?.error||s?.message):
       <>MAA {s?.version}　/　{s?.profile||"读取中"}　/　MuMu 12 · 实例 0</>}</div>
       <div className="mActions">
-        <button className="mPrimary" disabled={!!note||active||!s?.checked?.length} onClick={run}><Play/>{missed?"手动补跑":active?"执行中":"立即执行"}</button>
+        <button className="mPrimary" disabled={blocked||!!note||active||!s?.checked?.length} onClick={run}><Play/>{blocked?"补跑已暂停":missed?"手动补跑":dailyIssue?"独立执行日常":active?"执行中":"立即执行"}</button>
         <button className="mWhite" onClick={open} title="在这里嵌入 MAA"><PanelsTopLeft/>打开MAA</button>
         <button className="mWhite" onClick={()=>call("plugin","maa").catch(e=>notice(err(e)))} title="独立窗口"><ExternalLink/>打开原版</button>
       </div>

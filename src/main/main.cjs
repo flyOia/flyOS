@@ -517,36 +517,55 @@ function bindQuick(){
   }));
 }
 const maaTarget=p.join(root,"maa","daily.py");
+// Serialize admission before checking authorization. "locked" acknowledges
+// startup, but only exit releases this worker's slot for the next timer.
+let maaSession;
 async function runMaa(due){
-  const grant=allowed.maa, generation=maaGeneration;
-  if(test || !grant)throw Error(maaProblem());
-  // Wait only before the first scheduled launch. Never replay a worker.
-  if(!recheckMaa()){
-    const window=maaWriteStarted;
-    if(!due || !registry.maa?.runtimePending)throw Error(maaProblem());
-    for(const ms of [100,200,400,800,1500]){
-      await new Promise(resolve=>setTimeout(resolve,ms));
-      if(quitting || !due() || generation!==maaGeneration || allowed.maa!==grant ||
-         Date.now()-window.at>=maaAuth.waitLimit)
-        throw Error("MAA 定时任务已取消或复核超时，未下发");
-      if(recheckMaa())break;
-      if(!registry.maa?.runtimePending || maaWriteStarted!==window)throw Error(maaProblem());
-    }
-    if(!enabled(registry.maa))throw Error("MAA 复核超时，未下发");
+  while(maaSession){
+    if(due?.trigger?.kind!=="scheduled")throw Error("已有 MAA 任务正在执行");
+    await maaSession;
   }
-  if(!maaRemote)throw Error("MAA 远程服务未配置")
-  const lease=maaRemote.reserve()
+  if(quitting || (due && !due()))throw Error("每日任务已改变，未下发");
+  const session=Promise.withResolvers();
+  maaSession=session.promise;
+  let lease;
+  function release(){
+    if(maaSession!==session.promise)return;
+    lease?.release();
+    maaSession=null;
+    session.resolve();
+  }
+  try{
+    const grant=allowed.maa, generation=maaGeneration;
+    if(test || !grant)throw Error(maaProblem());
+    // Wait only before the first scheduled launch. Never replay a worker.
+    if(!recheckMaa()){
+      const window=maaWriteStarted;
+      if(!due || !registry.maa?.runtimePending)throw Error(maaProblem());
+      for(const ms of [100,200,400,800,1500]){
+        await new Promise(resolve=>setTimeout(resolve,ms));
+        if(quitting || !due() || generation!==maaGeneration || allowed.maa!==grant ||
+           Date.now()-window.at>=maaAuth.waitLimit)
+          throw Error("MAA 定时任务已取消或复核超时，未下发");
+        if(recheckMaa())break;
+        if(!registry.maa?.runtimePending || maaWriteStarted!==window)throw Error(maaProblem());
+      }
+      if(!enabled(registry.maa))throw Error("MAA 复核超时，未下发");
+    }
+    if(!maaRemote)throw Error("MAA 远程服务未配置");
+    lease=maaRemote.reserve();
+  }catch(error){release();throw error}
   return new Promise((resolve,reject)=>{
     let child
     try{
       child=spawn("python",["-B","-X","utf8",p.join(__dirname,"maa/maa-daily.py")],{
         cwd:p.dirname(maaTarget),windowsHide:true,stdio:["pipe","pipe","pipe"]
       })
-    }catch(e){lease.release();reject(e);return}
+    }catch(e){release();reject(e);return}
     child.stdin.on("error",()=>{})
     child.stderr.on("data",chunk=>console.error("MAA daily:",chunk.toString().slice(-400)))
-    child.once("error",e=>{lease.release();reject(e)})
-    child.once("close",()=>{lease.release();reject(Error("MAA 任务进程未能启动"))})
+    child.once("error",e=>{release();reject(e)})
+    child.once("close",()=>{release();reject(Error("MAA 任务进程未能启动"))})
     require("node:readline").createInterface({input:child.stdout}).on("line",async op=>{
       if(/^report:\d+(\.\d+)?$/.test(op)){
         if(maaReports){
@@ -613,7 +632,7 @@ async function action(op, arg) {
   if(op==="maaRemote"){if(!maaRemote)throw Error("远程服务尚未配置");return maaRemote(arg)}
   if(op==="maaAttached")return !!maaChild;
   if(op==="maaDock")return dockMaa(arg);
-  if(op==="maaRun")return daily.manual(maaTarget,runMaa);
+  if(op==="maaRun")return daily.manual(maaTarget,runMaa,arg);
   if(op==="notepad") return require("./notepad.cjs")(win,arg);
   switch (op) {
     case "wallet":
@@ -638,6 +657,10 @@ async function action(op, arg) {
       return daily.edit(arg);
     case "dailyList":
       return daily.list();
+    case "dailyRetry":
+      await daily.reload();
+      void daily.tick().catch(err=>daily.audit("调度异常",null,err.message));
+      return daily.list();
     case "mobile":
       return mobile.command(arg);
     case "pluginService": {
@@ -653,7 +676,7 @@ async function action(op, arg) {
       return;
     case "init":
       return {
-        shortcuts, fullScreen:wantsFullScreen(), hideKey, tasks:daily.list(),
+        shortcuts, fullScreen:wantsFullScreen(), hideKey, tasks:daily.list(),dailyIssue:daily.issue(),
         pluginRoot: root,
         ...readDesktop(),
         desktop: app.getPath("desktop"),
@@ -823,7 +846,7 @@ else {
   });
   function stopServices(){
     quitting = true;
-    daily?.audit("调度器退出");clearInterval(dailyTimer);
+    daily?.close();daily?.audit("调度器退出");clearInterval(dailyTimer);
     quick?.close();
     services?.close();
     mobile.close();
@@ -935,7 +958,7 @@ else {
     });
     alerts=require("./alerts.cjs")(home,bounds,test);
     if(!test)services=bundled.manager(home,prefs,savePreferences,alerts.post);
-    daily=require("./daily.cjs")({home,load,write,send,logDir:test?null:layout.logs,report:alerts.post,run:(target,due)=>{
+    daily=require("./daily.cjs")({home,send,logDir:test?null:layout.logs,report:alerts.post,run:(target,due)=>{
       if(p.resolve(target).toLowerCase()===maaTarget.toLowerCase())return runMaa(due);
       if(/\.ps1$/i.test(target))return start("powershell.exe",["-NoProfile","-File",target],p.dirname(target));
       return launch(target);
@@ -955,13 +978,18 @@ else {
         send({widgetHome:true});
       },()=>win.hide());
       const setupMaa=p.join(layout.data("maa"),"install.pending");
-      if(registry.maa && fs.existsSync(setupMaa)){
-        if(!daily.list().some(t=>t.target.toLowerCase()===maaTarget.toLowerCase()))
-          daily.edit({op:"add",target:maaTarget,at:"04:00"});
-        fs.unlinkSync(setupMaa);
-        if(!registry.maa.invalid&&!enabled(registry.maa))approve(registry.maa).catch(console.error);
-      }
-      const schedule=()=>daily.tick().catch(err=>daily.audit("调度异常",null,err.message));
+      let setupPending=fs.existsSync(setupMaa);
+      const schedule=()=>{
+        if(setupPending && registry.maa && !daily.issue()){
+          try{
+            daily.ensure(maaTarget,"04:00");
+            fs.unlinkSync(setupMaa);
+            setupPending=false;
+            if(!registry.maa.invalid&&!enabled(registry.maa))approve(registry.maa).catch(console.error);
+          }catch{daily.audit("无法完成默认任务配置，保留安装待办")}
+        }
+        daily.tick().catch(err=>daily.audit("调度异常",null,err.message));
+      };
       schedule();
       dailyTimer=setInterval(schedule,10000);
     }

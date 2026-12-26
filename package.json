@@ -11,6 +11,7 @@
     "check": "tsc -p tsconfig.json",
     "prebuild": "node scripts/icon-build.mjs",
     "precheck": "node scripts/icon-build.mjs",
+    "pretest": "node --test tests/daily-admission.test.cjs",
     "check:plugins": "node scripts/local-plugin.cjs",
     "check:mobile": "node scripts/check-mobile.cjs",
     "test:mobile": "node --test tests/mobile-*.test.cjs",

@@ -287,7 +287,7 @@ import Mixer from "./optional"
 import Network from "./optional"
 import MaaPage from "./maa/maa-page"
 export function Paper({
-  tasks,
+  tasks, dailyIssue,
   rail,
   charging,
   hasCharger,
@@ -368,7 +368,7 @@ export function Paper({
                 </Tool>
               </div>
             </header>
-            {detailPlugin?<PluginPage key={version} plugin={detailPlugin} sample={samples[detailPlugin.id]}/>:charging==="maa"?<MaaPage panel={panel} key={version} data={samples.maa} tasks={tasks} settings={()=>modal("daily")}/>:charging==="audio"?<Mixer key={version}/>:charging==="network"?<Network key={version} quota={samples.flclash?.widgets?.quota}/>:<Charger version={version} />}
+            {detailPlugin?<PluginPage key={version} plugin={detailPlugin} sample={samples[detailPlugin.id]}/>:charging==="maa"?<MaaPage panel={panel} key={version} data={samples.maa} tasks={tasks} dailyIssue={dailyIssue} settings={()=>modal("daily")}/>:charging==="audio"?<Mixer key={version}/>:charging==="network"?<Network key={version} quota={samples.flclash?.widgets?.quota}/>:<Charger version={version} />}
           </div>
         ) : (
           <div className="darkbody">
