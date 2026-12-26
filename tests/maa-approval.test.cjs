@@ -394,3 +394,35 @@ test("规则记录损坏时阻断旧授权，不把非法选项和历史原件�
   save(h.file,old);
   assert.equal(h.restart().run("recheckMaa()"),true);
 });
+
+test("物品豁免只由用户确认，重启沿用，关闭后恢复逐字节核对",async t=>{
+  const h=host(t),resource=h.local("app/resource/item_index.json");
+  fs.mkdirSync(path.dirname(resource),{recursive:true});
+  const sample=name=>JSON.stringify({"30012":{name,icon:"30012.png",description:null,usage:"测试",sortId:1,classifyType:"MATERIAL"}});
+  fs.writeFileSync(resource,sample("原版"));
+  await h.approve();
+  const items=require("../src/main/maa/maa-items.cjs");
+  const expected=items.inspect(resource,"app/resource/item_index.json",fs.lstatSync(resource,{bigint:true}));
+  const original=get(h.permissions).maa;
+  const dialog=h.run("dialog");
+  dialog.showMessageBox=async(_win,options)=>{
+    assert.match(options.detail,/GitHub/);
+    return {response:1};
+  };
+  const on={mode:"smart",resources:true};
+  await assert.rejects(h.action("maaPolicy",{...on,pins:{}}),/规则无效/);
+  assert.ok(await h.action("maaPolicy",on));
+  assert.equal(get(h.file).maaPolicy.pins["app/resource/item_index.json"],expected.digest);
+  assert.notEqual(get(h.permissions).maa,original);
+  assert.equal(h.run('list().find(a=>a.id==="maa").runtimeReview.selection.pins'),undefined);
+  t.mock.method(items,"verify",(_name,_item)=>"verified");
+  fs.writeFileSync(resource,sample("新版"));
+  const next=h.restart();
+  assert.equal(next.run("recheckMaa()"),true);
+  next.run("dialog").showMessageBox=async()=>({response:1});
+  assert.ok(await next.action("maaPolicy",{mode:"smart"}));
+  assert.equal(get(h.file).maaPolicy,undefined);
+  fs.writeFileSync(resource,sample("第三版"));
+  assert.equal(next.run("recheckMaa()"),false);
+  assert.match(next.run("registry.maa.problem"),/item_index/);
+});

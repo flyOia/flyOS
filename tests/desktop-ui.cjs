@@ -139,12 +139,15 @@ async function check(){
   await click(".maaRuleImpact button:first-child");
   assert.ok(!actions.some(a=>a.op==="maaPolicy"));
   await click(".maaModes button:last-child");
-  await click(".maaRuleList input");
+  await named("资源更新豁免");
+  assert.match(await body(),/资源更新豁免将开启/);
+  await click(".maaRuleList label:not(.maaResourceChoice) input");
   assert.match(await body(),/公告将按原文核对/);
   assert.equal(await width(),0);
   await click(".maaRuleImpact .primary");
   await wait("document.body.innerText.includes('当前为自定义模式')");
   assert.ok(!actions.find(a=>a.op==="maaPolicy").arg.rules.includes("announcement"));
+  assert.equal(actions.find(a=>a.op==="maaPolicy").arg.resources,true);
   await click(".maaRules summary");
   assert.match(await body(),/模拟公告校验失败/);
   await named("插件管理");

@@ -18,15 +18,33 @@ Object.freeze(rules);
 function selection(input={mode:"smart"}) {
   const invalid=()=>{throw Error("MAA 运行文件规则无效，请重新检查")};
   if(!obj(input)||!["strict","smart","custom"].includes(input.mode))invalid();
+  if(Object.hasOwn(input,"resources")&&(typeof input.resources!=="boolean"||
+      input.mode==="strict"&&input.resources))invalid();
+  const options=input.resources?{resources:true}:{};
+  const size=Object.keys(input).length-Number(Object.hasOwn(input,"resources"));
   if(input.mode!=="custom"){
-    if(Object.keys(input).length!==1)invalid();
-    return {mode:input.mode};
+    if(size!==1)invalid();
+    return {mode:input.mode,...options};
   }
   const ids=input.rules;
-  if(Object.keys(input).length!==2||!Array.isArray(ids)||ids.length>rules.length)invalid();
+  if(size!==2||!Array.isArray(ids)||ids.length>rules.length)invalid();
   const sorted=rules.filter(r=>ids.includes(r.id)).map(r=>r.id);
   if(sorted.length!==ids.length)invalid();
-  return {mode:"custom",rules:sorted};
+  return {mode:"custom",rules:sorted,...options};
+}
+// Only the host can supply the reference digests saved at approval. They
+// are never taken from renderer requests, plugin manifests or MAA itself.
+function publicChoice(value){
+  if(!value||!Object.hasOwn(value,"pins"))return selection(value);
+  const {pins,...choice}=value;
+  if(!choice.resources||!obj(pins)||Object.keys(pins).length>4096||
+      !Object.entries(pins).every(([name,digest])=>require("./maa-items.cjs").eligible(name)&&
+        typeof digest==="string"&&/^[a-f0-9]{64}$/.test(digest)))
+    throw Error("MAA 运行文件规则无效，请重新检查");
+  return selection(choice);
+}
+function checkingResource(name){
+  return Object.assign(new RuntimeWrite(name+" · 等待官方物品资源核验"),{relative:name});
 }
 function allows(choice,type) {
   return choice?.mode==="custom" ? choice.rules.includes(type) : choice?.mode!=="strict";
@@ -220,5 +238,5 @@ function validate(f,k,type,st){
    throw Error(message);
  }
 }
-module.exports={rules,selection,allows,parse,reportSessions,kind,validate,project,metadata,isRuntimePending:err=>err instanceof RuntimeWrite,
+module.exports={rules,selection,publicChoice,checkingResource,incomplete,allows,parse,reportSessions,kind,validate,project,metadata,isRuntimePending:err=>err instanceof RuntimeWrite,
  isConfigPending:err=>err instanceof ConfigWrite};

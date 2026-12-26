@@ -122,3 +122,36 @@ for(const field of ['"requests"','"requ\\u0065sts"','"history"']){
     assert.equal(fs.readFileSync(h.history,"utf8"),raw);
   });
 }
+
+for(const source of ["电脑","定时"]){
+  test("官方物品变更保留日常授权，收尾入库和模拟图片各一次 · "+source,async t=>{
+    const h=setup(t),dir=path.join(h.layout.plugins,"maa");
+    const {read}=require("../src/main/plugins.cjs"),items=require("../src/main/maa/maa-items.cjs");
+    const file=path.join(dir,"app/resource/item_index.json");
+    write(path.join(dir,"manifest.json"),{id:"maa",application:true,apiVersion:1,name:"MAA",widgets:[{template:"metric",size:"1x1"}]});
+    write(path.join(dir,"app/config/gui.new.json"),{Current:"Default",Gui:{},Configurations:{Default:{TaskQueue:[]}}});
+    const sample=name=>({"30012":{name,icon:"30012.png",description:null,usage:"演示",classifyType:"MATERIAL",sortId:1}});
+    write(file,sample("原版"));
+    const baseline=read(dir,{maaPolicy:{mode:"smart",resources:true}});
+    const raw=JSON.stringify(sample("新版"));
+    const doc=items.inventory({truncated:false,sha:"a".repeat(40),tree:[{path:"resource/item_index.json",
+      mode:"100644",type:"blob",size:Buffer.byteLength(raw),
+      sha:require("node:crypto").createHash("sha1").update("blob "+Buffer.byteLength(raw)+"\0"+raw).digest("hex")}]});
+    t.mock.method(items,"verify",items.verifier(doc).verify);
+    const digest=()=>read(dir,{maaPolicy:baseline.maaPolicy}).digest;
+    const allowed=()=>digest()===baseline.digest;
+    let n=0,closed=0;
+    const reports=h.open();
+    const q=createQueue({layout:h.layout,remote:{},reports,allowed,digest,runner:{
+      async run(_,ctx){
+        ctx.claim();n++;h.lines.push("队列已结束");h.save();h.advance(6000);write(file,raw);
+        assert.equal(await ctx.confirm(),true);return {state:"success"};
+      },async shutdown(){closed++;return true}
+    }});
+    await q.submit({daily:true},{source});await q.stop("drain");
+    await reports.resume();await h.open().resume();
+    assert.equal(q.snapshot().history[0].status,"成功");
+    assert.deepEqual([n,closed,h.posts.length,h.renders.length],[1,1,1,1]);
+    assert.equal(JSON.parse(fs.readFileSync(h.depot))[h.day].data["30012"],8);
+  });
+}
