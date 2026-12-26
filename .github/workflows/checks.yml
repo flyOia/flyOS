@@ -1,11 +1,17 @@
 name: Windows checks
 on:
+  # Stacked pull requests can target another feature branch. A change of
+  # base branch arrives as an edited event, without a new head commit.
   pull_request:
-    branches: [main]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  workflow_dispatch:
   push:
     branches: [main]
 permissions:
   contents: read
+concurrency:
+  group: windows-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   check:
     runs-on: windows-latest
