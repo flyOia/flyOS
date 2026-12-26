@@ -330,7 +330,7 @@ function summary(layout){
  const dir=folder(layout),loot={},days=ledger(layout)
  let rounds=[]
  try{
-   rounds=require("../strict-json.cjs").parse(fs.readFileSync(path.join(layout.data("maa"),"maa-queue.json"))).root
+   rounds=require("./queue-state.cjs").parseQueue(fs.readFileSync(path.join(layout.data("maa"),"maa-queue.json")))
      .history.filter(row=>row.daily&&row.started)
  }catch{}
  const unconfirmed=rounds.filter(row=>row.status==="未确认")
