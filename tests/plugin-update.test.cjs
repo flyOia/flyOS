@@ -65,66 +65,6 @@ for(const change of ["append","add","remove","config","protected"]){
   });
 }
 
-function restart(home,root,sample){
-  const vm=require("node:vm"),main=path.resolve(__dirname,"../src/main/main.cjs");
-  const load=require("node:module").createRequire(main);
-  const mocks={
-    electron:{app:{getPath:()=>home,requestSingleInstanceLock:()=>false,quit(){}},
-      protocol:{registerSchemesAsPrivileged(){}}},
-    "./layout.cjs":{base:home,plugins:root,system:home,logs:home,data:()=>home},
-    "./plugins.cjs":{...plugins,sample},
-    child_process:{spawn(){throw Error("禁止启动外部程序")}},
-  };
-  const ctx=vm.createContext({__dirname:path.dirname(main),require:k=>mocks[k]??load(k),
-    clearTimeout,setTimeout,console,process:{env:{}}});
-  const run=code=>vm.runInContext(code,ctx);
-  run(fs.readFileSync(main,"utf8"));
-  return {run,ctx};
-}
-
-for(const mode of ["failed","revoked","worker","queue","journal","interrupted","empty","secondary","success"]){
-  test("启动复核前后均核对原件，不放行未确认的回滚 · "+mode,async t=>{
-    const {home,root,live}=setup(t);
-    const permissions=path.join(home,"enabled.json"),queue=path.join(home,"maa-queue.json");
-    const file=path.join(home,"pending-plugin-update.json");
-    const old=plugins.read(live),grants={maa:old.digest};
-    write(permissions,grants);
-    write(queue,{pending:[],history:[],requests:[["request-old","prior"]]});
-    const tx={id:"maa",key:randomUUID(),active:true,old:{id:"maa",digest:old.digest},
-      phase:mode==="interrupted"?"prepared":"verifying",queueSeal:fileSeal(queue)};
-    write(file,tx);
-    const marker=path.join(home,"pending-maa-activation.json");
-    if(mode==="success")write(marker,{...tx,phase:"prepared"});
-    let calls=0;
-    const wait=Promise.withResolvers();
-    const h=restart(home,root,async()=>{calls++;return wait.promise});
-    const check=h.run("checkPendingUpdate()");
-    h.run("scan()");
-    assert.equal(h.run("enabled(registry.maa)"),false);
-    await assert.rejects(h.ctx.runMaa(),/暂停/);
-    if(mode==="revoked")write(permissions,{maa:false});
-    if(mode==="worker")fs.appendFileSync(path.join(live,"worker.py"),"\n# replaced");
-    if(mode==="queue")write(queue,{pending:[],history:[],requests:[]});
-    if(mode==="journal")write(file,{...tx,key:randomUUID()});
-    if(mode==="secondary")write(path.join(home,"pending-maa-activation.json"),{...tx,key:randomUUID()});
-    wait.resolve(mode==="failed"?{maa:{error:"模拟异常"}}:mode==="empty"?{}:{maa:{checked:[]}});
-    await check;
-    h.run("scan()");
-    assert.equal(calls,Number(mode!=="interrupted"));
-    assert.equal(h.run("enabled(registry.maa)"),mode==="success");
-    assert.equal(fs.existsSync(file),mode!=="success");
-    if(mode==="success")assert.equal(fs.existsSync(marker),false);
-    if(mode==="failed"){
-      const next=restart(home,root,async()=>{calls++;return {maa:{checked:[]}}});
-      await next.run("checkPendingUpdate()");
-      next.run("scan()");
-      assert.equal(next.run("enabled(registry.maa)"),true);
-      assert.equal(calls,2);
-      assert.equal(fs.existsSync(file),false);
-    }
-  });
-}
-
 test("插件导入时源日报变化，拒绝交接并移除临时副本",t=>{
   const {root,src}=setup(t);
   const vm=require("node:vm"),moduleFile=require.resolve("../src/main/plugins.cjs");

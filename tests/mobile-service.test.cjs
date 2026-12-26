@@ -28,13 +28,24 @@ function temporary(t) {
 
 test("安装器复制移动插件并保留完整摘要，重复安装不会覆盖现有插件", t => {
   const stage = temporary(t);
-  for (const name of ["scripts/local-plugin.cjs", "src/main/plugins.cjs", "src/main/maa/maa-state.cjs",
-    "src/main/maa/maa-cache.cjs", "src/main/strict-json.cjs",
-    "packages/flyos-mobile"]) {
-    fs.cpSync(path.join(root, name), path.join(stage, name), { recursive: true });
+  const personal = temporary(t);
+  const marker = path.join(personal, "personal-settings.json");
+  fs.writeFileSync(marker, "unchanged");
+  const inherited = process.env.FLYOS_PROFILE_DIR;
+  process.env.FLYOS_PROFILE_DIR = personal;
+  t.after(() => {
+    if (inherited === undefined) delete process.env.FLYOS_PROFILE_DIR;
+    else process.env.FLYOS_PROFILE_DIR = inherited;
+  });
+  // Follow the runtime allowlist so the isolated loader has the same shared
+  // dependencies as a packaged installation, without copying private files.
+  const runtime = require("../scripts/runtime-files.json").filter(name =>
+    (name.startsWith("src/main/") && name.endsWith(".cjs")) || name.startsWith("packages/flyos-mobile/"));
+  for (const name of ["scripts/local-plugin.cjs", ...runtime]) {
+    fs.cpSync(path.join(root, name), path.join(stage, name));
   }
   const install = () => execFileSync(process.execPath, ["scripts/local-plugin.cjs", host.id],
-    { cwd: stage, stdio: "pipe", windowsHide: true });
+    { cwd: stage, env: { ...process.env, FLYOS_PROFILE_DIR: stage }, stdio: "pipe", windowsHide: true });
   install();
   const installed = path.join(stage, "plugins", host.id);
   assert.equal(read(installed).digest, host.digest);
@@ -42,6 +53,9 @@ test("安装器复制移动插件并保留完整摘要，重复安装不会覆�
   fs.writeFileSync(local, "local edits");
   assert.throws(install);
   assert.equal(fs.readFileSync(local, "utf8"), "local edits");
+  assert.deepEqual(fs.readdirSync(personal), [path.basename(marker)]);
+  assert.equal(fs.readFileSync(marker, "utf8"), "unchanged");
+  assert.ok(fs.statSync(path.join(stage, "data", "plugins", host.id)).isDirectory());
 });
 
 async function listen(server) {
@@ -50,13 +64,14 @@ async function listen(server) {
   return server.address().port;
 }
 
-async function setup(t, handlers) {
+async function setup(t, handlers, options = {}) {
   const home = temporary(t);
   const samples = { [demo.id]: { digest: demo.digest, time: 123456789, data: await sample(demo) } };
   const refreshes = [];
   const bridge = mobileBridge({
     home, handlers, sampleFor: id => samples[id],
     resample: (id, digest) => refreshes.push([id, digest]),
+    ...options,
   });
   t.after(bridge.close);
   const status = () => bridge.command({ op: "status" });
@@ -267,6 +282,94 @@ test("端口冲突后可恢复，更换 HTTPS 地址会清除旧授权和未使�
   assert.equal((await request("/api/state", null, cookie)).status, 403);
 });
 
+test("MAA 短暂复核只暂停原配对码，阻止访问和操作，复核成功后同一码可用一次", async t => {
+  const maa = read(path.join(root,"packages/maa"));
+  const calls = [];
+  const handler = async request => { calls.push(request); return {ok:true}; };
+  const {bridge,sync,request,pair,status,issue,refreshes} = await setup(t, new Map([["maa:setStage",handler]]));
+  sync(demo,maa);
+  const grants = [grant(maa,["setStage"]),grant(demo)];
+  const existing = await pair(grants);
+  const stream = await request("/api/events",null,existing.cookie);
+  t.after(stream.close);
+  assert.equal((await stream.event("state")).plugins.length,2);
+  const token = issue(grants), original = status().pairing;
+  const redeem = value => request("/api/pair",{token:value,name:"测试设备"},existing.cookie);
+  const action = {id:"maa",action:"setStage",requestId:"waiting-123",payload:{}};
+  const page = existing.json.plugins[0].page;
+  const held = new Map([["maa",maa.digest]]);
+  bridge.sync({[host.id]:host,[demo.id]:demo,maa},Boolean,held);
+  held.clear(); // The caller cannot silently undo suspension without another sync.
+  assert.deepEqual((await stream.event("state")).plugins.map(p=>p.id),[demo.id]);
+  assert.deepEqual(status().pairing,original);
+  assert.throws(()=>issue(grants));
+  assert.equal((await redeem("invalid")).status,401);
+  const paused = await redeem(token);
+  assert.equal(paused.status,503);
+  assert.equal(paused.cookie,undefined);
+  assert.equal(status().devices.length,1);
+  assert.equal((await request(page,null,existing.cookie)).status,404);
+  assert.equal((await request("/api/refresh",{id:"maa"},existing.cookie)).status,403);
+  assert.equal((await request("/api/action",action,existing.cookie)).status,403);
+  assert.deepEqual(refreshes,[]);
+  assert.deepEqual(calls,[]);
+  sync(demo,maa);
+  assert.deepEqual(status().pairing,original);
+  assert.equal((await stream.event("state")).plugins.length,2);
+  assert.equal((await request(page,null,existing.cookie)).status,200);
+  assert.equal((await request("/api/action",action,existing.cookie)).json.ok,true);
+  assert.equal(calls.length,1);
+  const restored = await redeem(token);
+  assert.equal(restored.status,200);
+  assert.deepEqual(restored.json.plugins.map(({id,digest,actions})=>({id,digest,actions})),grants);
+  assert.equal((await redeem(token)).status,401);
+  assert.deepEqual(await stream.event("revoked"),{reason:"replaced"});
+});
+
+test("临时复核不延长配对有效期，摘要变更、超时、操作取消与其他授权失效都会使原码作废", async t => {
+  const maa = read(path.join(root,"packages/maa"));
+  const handlers = new Map([["maa:setStage",async()=>({ok:true})]]);
+  const {bridge,sync,status,issue,request} = await setup(t,handlers);
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const hold = (digest=maa.digest,other=demo) =>
+    bridge.sync({[host.id]:host,[other.id]:other},Boolean,new Map([["maa",digest]]));
+  const redeem = token => request("/api/pair",{token,name:"测试设备"});
+  const grants = [grant(maa,["setStage"]),grant(demo)];
+  for(const invalidate of [
+    () => hold("different"),
+    () => bridge.sync({[host.id]:host,[demo.id]:demo,maa:{...maa,digest:"different"}},Boolean,new Map([["maa",maa.digest]])),
+    () => sync(demo,{...maa,digest:"different"}),
+    () => sync(demo), // The host no longer marks the failure as transient.
+    () => hold(maa.digest,{...demo,digest:"different"}),
+    () => bridge.command({op:"cancel"}),
+    () => {handlers.clear(); sync(demo,maa);},
+    () => {t.mock.timers.tick(120000);hold();},
+  ]){
+    handlers.set("maa:setStage",async()=>({ok:true}));
+    sync(demo,maa);
+    const token=issue(grants);
+    hold();
+    const original=status().pairing;
+    assert.ok(original);
+    t.mock.timers.tick(100);
+    hold();
+    assert.deepEqual(status().pairing,original);
+    invalidate();
+    assert.equal(status().pairing,null);
+    sync(demo,maa);
+    assert.equal((await redeem(token)).status,401);
+  }
+  sync(demo,maa);
+  const token=issue(grants);
+  hold(); sync(demo,maa);
+  handlers.clear(); // A handler can disappear between the last scan and redemption.
+  assert.equal((await redeem(token)).status,401);
+  assert.equal(status().devices.length,0);
+  const independent=issue([grant(demo)]);
+  hold();
+  assert.equal((await redeem(independent)).status,200);
+});
+
 test("订阅立即下发缓存，采样、重连、插件启停、移除及撤权实时生效", { timeout: 15000 }, async t => {
   const { bridge, samples, pair, request, refreshes, sync, status, ready, issue } = await setup(t);
   const { cookie, json } = await pair();
@@ -456,6 +559,65 @@ test("嵌套作业数据只向获授权的手机提供数量和截止时间摘�
   assert.equal((await request(url, null, cookie)).status, 200);
   assert.equal((await request("/p/mobile-homework/provider.py", null, cookie)).status, 404);
   assert.equal((await request(original.json.plugins[0].widget, null, cookie)).status, 404);
+});
+
+test("仅配对设备可读取共享插画，取消共享和撤权立即终止访问", async t => {
+  const { bridge, request, pair } = await setup(t);
+  const { cookie, json } = await pair();
+  assert.equal(json.cover, undefined);
+  assert.throws(() => bridge.cover("file:///unknown"));
+  assert.throws(() => bridge.cover("data:image/webp;base64,ZmFrZQ=="));
+  const webp = "data:image/webp;base64,UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA";
+  bridge.cover(webp);
+  const first = (await request("/api/state", null, cookie)).json.cover;
+  assert.match(first, /^\/api\/cover\/.+\.webp$/);
+  assert.equal((await request(first)).status, 401);
+  assert.equal((await request(first, null, cookie)).headers["content-type"], "image/webp");
+  bridge.cover(null);
+  assert.equal((await request(first, null, cookie)).status, 404);
+  bridge.cover(webp);
+  const second = (await request("/api/state", null, cookie)).json.cover;
+  assert.notEqual(first, second);
+  bridge.command({ op: "revoke", id: json.device.id });
+  assert.equal((await request(second, null, cookie)).status, 401);
+});
+
+test("MAA 的实际移动入口区分授权，入队回执与最终结果通过 SSE 分别到达", async t => {
+  const { createBusiness } = require("../src/main/business.cjs");
+  const plugin = read(path.join(root, "packages/maa"));
+  const state = { stages:["1-7"], current:null, waiting:[], history:[], sandbox:true };
+  const calls = [];
+  const queue = {
+    snapshot: () => state,
+    async submit(payload, meta) {
+      calls.push({ payload, meta });
+      state.waiting.push({ title:"1-7" });
+      return { ok:true };
+    },
+  };
+  const business = createBusiness({ root: temporary(t), enabled: id => id === "maa", trusted: () => false,
+    queue: () => queue, changed: id => service.bridge.changed(id) });
+  const service = await setup(t, undefined, { business });
+  const { samples, sync, request, pair, bridge } = service;
+  samples.maa = { digest:plugin.digest };
+  sync(plugin);
+  const { cookie, json } = await pair([grant(plugin, ["setStage"])]);
+  assert.deepEqual(json.plugins[0].actions, ["setStage"]);
+  const stream = await request("/api/events", null, cookie);
+  await stream.event("state");
+  const action = { id:"maa", action:"setStage", requestId:"mobile-game", payload:{ tasks:["Fight"], fight:{stage:"1-7"} } };
+  assert.equal((await request("/api/action", {...action, action:"launch"}, cookie)).status,403);
+  assert.equal((await request("/api/action", {...action, requestId:"bad-launch", payload:{launch:"vm"}}, cookie)).json.ok,false);
+  const accepted = await request("/api/action", action, cookie);
+  assert.equal(accepted.json.outcome, "queued");
+  assert.equal((await stream.event("state")).plugins[0].data.waitingCount,1);
+  assert.equal((await request("/api/action", action, cookie)).status,409);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].meta.deviceId,json.device.id);
+  state.history = [{ ...state.waiting.pop(), status:"成功", ended:Date.now() }];
+  bridge.changed("maa");
+  assert.deepEqual((await stream.event("state")).plugins[0].data.results, ["成功"]);
+  stream.close();
 });
 
 test("业务适配器按设备、插件、操作与版本授权，隔离重复请求、错误与回执", async t => {

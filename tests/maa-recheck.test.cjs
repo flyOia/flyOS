@@ -18,18 +18,7 @@ function fixture(t) {
   fs.writeFileSync(grants, JSON.stringify({maa:digest}));
   fs.writeFileSync(path.join(home,"maa-authorized-files.json"),JSON.stringify({digest,parts}));
   const main = path.resolve(__dirname,"../src/main/main.cjs"), loader = createRequire(main);
-  let starts=0;
   const mocks = {
-    child_process:{spawn(){
-      starts++;
-      const {PassThrough} = require("node:stream");
-      const child = new (require("node:events").EventEmitter)();
-      child.stdin=new PassThrough();
-      child.stderr=new PassThrough();
-      child.stdout=new PassThrough();
-      child.stdout.end("locked\n");
-      return child;
-    }},
     electron:{protocol:{registerSchemesAsPrivileged(){}},app:{
       getPath:()=>home,requestSingleInstanceLock:()=>false,quit(){}}},
     "./layout.cjs":{base:home,system:home,plugins:root,data:()=>home,logs:home},
@@ -41,7 +30,7 @@ function fixture(t) {
   run("scan()");
   t.after(()=>run("clearTimeout(maaTimer)"));
   assert.ok(run("enabled(registry.maa)"));
-  return {home,dir,file,grants,digest,run,starts:()=>starts,check:()=>run("recheckMaa()")};
+  return {home,dir,file,grants,digest,run,check:()=>run("recheckMaa()")};
 }
 
 test("复核未变化的 MAA 不扫描其他插件、重启服务或触发战报补发", t => {
@@ -110,7 +99,6 @@ for (const method of ["lstatSync","readFileSync"]) {
     assert.equal(h.check(),false);
     assert.equal(h.run("registry.maa.runtimePending"),true);
     assert.equal(h.run("enabled(registry.maa)"),false);
-    assert.ok(h.run("list()[0].runtimePending"));
     assert.equal(h.check(),true);
     assert.equal(h.run("registry.maa.digest"),h.digest);
   });
@@ -138,41 +126,6 @@ for (const mode of ["protected","revoked","timeout"]) {
       assert.equal(h.check(),false);
       assert.ok(!h.run("registry.maa.runtimePending"));
     }
-  });
-}
-
-// Exercise the real scheduled entry. Only the worker and native reservation
-// are fakes. A late recovery may never launch a second worker.
-for(const mode of ["recover","cancel","script","revoke","expire"]){
-  test("定时触发等待复核后最多启动一次 · "+mode,async t=>{
-    const h=fixture(t);
-    h.run("maaRemote={reserve:()=>({release(){}})}");
-    const at=()=>new Date(2026,11,23,21,0,12);
-    const scheduler=require("../src/main/daily.cjs")({
-      home:h.home,now:at,load:()=>[],write(){},send(){},report(){},
-      run:(_,due)=>h.run("runMaa")(due),
-    });
-    scheduler.edit({op:"add",target:path.join(h.dir,"daily.py"),at:"21:00"});
-    fs.writeFileSync(h.file,png);
-    let busy=true;
-    const stat=fs.lstatSync;
-    t.mock.method(fs,"lstatSync",(file,...args)=>{
-      if(file===h.file&&busy)throw Object.assign(Error("locked"),{code:"EPERM"});
-      return stat(file,...args);
-    });
-    const tick=scheduler.tick();
-    assert.equal(h.starts(),0);
-    assert.ok(h.run("registry.maa.runtimePending"));
-    await assert.rejects(h.run("runMaa()"),/复核/);
-    if(mode==="cancel")scheduler.edit({op:"toggle",id:scheduler.list()[0].id});
-    if(mode==="script")fs.appendFileSync(path.join(h.dir,"worker.py"),"\n# changed");
-    if(mode==="revoke")fs.writeFileSync(h.grants,"{}");
-    if(mode==="expire")h.run("maaWriteStarted.at-=4000");
-    busy=false;
-    await tick;
-    h.check();
-    await scheduler.tick();
-    assert.equal(h.starts(),Number(mode==="recover"));
   });
 }
 

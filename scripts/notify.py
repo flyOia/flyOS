@@ -12,7 +12,11 @@ def notify(app, title, body=""):
         raise ValueError("请提供应用名和标题，最多分别为 60 和 150 字")
     if not isinstance(body, str) or len(body) > 4000:
         raise ValueError("正文最多 4000 字")
-    folder = Path(os.environ["APPDATA"]) / "flyOS" / "inbox"
+    profile = os.getenv("FLYOS_PROFILE_DIR")
+    if profile and not Path(profile).is_absolute():
+        raise ValueError("FLYOS_PROFILE_DIR 需要使用绝对路径")
+    folder = (Path(profile) / "data" / "system" if profile else
+              Path(os.environ["APPDATA"]) / "flyOS") / "inbox"
     folder.mkdir(parents=True, exist_ok=True)
     key = uuid.uuid4().hex
     tmp = folder / (key + ".tmp")
