@@ -75,7 +75,7 @@ function inspect(file,name,st){
     digest:crypto.createHash("sha256").update(bytes).digest("hex")};
 }
 function verifier(initial,fetchTree=download){
-  let current,prior,fetching,retryAt=0;
+  let current,prior,fetching,started;
   function matches(table,path,item){
     const entry=table?.files[path];
     return !!entry&&entry[0]===item.size&&entry[1]===item.sha;
@@ -84,14 +84,17 @@ function verifier(initial,fetchTree=download){
     if(!item||!eligible(path))return "unknown";
     if([current,prior,initial].some(tree=>matches(tree,path,item)))return "verified";
     if(!online)return "unknown";
-    if(!fetching&&Date.now()>=retryAt){
-      retryAt=Date.now()+60000;
+    if(!fetching&&(started===undefined||Date.now()-started>=60000)){
+      started=Date.now();
       fetching=fetchTree().then(tree=>{
         if(tree.revision!==current?.revision){prior=current;current=tree}
       }).catch(()=>{}).finally(()=>{fetching=undefined});
     }
     return fetching?"pending":"unknown";
   }
+  // The same in-flight lookup can be awaited by a foreground request.
+  // It carries no authorization. The caller must re-read the complete grant.
+  verify.pending=()=>fetching?{done:fetching,started}:null;
   return {verify};
 }
 const official=verifier(require("./maa-item-hashes.json"));

@@ -88,7 +88,9 @@ function digestFiles(dir,all,manifest,maaPolicy,options){
   // files so a changed script takes precedence over a busy runtime file.
   function pending(error) {
     if(!policy.isRuntimePending(error))throw error;
-    unfinished??=error;
+    // A half-written file takes precedence over a metadata-only lookup.
+    // Never let a simultaneous lookup grant manual wait eligibility to it.
+    if(!unfinished||unfinished.online&&!error.online)unfinished=error;
   }
   function validateState(f,rel,rule,st) {
     try{return policy.validate(f,rel,rule,st)}
@@ -140,7 +142,7 @@ function digestFiles(dir,all,manifest,maaPolicy,options){
           if(writing)pending(policy.checkingResource(rel));
           else if(pins&&pins[rel]!==value){
             const proof=items.verify(rel,entry.item,!!options.verifyOnline);
-            if(proof==="pending")pending(policy.checkingResource(rel));
+            if(proof==="pending")pending(policy.checkingResource(rel,true));
             // Pending scans can only produce diagnostics, never an executable
             // plugin. A verified new icon has no prior digest contribution.
             if(proof!=="unknown")value=pins[rel];

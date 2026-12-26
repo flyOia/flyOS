@@ -124,3 +124,104 @@ test("分段写物品索引期间暂停，完成后复核，受保护文件变�
   write(index,"{");write("app/resource/tasks.json","{}");
   assert.match(review().plugin.problem,/tasks.json/);
 });
+
+for(const mode of ["live","prechecked","ordered","cancel","revoke","changed","offline","retired","late","mixed","duplicate"]){
+  test("手动日常仅在当前请求内等待官方核验 · "+mode,async t=>{
+    const {dir,write,current,original}=setup(t);
+    const gate=Promise.withResolvers();
+    const api=items.verifier(null,()=>gate.promise);
+    const real=items.verify;
+    items.verify=api.verify;
+    t.after(()=>{items.verify=real});
+    const layout={data:()=>path.dirname(dir),logs:path.dirname(dir),plugins:path.dirname(dir)};
+    let epoch=0,active=true,ok=true,waiting=false,checkAt=null,confirmed=0,verifying=false;
+    const recheck=()=>{
+      const status=auth.review(()=>current(true),{grant:original.digest,baseline:original,wait:checkAt});
+      checkAt=status.wait;
+      waiting=!!status.plugin.runtimePending;
+      verifying=!!status.plugin.verifyingItems;
+      ok=status.plugin.digest===original.digest;
+      return ok;
+    };
+    const runs=[];
+    const queue=require("../src/main/maa/queue.cjs").createQueue({layout,remote:{},allowed:()=>ok,
+      recheck,itemReview:()=>verifying?api.verify.pending():null,digest:()=>original.digest,generation:()=>epoch,isCurrent:()=>active,runtimePending:()=>waiting,
+      runner:{async run(_body,ctx){
+        runs.push(queue.snapshot().current.source);ctx.claim();return {state:"success"};
+      },async shutdown(){confirmed++;return true}}});
+    write(index,item("新版"));
+    if(mode==="prechecked")assert.equal(recheck(),false);
+    if(mode==="mixed")write("app/cache/announcement.md","#");
+    const result=queue.submit({daily:true},{source:"电脑",requestId:"foreground-1"});
+    const good=["live","prechecked","ordered","duplicate"].includes(mode);
+    const completion=good?result:assert.rejects(result,/授权|复核|核验|停止|取消|超时/);
+    assert.equal(fs.existsSync(path.join(layout.data(),"maa-queue.json")),false);
+    if(mode==="duplicate")await assert.rejects(queue.submit({daily:true},{requestId:"foreground-1"}));
+    const next=mode==="ordered"?queue.submit({daily:true},{source:"定时"}):null;
+    if(mode==="revoke")epoch++;
+    if(mode==="changed")write("worker.py","# replacement");
+    if(mode==="retired")active=false;
+    if(mode==="late"){
+      const prior=Date.now();
+      t.mock.method(Date,"now",()=>prior+5000);
+    }
+    if(mode==="cancel")await queue.stop("now");
+    if(mode==="offline")gate.reject(Error("offline"));
+    else gate.resolve(items.inventory(document()));
+    await completion;
+    if(next)await next;
+    await queue.stop("drain");
+    assert.deepEqual(runs,!good?[]:next?["电脑","定时"]:["电脑"]);
+    assert.equal(confirmed,Number(good));
+    if(!good)assert.equal(fs.existsSync(path.join(layout.data(),"maa-queue.json")),false);
+    if(good){
+      const state=JSON.parse(fs.readFileSync(path.join(layout.data(),"maa-queue.json")));
+      assert.deepEqual(state.requests,[["foreground-1",(await result).id]]);
+    }
+  });
+}
+
+for(const timing of ["on-click","just-finished","disk-revoked"]){
+  test("主进程手动日常核对真实加载器和磁盘授权 · "+timing,async t=>{
+    const {dir,original,write}=setup(t),home=path.dirname(dir);
+    const loader=require("node:module").createRequire(path.resolve(__dirname,"../src/main/main.cjs"));
+    const vm=require("node:vm"),main=loader.resolve("./main.cjs");
+    const {createQueue}=loader("./maa/queue.cjs");
+    const gate=Promise.withResolvers(),oldVerify=items.verify;
+    items.verify=items.verifier(null,()=>gate.promise).verify;
+    t.after(()=>{items.verify=oldVerify});
+    const store=path.join(home,"enabled.json");
+    fs.writeFileSync(store,JSON.stringify({maa:original.digest}));
+    fs.writeFileSync(path.join(home,"maa-authorized-files.json"),JSON.stringify({
+      digest:original.digest,parts:original.parts,maaPolicy:original.maaPolicy}));
+    let executions=0;
+    const overrides={
+      electron:{protocol:{registerSchemesAsPrivileged(){}},app:{getPath:()=>home,requestSingleInstanceLock:()=>false,quit(){}}},
+      "./layout.cjs":{base:home,system:home,plugins:home,data:()=>home,logs:home},
+      "./maa/queue.cjs":{createQueue:options=>createQueue({...options,remote:{},runner:{
+        async run(){executions++;return {state:"success"}}
+      }})}
+    };
+    const ctx=vm.createContext({__dirname:path.dirname(main),process:{env:{}},clearTimeout,setTimeout,console,
+      require:k=>overrides[k]??loader(k)});
+    const run=s=>vm.runInContext(s,ctx);
+    run(fs.readFileSync(main,"utf8"));
+    const queue=run("scan();maaQueue=createMaaQueue()");
+    t.after(()=>run("clearTimeout(maaTimer)"));
+    assert.equal(run("enabled(registry.maa)"),true);
+    write(index,item("新版"));
+    if(timing==="just-finished"){
+      assert.equal(run("recheckMaa()"),false);
+      assert.ok(run("registry.maa.verifyingItems"));
+      gate.resolve(items.inventory(document()));
+      await new Promise(setImmediate);
+    }
+    const request=ctx.runMaa("电脑");
+    if(timing==="disk-revoked")fs.writeFileSync(store,"{}");
+    gate.resolve(items.inventory(document()));
+    if(timing==="disk-revoked")await assert.rejects(request,/授权/);
+    else assert.ok((await request).ok);
+    await queue.stop("drain");
+    assert.equal(executions,timing==="disk-revoked"?0:1);
+  });
+}

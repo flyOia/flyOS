@@ -329,6 +329,7 @@ function maaProblem(){
   if(runtimeIssue)return runtimeIssue;
   if(maaRecoveryIssue)return maaRecoveryIssue;
   if(paused.has("maa"))return "MAA 正在验证更新，请稍后重试";
+  if(registry.maa?.verifyingItems)return "MAA 正在核验官方物品资源";
   if(registry.maa?.runtimePending)return "MAA 正在等待运行数据写入完成";
   return registry.maa?.problem || (checkingMaa?"MAA 正在重新校验，请稍后重试":"请先在插件管理中启用 MAA");
 }
@@ -832,6 +833,7 @@ function createMaaQueue(initialState){
   const instance=require("./maa/queue.cjs").createQueue({layout,remote:maaRemote,reports:maaReports,initialState,
     sandbox,allowed:()=>maaQueue===instance&&!!enabled(registry.maa),digest:()=>allowed.maa,generation:()=>maaGeneration,
     pendingApproval:()=>maaQueue===instance&&approvalState==="unknown"&&approvalTimer&&!quitting?interruptedGrant:null,
+    itemReview:()=>registry.maa?.verifyingItems?require("./maa/maa-items.cjs").verify.pending?.():null,
     runtimePending:()=>!!(maaQueue===instance&&registry.maa?.runtimePending&&allowed.maa&&!paused.has("maa")&&!quitting),
     isCurrent:()=>maaQueue===instance&&!quitting,
     reportsRestored:()=>resumeReports(instance,true),

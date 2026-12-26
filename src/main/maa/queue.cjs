@@ -38,6 +38,7 @@ function summary({ id, title, source, status, step, started, submitted, ended, d
 // Requests never carry paths, shell commands, credentials or arbitrary
 // MaaCore options. Daily, mobile and manual rounds all enter this FIFO.
 function createQueue({ layout, remote, reports, initialState, sandbox = false, allowed, recheck = allowed, digest = () => null,
+  itemReview = () => require("./maa-items.cjs").verify.pending?.(),
   runtimePending = () => false, pendingApproval = () => null, generation = () => 0,
   isCurrent = () => true, reportsRestored = () => {}, changed = () => {},
   runner = sandbox ? simulated() : windows({ layout, remote, reports }) }) {
@@ -498,8 +499,8 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
       });
     }
   }
-  function checkRequest(source, requestId) {
-    if (!["手机", "电脑", "定时"].includes(source) || (source !== "定时" && !allowed())) throw Error("MAA 授权无效");
+  function checkRequest(source, requestId, reviewing = false) {
+    if (!["手机", "电脑", "定时"].includes(source) || (source !== "定时" && !reviewing && !allowed())) throw Error("MAA 授权无效");
     if (source === "手机" || requestId !== undefined) {
       if (!storage.validRequest(requestId)) throw Error("MAA 请求编号无效");
       if (requests.has(requestId) || admitting?.requestId === requestId || schedules.some(slot => slot.requestId === requestId))
@@ -603,13 +604,52 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
       notify();
     }
   }
-  async function admit(body, source, requestId, slot, starting, due) {
+  // A desktop daily can encounter a newly published official item while
+  // rechecking. Keep this request at the head only for that one lookup.
+  // No durable ID or job exists yet, and no notification can replay it.
+  async function waitForItems(lookup,body,requestId,due,guard) {
+    const payload = structuredClone(body);
+    plan(payload,null,false);
+    const remaining = guard.deadline-Date.now();
+    if (remaining <= 0) throw Error("物品核验超时，未下发");
+    let release,cancel,timer;
+    const stopped = new Promise((_,reject)=>{
+      cancel=()=>reject(Error("本次物品核验已取消，未下发"));
+      timer=setTimeout(()=>reject(Error("物品核验超时，未下发")),remaining);
+    });
+    const holder = {requestId,cancel,done:new Promise(resolve=>{release=resolve})};
+    admitting=holder;
+    notify();
+    try {
+      await Promise.race([lookup.done,stopped]);
+      if (draining || !isCurrent() || !due() || generation()!==guard.generation ||
+          digest()!==guard.approved || Date.now()>=guard.deadline)
+        throw Error("本次物品核验已失效，未下发");
+      admitting=undefined;
+      // Admission below rechecks disk, cancellation, capacity and identity.
+      // It cannot wait on a second lookup or start a second worker.
+      return admit(payload,"电脑",requestId,null,null,due,guard);
+    } finally {
+      clearTimeout(timer);
+      if(admitting===holder)admitting=undefined;
+      release();
+      settleSchedules();
+      notify();
+    }
+  }
+  async function admit(body, source, requestId, slot, starting, due, guard) {
     // Startup recovery may have loaded an existing admission while this
     // trigger was waiting. Never turn an interrupted job into a fresh run.
     const prior = due.trigger && dailyReceipt(due.trigger.key);
     if (prior) return prior;
     if ((due.trigger || source === "定时") && !due()) throw missedSchedule("每日任务已更改");
-    checkRequest(source, requestId);
+    const foreground = source==="电脑" && body?.daily===true && !guard;
+    const original = foreground && {generation:generation(),approved:digest()};
+    // The HTTP response can arrive just before the host's next scan. Let
+    // this foreground call refresh a pending snapshot; only a verified
+    // grant or the one live item lookup below permits further progress.
+    const refreshPending=foreground && runtimePending() && !!original.approved;
+    checkRequest(source, requestId, !!guard || refreshPending);
     // storageProblem() is a read-only health summary that flattens IO errors.
     // The commit path below verifies the live file before touching the stage.
     const issue = problem || writeFault;
@@ -621,6 +661,16 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
     if (waiting.length >= queueLimit) throw Error("等待队列已满");
     const timer = source === "定时" && body?.daily === true;
     const valid = !(timer && pendingApproval()) && recheck() && allowed();
+    if (refreshPending && (!isCurrent() || generation()!==original.generation || digest()!==original.approved))
+      throw Error("MAA 授权已变化，未下发");
+    if (guard && (!valid || !isCurrent() || !due() || generation()!==guard.generation ||
+        digest()!==guard.approved || Date.now()>=guard.deadline))
+      throw Error("物品核验或授权已变化，未下发");
+    if (!valid && foreground && original.approved && runtimePending() && !pendingApproval() &&
+        isCurrent() && generation()===original.generation && digest()===original.approved) {
+      const lookup=itemReview();
+      if (lookup) return waitForItems(lookup,body,requestId,due,{...original,deadline:lookup.started+waitLimit});
+    }
     if (slot && generation() !== slot.generation) throw missedSchedule("MAA 授权已变化");
     if (!valid && timer && pendingApproval()) {
       // Only retain the intent and the identity of the last known version.
@@ -691,6 +741,7 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
   async function stop(mode) {
     if (!["now", "drain"].includes(mode)) throw Error("停用选项无效");
     draining = true;
+    admitting?.cancel?.();
     settleSchedules();
     const cancelled = mode === "now" && waiting.length > 0;
     if (mode === "now") {

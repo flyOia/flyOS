@@ -43,8 +43,8 @@ function publicChoice(value){
     throw Error("MAA 运行文件规则无效，请重新检查");
   return selection(choice);
 }
-function checkingResource(name){
-  return Object.assign(new RuntimeWrite(name+" · 等待官方物品资源核验"),{relative:name});
+function checkingResource(name,online=false){
+  return Object.assign(new RuntimeWrite(name+" · 等待官方物品资源核验"),{relative:name,online});
 }
 function allows(choice,type) {
   return choice?.mode==="custom" ? choice.rules.includes(type) : choice?.mode!=="strict";

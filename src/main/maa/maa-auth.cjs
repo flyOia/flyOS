@@ -47,6 +47,7 @@ function review(read, {grant, baseline, wait, busy, version, paused = false, now
       if (left > 0) {
         return {wait, retry:Math.min(300,left), plugin:{
           ...blocked, version:version || "复核中", runtimePending:true, invalid:!!knownConfig,
+          verifyingItems:!!(matching&&error.online),
         }};
       }
     } else {
