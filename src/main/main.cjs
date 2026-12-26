@@ -157,7 +157,7 @@ function saveApproval(id,grant,{plugin,user=true}={}){
   else next[id]=grant;
   if(id==="maa"&&grant){
     const candidate={digest:plugin.digest,parts:plugin.parts};
-    if(plugin.maaPolicy?.mode&&plugin.maaPolicy.mode!=="smart")candidate.maaPolicy=plugin.maaPolicy;
+    if(plugin.maaPolicy?.resources||plugin.maaPolicy?.mode&&plugin.maaPolicy.mode!=="smart")candidate.maaPolicy=plugin.maaPolicy;
     maaAuth.saveApproval(maaBaseline,permissions,baseline,candidate,next);
     baseline=candidate;
   }else write(permissions,next);
@@ -335,7 +335,8 @@ function maaProblem(){
 function readInstalled(dir){
   const key=p.resolve(dir).toLowerCase(),cached=appCache.get(key);
   if(cached && Date.now()-cached.at<30000)return cached.plugin;
-  const plugin=plugins.read(dir,{maaPolicy:key===maaKey?baseline?.maaPolicy:undefined});
+  const plugin=plugins.read(dir,{maaPolicy:key===maaKey?baseline?.maaPolicy:undefined,
+    verifyOnline:key===maaKey&&!!allowed.maa&&!sandbox&&!test&&!quitting&&!paused.has("maa")});
   if(plugin.layered)appCache.set(key,{plugin,at:Date.now()});
   else appCache.delete(key);
   return plugin;
@@ -440,7 +441,7 @@ function widgetsFor(a) {
 }
 function runtimeReview(a) {
   let selection=null;
-  try{selection=maaState.selection(a.maaPolicy??baseline?.maaPolicy);}
+  try{selection=maaState.publicChoice(a.maaPolicy??baseline?.maaPolicy);}
   catch{ /* Show the validation error without forwarding damaged preferences. */ }
   const history=maaAudit.history().slice(0,5).map(({at,reason,busy})=>({at,reason,busy}));
   return {selection,rules:maaState.rules,history};
@@ -553,7 +554,8 @@ function ruleSummary(choice) {
   const selected=maaState.rules.filter(r=>maaState.allows(choice,r.id)).map(r=>r.title);
   return "MAA · "+names[choice?.mode||"smart"]+"模式。"+
     (selected.length?"按内置规则处理"+selected.join("、")+"。":"全部文件按原文核对，正常写入也可能要求重新授权。")+
-    "程序、脚本、入口和敏感配置始终需要核对。";
+    (choice?.resources?"已开启资源更新豁免。仅核对官方物品索引与物品图标。遇到新资源时可能访问 GitHub 的 MaaResource 公开文件清单。":"")+
+    "程序、脚本、任务逻辑、入口和敏感配置始终需要核对。";
 }
 function requireIdleMaa(){
   assertMutable("maa");
@@ -568,10 +570,12 @@ function changeMaaPolicy(request){
   const current=registry.maa;
   if(!current?.digest||current.invalid||current.runtimePending)throw Error(maaProblem());
   if(allowed.maa&&!enabled(current))throw Error("请先复核当前 MAA 的文件变化，或撤销旧授权");
-  if(JSON.stringify(choice)===JSON.stringify(current.maaPolicy))return false;
+  if(JSON.stringify(choice)===JSON.stringify(maaState.publicChoice(current.maaPolicy)))return false;
   const proposed=plugins.read(current.dir,{maaPolicy:choice});
   const changed=maaState.rules.filter(r=>maaState.allows(current.maaPolicy,r.id)!==maaState.allows(choice,r.id));
   const impact=changed.map(r=>(maaState.allows(choice,r.id)?"按规则验证 · ":"按原文核对 · ")+r.title);
+  if(!!choice.resources!==!!current.maaPolicy.resources)
+    impact.push(choice.resources?"开启资源更新豁免 · 变更时仅请求官方清单，不上传本机文件":"关闭资源更新豁免 · 物品索引与图标按原文核对");
   return approve(proposed,{previous:current.digest,grant:allowed.maa,generation:maaGeneration,
     message:[...impact,"规则变化将更新授权摘要，手机需要重新核对 MAA 共享权限。"].join("\n")});
 }

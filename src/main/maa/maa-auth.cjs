@@ -10,7 +10,8 @@ function reason(a,approved,baseline){
  for(const k of new Set([...Object.keys(prior),...Object.keys(now)])){
    if(prior[k]===now[k])continue;
    const type=!Object.hasOwn(now,k)?'已删除':!Object.hasOwn(prior,k)?'已新增':k.startsWith("app/config/")?'受保护配置变化':'文件内容变化';
-   changes.push(display(k)+' · '+type);
+   const resource=a.maaPolicy?.resources&&require("./maa-items.cjs").eligible(k);
+   changes.push(display(k)+' · '+type+(resource?"（无法核实官方资源）":""));
    if(changes.length===4)break;
  }
  return 'MAA · '+(changes.join('，')||'校验策略变化')+'，请复核后重新启用';
@@ -18,7 +19,7 @@ function reason(a,approved,baseline){
 function describe(err){
  // Never forward raw parser messages, tokens, file contents or system command lines.
  const msg=String(err.message||'');
- const safe=msg.match(/^([^\r\n]+?) · (公告格式、大小或链接未通过校验|版本摘要结构、版本号或官方详情地址未通过校验|运行文件属性暂不可读|调试 PNG 无效、超限或写入中|JSON 不完整、含歧义或状态结构不符|路径或链接错误|不允许链接文件|非普通文件或多重硬链接|读取失败或写入中|ID 或 JSON 存在歧义|非法运行例外|必须为完整应用|JSON 无效)$/);
+ const safe=msg.match(/^([^\r\n]+?) · (公告格式、大小或链接未通过校验|版本摘要结构、版本号或官方详情地址未通过校验|等待官方物品资源核验|运行文件属性暂不可读|调试 PNG 无效、超限或写入中|JSON 不完整、含歧义或状态结构不符|路径或链接错误|不允许链接文件|非普通文件或多重硬链接|读取失败或写入中|ID 或 JSON 存在歧义|非法运行例外|必须为完整应用|JSON 无效)$/);
  if(msg==="MAA 运行文件规则无效，请重新检查")return "maa-authorized-files.json · 运行文件规则无效，请核对原件后重启";
  if(safe)return display(safe[1])+' · '+safe[2];
  if(err.path)return display(path.basename(err.path))+' · 无法读取或正在写入';

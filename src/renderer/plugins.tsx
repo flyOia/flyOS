@@ -253,7 +253,7 @@ export function PluginCenter({
 const modes={strict:"严格",smart:"智能",custom:"自定义"};
 type Mode=keyof typeof modes;
 type RuntimeReview={
-  selection:{mode:Mode;rules?:string[]};
+  selection:{mode:Mode;rules?:string[];resources?:boolean};
   rules:{id:string;title:string;detail:string}[];
   history:{at:number;reason:string;busy:boolean}[];
 };
@@ -264,17 +264,20 @@ function MaaRuntimeSettings({review,active,blocked,info}:{
   const current=rules.filter(r=>selection.mode==="smart"||selection.rules?.includes(r.id)).map(r=>r.id);
   const [mode,choose]=useState(selection.mode);
   const [custom,setCustom]=useState(current);
+  const [optIn,setOptIn]=useState(!!selection.resources);
+  const resources=mode!=="strict"&&optIn;
+  const resourceChange=resources!==!!selection.resources;
   const [pending,setPending]=useState(false);
   const [error,setError]=useState("");
   const selected=rules.filter(r=>mode==="smart"||mode==="custom"&&custom.includes(r.id)).map(r=>r.id);
   const changed=rules.filter(r=>selected.includes(r.id)!==current.includes(r.id));
-  const dirty=mode!==selection.mode||changed.length>0;
+  const dirty=mode!==selection.mode||changed.length>0||resourceChange;
   const disabled=pending||blocked;
   async function confirm(){
     setPending(true);
     setError("");
     try{
-      const applied=await call("maaPolicy",mode==="custom"?{mode,rules:selected}:{mode});
+      const applied=await call("maaPolicy",{mode,...(mode==="custom"?{rules:selected}:{}),...(resources?{resources:true}:{})});
       if(applied)info("已更新 MAA 运行文件规则和授权");
     }catch(e){setError(e.message||"未能更新规则，请重新检查插件状态");}
     finally{setPending(false);}
@@ -289,6 +292,13 @@ function MaaRuntimeSettings({review,active,blocked,info}:{
       mode==="smart"?"宿主按下列规则验证运行数据。合法的日常变化不影响授权。":
       "勾选允许变化的类别。未勾选的文件按原文核对，插件无法添加新规则。"}</small>
     <div className="maaRuleList">
+      <label className="maaResourceChoice">
+        <input type="checkbox" role="switch" aria-label="资源更新豁免" checked={resources}
+          disabled={disabled||mode==="strict"} onChange={event=>setOptIn(event.target.checked)}/>
+        <span><strong>资源更新豁免</strong><small>{mode==="strict"?"严格模式下关闭。":
+          "仅允许可核验的官方物品索引和物品图标。遇到新版本时从 GitHub 获取公开清单，不上传本机文件。任务逻辑和未知资源仍需复核。"}</small></span>
+        <small className={resources?"selected":""}>{resources?"开启":"关闭"}</small>
+      </label>
       {rules.map(r=><label key={r.id}>
         {mode==="custom"&&<input type="checkbox" checked={selected.includes(r.id)} disabled={disabled}
           onChange={e=>setCustom(e.target.checked?[...custom,r.id]:custom.filter(id=>id!==r.id))}/>}
@@ -298,10 +308,11 @@ function MaaRuntimeSettings({review,active,blocked,info}:{
     </div>
     <small>程序、脚本、清单、入口和执行配置始终受保护。无法验证的内容会暂停使用。</small>
     {dirty&&<div className="maaRuleImpact">
-      <strong>更改为{modes[mode]}模式</strong>
+      <strong>{mode===selection.mode?"规则变更":"更改为"+modes[mode]+"模式"}</strong>
+      {resourceChange&&<small>资源更新豁免将{resources?"开启":"关闭"}</small>}
       {changed.map(r=><small key={r.id}>{r.title}将{selected.includes(r.id)?"按规则验证":"按原文核对"}</small>)}
       <small>更改后需在手机重新核对共享权限。{!active&&"确认后会同时启用 MAA。"}</small>
-      <div><button type="button" disabled={pending} onClick={()=>{choose(selection.mode);setCustom(current);setError("");}}>还原</button>
+      <div><button type="button" disabled={pending} onClick={()=>{choose(selection.mode);setCustom(current);setOptIn(!!selection.resources);setError("");}}>还原</button>
         <button className="primary" disabled={disabled} onClick={confirm}>{pending?"确认中…":active?"复核并应用":"复核并启用"}</button></div>
     </div>}
     {blocked&&<small>请等任务结束并处理当前授权或校验问题后再更改规则。</small>}
