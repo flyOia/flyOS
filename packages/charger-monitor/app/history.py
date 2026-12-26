@@ -19,11 +19,13 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import wait_time
 from contextlib import closing
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.path.join(os.path.dirname(HERE), "..", "..", "data", "plugins", "charger-monitor", "history.db")
+DATA_DIR = os.environ.get("FLYOS_CHARGER_DATA") or os.path.join(os.path.dirname(HERE), "..", "..", "data", "plugins", "charger-monitor")
+DB_PATH = os.path.join(DATA_DIR, "history.db")
 
 MIN_GAP = 55          # 同一电站数值未变时的采样间隔（秒）
 KEEP_DAYS = 30
@@ -124,6 +126,7 @@ def query(hours=24, keys=None):
     try:
         with closing(_conn()) as c, c:
             rows = c.execute(sql, args).fetchall()
+            forecasts = {key: wait_time.forecast(c, key, now) for key in {row[0] for row in rows}}
     except sqlite3.OperationalError:
         rows = []
 
@@ -145,6 +148,7 @@ def query(hours=24, keys=None):
             "name": g["name"] or g["key"],
             "site": g["site"] or "",
             "points": _downsample(pts, MAX_POINTS),
+            "forecast": forecasts.get(s["key"]),
             "last": vals[-1] if vals else None,
             "min": min(vals) if vals else None,
             "max": max(vals) if vals else None,

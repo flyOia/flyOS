@@ -89,6 +89,8 @@ header { min-height: 36px }
 .heading { margin: 28px 0 22px }
 #subtitle { color: var(--muted); font-size: 14px; margin-bottom: 4px }
 #landscape { flex: none; width: min(42%, 152px) }
+#cover { width:100%; height:auto; aspect-ratio:5/2; object-fit:contain; display:block; margin:-6px 0 19px; border-radius:21px }
+#unavailable { margin:0 0 14px; padding:10px 13px; background:#fff0e0; color:var(--rust); font-size:14px; border-radius:13px }
 #back { display: inline-flex; align-items: center; font-size: 15px; color: var(--green); min-height: 44px; margin-top: 12px }
 #back .icon { transform: rotate(180deg); width: 17px }
 #back:not([hidden]) + .heading { margin-top: 8px }
@@ -101,12 +103,18 @@ header { min-height: 36px }
 }
 #cards { display: grid; gap: 15px; grid-template-columns: minmax(0, 1fr) }
 article { padding: 8px 0 12px }
-article .row { padding: 0 10px 0 17px }
+article .row { padding: 0 7px 0 17px; gap:2px }
 article a { display: flex; flex: 1; align-items: center; gap: 4px; min-height: 44px; font-size: 18px; font-weight: 600 }
 article a .icon { width: 16px; color: var(--muted) }
 article a:not([href]) .icon { display: none }
 .refresh { flex: none; width: 44px; padding: 0; background: transparent; color: var(--green); display: grid; place-items: center }
 .refresh .icon { width: 20px }
+.more { background:transparent; color:var(--green); width:44px; padding:0; font-size:25px }
+article .label { user-select:none; -webkit-user-select:none; -webkit-touch-callout:none }
+#shortcuts { padding:20px; margin:auto auto max(15px, env(safe-area-inset-bottom)) }
+#shortcuts button { margin-top:8px; width:100% }
+#shortcuts h2 { margin-bottom:10px }
+#dismiss { background:var(--paper) }
 article small { display: block; color: var(--muted); font-size: 13px; padding: 0 17px 2px; font-variant-numeric: tabular-nums }
 article a small { padding: 0; font-weight: 400 }
 article small.error { color: var(--rust) }

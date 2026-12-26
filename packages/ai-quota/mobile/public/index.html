@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>AI 额度</title>
+{{fly:ui}}
+<body><main id="content"></main>
+<script>
+const { node, $ } = fly;
+fly.mount(data => {
+  const root = $("content");
+  root.replaceChildren();
+  if (!data.sources.length) node(root, "small", "请在电脑上启用额度来源");
+  data.sources.forEach((name, i) => {
+    const value = data.values[i], failed = data.failures[i], unit = data.units[i];
+    const row = node(root, "article", null, unit === "%" && value != null && value <= 15 ? "warn" : "");
+    const label = node(row, "div", null, "row");
+    node(label, "b", name);
+    if (failed || value == null) node(label, "small", failed ? "读取失败" : "暂无记录");
+    else if (unit !== "%") node(label, "strong", unit + value.toFixed(2) + " 余额");
+    else {
+      node(label, "strong", value + "% 剩余");
+      fly.meter(row, value, name + " 剩余周额度");
+    }
+  });
+});
+</script></body></html>

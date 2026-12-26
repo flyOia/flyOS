@@ -44,7 +44,7 @@ function resource(res, file, bytes, policy) {
   res.end(bytes);
 }
 
-function createRouter({ devices, catalog, refresh, handlers, events, revoke, active }) {
+function createRouter({ devices, catalog, refresh, handlers, events, revoke, active, cover }) {
   const shell = new Map(["index.html", "app.js", "style.css"].map(file => [
     file === "index.html" ? "/" : "/" + file,
     { file, bytes: fs.readFileSync(path.join(__dirname, "../ui", file)) },
@@ -83,6 +83,7 @@ function createRouter({ devices, catalog, refresh, handlers, events, revoke, act
         if (!name || name.length > 40 || /[\x00-\x1f\x7f]/.test(name)) return fail(res, 400, "设备名无效");
         const result = devices.pair(arg.token, name, headers.cookie);
         if (!result) return fail(res, 401, "配对码无效或已过期，请重新扫码");
+        if (result.paused) return fail(res, 503, "电脑正在复核插件，请稍后用原二维码重新扫码");
         if (result.replacedId) events.disconnect(result.replacedId, "replaced");
         res.setHeader("Set-Cookie", sessionCookie(result.key));
         return json(res, 200, catalog.snapshot(result.device));
@@ -94,6 +95,9 @@ function createRouter({ devices, catalog, refresh, handlers, events, revoke, act
     if (method === "GET") {
       if (url === "/api/state") return json(res, 200, catalog.snapshot(device));
       if (url === "/api/events") return events.open(device, res);
+      const art = cover?.();
+      if (art && url === art.url)
+        return resource(res, "cover.webp", art.bytes, "default-src 'none'; frame-ancestors 'none'");
       // Exact matches against a verified in-memory map only. No path from
       // the network is ever joined to the plugin directory.
       const parts = /^\/p\/([a-z][a-z0-9_-]{0,47})\/(.+)$/.exec(url);
@@ -128,18 +132,19 @@ function createRouter({ devices, catalog, refresh, handlers, events, revoke, act
     if (!devices.reserve(device, requestId))
       return json(res, 409, { ok: false, requestId, error: "请求已接收，请核对当前状态" });
 
-    let ok = false;
+    let ok = false, outcome;
     try {
       const adapter = handlers.get(id + ":" + action);
       const result = await adapter({ payload, requestId, deviceId: device.id });
       ok = result?.ok === true;
+      if (["queued", "applied", "launch"].includes(result?.outcome)) outcome = result.outcome;
     } catch {
       // No raw business responses, local paths or exception details leave the host.
     }
     if (!active() || res.destroyed) return;
     if (!devices.authenticate(headers.cookie)) return fail(res, 401, "设备授权已失效");
     if (!catalog.access(device, id)?.actions.includes(action)) return fail(res, 403, "操作授权已失效");
-    return json(res, 200, ok ? { ok, requestId } : { ok, requestId, error: "未确认成功，请核对当前状态" });
+    return json(res, 200, ok ? { ok, requestId, outcome } : { ok, requestId, error: "未确认成功，请核对当前状态" });
   }
 
   return (req, res) => {

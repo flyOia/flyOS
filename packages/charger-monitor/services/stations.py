@@ -8,7 +8,10 @@ from pathlib import Path
 import os
 base = Path(os.environ["FLYOS_ROOT"]) if "FLYOS_ROOT" in os.environ else next(d for d in Path(__file__).resolve().parents if (d / "plugins" / "charger-monitor").is_dir())
 root = base / "plugins" / "charger-monitor" / "app"
-data_dir = base / "data" / "plugins" / "charger-monitor"
+data_dir = Path(os.environ.get("FLYOS_CHARGER_DATA", base / "data" / "plugins" / "charger-monitor"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+import queue_state
+import wait_time
 
 
 def trend(con, key, now, limit):
@@ -55,17 +58,18 @@ def snapshot(folder):
     db = data_dir / "history.db"
     con = sqlite3.connect(db.as_uri()+"?mode=ro", uri=True, timeout=2) if db.exists() else None
     try:
-        for w in watch:
+        for i, w in enumerate(watch):
             key = str(w.get("id") or w.get("match"))
             row = con.execute("SELECT ts,name,idle,total FROM samples WHERE key=? ORDER BY ts DESC,rowid DESC LIMIT 1",
                               (key,)).fetchone() if con else None
-            name = w.get("match") or w.get("id") or "未命名"
+            name = w.get("match") or f"关注站点 {i + 1}"
             if row:
                 ts, label, idle, total = row
                 stamp = time.strftime("%H:%M", time.localtime(ts))
                 detail = f"{idle} / {total} 空闲 · {stamp}" if 0 <= time.time()-ts <= 420 else "数据已过期 · "+stamp
                 recent = 0 <= time.time()-ts <= 420
-                rows.append(dict(device=w.get("id"), label=label or name, detail=detail,
+                rows.append(dict(device=w.get("id"), label=label if label and label != key else name, detail=detail,
+                                 forecast=wait_time.forecast(con, key, now) if recent and idle == 0 else None,
                                  idle=idle if recent else None, total=total, ts=ts,
                                  trend=trend(con,key,now,limit)))
             else:
@@ -73,7 +77,7 @@ def snapshot(folder):
     finally:
         if con:
             con.close()
-    return dict(now=now,since=cfg.get("armed_since") if cfg.get("armed") else None,
+    return dict(now=now,**queue_state.snapshot(cfg),
                 label="排队中" if cfg.get("armed") else "未排队", items=rows,
                 note=f"正在监控 {len(rows)} 个电站" if rows else "打开充电站监控，选择要关注的车棚")
 
@@ -82,7 +86,6 @@ def measure(folder, device):
     cfg = json.loads((data_dir / "config.json").read_text(encoding="utf-8-sig"))
     if not device or not any(str(item.get("id") or "") == device for item in cfg.get("watch", [])):
         return {"error": "该电站已移出监控"}
-    sys.path.insert(0, str(folder))
     import monitor, blocked
     rows = monitor.fetch_ports(cfg, device)
     if not rows or len({row["port"] for row in rows}) != len(rows):

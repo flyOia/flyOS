@@ -1,0 +1,15 @@
+{
+  "apiVersion": 1,
+  "widget": "index.html",
+  "page": "index.html",
+  "fields": [
+    "synced",
+    "expired",
+    "pending",
+    "courses",
+    "titles",
+    "deadlines",
+    "groups",
+    "partial"
+  ]
+}

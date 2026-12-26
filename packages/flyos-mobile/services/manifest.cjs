@@ -7,7 +7,7 @@ const rules = schema.properties;
 const entry = new RegExp(schema.$defs.entry.pattern);
 const asset = new RegExp(rules.assets.items.pattern);
 const field = new RegExp(rules.fields.items.pattern);
-const actionOwner = { setStage: "maa", reserve: "charger-monitor" };
+const actionOwner = { setStage: "maa", launch: "maa", reserve: "charger-monitor" };
 const mime = { css: "text/css", js: "text/javascript", png: "image/png",
   jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp" };
 const manifest = path.join("mobile", "manifest.json");
@@ -76,8 +76,16 @@ function snapshot(plugin, relative, limit) {
 }
 
 function expand(bytes, urls) {
-  const html = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  let html = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   let size = bytes.length;
+  if (html.includes("{{fly:ui}}")) {
+    const ui = path.resolve(__dirname, "../ui");
+    const kit = "<style>" + fs.readFileSync(path.join(ui, "card.css"), "utf8") +
+      "</style><script>" + fs.readFileSync(path.join(ui, "card.js"), "utf8") + "</script>";
+    html = html.replace("{{fly:ui}}", () => kit);
+    check(!html.includes("{{fly:ui}}"), "每页仅可引用一次公共组件");
+    size += Buffer.byteLength(kit);
+  }
   const output = html.replace(/\{\{asset:([^{}]+)\}\}/g, (tag, ref) => {
     const url = urls.get(ref);
     check(url, "HTML 引用了未声明的资源");

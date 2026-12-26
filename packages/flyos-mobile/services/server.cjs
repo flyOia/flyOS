@@ -66,9 +66,16 @@ function createEvents(catalog) {
   return { open, publish, disconnect };
 }
 
-function createMobile({ directory, sampleFor, refresh, handlers = new Map() }) {
-  const devices = createDevices(directory);
-  const catalog = createCatalog(sampleFor, handlers);
+function createMobile({ directory, sampleFor, refresh, handlers = new Map(), cover, sandbox = false }) {
+  const catalog = createCatalog(sampleFor, handlers, cover);
+  let suspended = new Map();
+  const devices = createDevices(directory, sandbox, grants => {
+    // Only an existing grant for the exact approved version may wait. Recheck
+    // every other grant now, and the entire set again before issuing a cookie.
+    const available = grants.filter(({ id, digest }) => !suspended.has(id) || suspended.get(id) !== digest);
+    if (available.length) catalog.authorize(available);
+    return available.length === grants.length;
+  });
   const events = createEvents(catalog);
   let server, heartbeat, error;
 
@@ -94,7 +101,7 @@ function createMobile({ directory, sampleFor, refresh, handlers = new Map() }) {
     const listener = http.createServer({
       headersTimeout: 10_000, requestTimeout: 15_000, maxHeaderSize: 16384,
     }, createRouter({
-      devices, catalog, refresh, handlers, events, revoke,
+      devices, catalog, refresh, handlers, events, revoke, cover,
       active: () => server === listener,
     }));
     server = listener;
@@ -141,13 +148,16 @@ function createMobile({ directory, sampleFor, refresh, handlers = new Map() }) {
     return status();
   }
 
-  function sync(plugins) {
-    catalog.sync(plugins);
-    const pending = devices.pairing();
-    if (pending) {
-      try { catalog.authorize(pending.grants); }
-      catch { devices.cancel(); }
-    }
+  function sync(plugins, pendingChecks) {
+    suspended = new Map(pendingChecks);
+    // A suspended plugin has no readable resources, action grants or samples.
+    catalog.sync(plugins.filter(({id,digest}) => {
+      if (!suspended.has(id)) return true;
+      // A conflicting live version also disqualifies the old code from waiting.
+      if (digest && digest !== suspended.get(id)) suspended.delete(id);
+      return false;
+    }));
+    devices.reviewPairing();
     events.publish();
   }
 
@@ -157,7 +167,7 @@ function createMobile({ directory, sampleFor, refresh, handlers = new Map() }) {
   }
 
   start();
-  return { command, sync, changed, close };
+  return { command, sync, changed, close, publish: () => events.publish() };
 }
 
 module.exports = { createMobile, createEvents };
