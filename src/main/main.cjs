@@ -120,14 +120,60 @@ const appCache=new Map();
 const maaAuth=require("./maa/maa-auth.cjs"),maaKey=p.join(root,"maa").toLowerCase();
 const maaBaseline=p.join(home,"maa-authorized-files.json");
 let baseline=load(maaBaseline,null),checkingMaa=false,maaRetry=0,maaTimer;
+let maaWriteStarted=null;
 function invalidateMaa(){
   checkingMaa=true;appCache.delete(maaKey);
 }
-function recheckMaa(){
-  invalidateMaa();scan();
-  return enabled(registry.maa);
+function readMaa(name = "maa") {
+  const status = maaAuth.review(() => {
+    if (name !== "maa") throw Error("MAA 目录名称无效");
+    if (allowed.maa) maaAuth.checkGrant(permissions,allowed.maa);
+    return readInstalled(p.join(root,name));
+  }, {grant:allowed.maa, baseline, wait:maaWriteStarted, version:registry.maa?.version});
+  const a = status.plugin;
+  maaWriteStarted = status.wait;
+  checkingMaa = !!(a.invalid || a.runtimePending);
+  clearTimeout(maaTimer);
+  if (!checkingMaa) maaRetry=0;
+  else {
+    appCache.delete(maaKey);
+    let delay = status.retry;
+    if (!status.wait && maaRetry < 3) delay = [300,850,1800][maaRetry++];
+    if (!quitting && delay) maaTimer = setTimeout(recheckMaa,delay);
+  }
+  return bundled.attach(a);
+}
+let pluginErrors = [];
+function recheckMaa() {
+  if (quitting) return false;
+  const previous = registry.maa, active = enabled(previous);
+  invalidateMaa();
+  const current = readMaa();
+  registry.maa = current;
+  if (!previous || active !== enabled(current) || previous.digest !== current.digest ||
+      previous.problem !== current.problem || previous.runtimePending !== current.runtimePending ||
+      previous.invalid !== current.invalid) publishPlugins(true);
+  return enabled(current);
+}
+// Bind an unclaimed LinkStart to the same continuous authorization.
+let maaGeneration = 0;
+function captureMaaGrant() {
+  const grant = allowed.maa, generation = maaGeneration;
+  let deadline = Infinity;
+  return () => {
+    if (quitting || !grant || generation !== maaGeneration || Date.now() >= deadline) return "deny";
+    const valid = recheckMaa();
+    if (generation !== maaGeneration) return "deny";
+    if (valid && allowed.maa === grant) return "allow";
+    if (registry.maa?.runtimePending && maaWriteStarted?.grant === grant) {
+      deadline = Math.min(deadline, maaWriteStarted.at + maaAuth.waitLimit);
+      return "wait";
+    }
+    return "deny";
+  };
 }
 function maaProblem(){
+  if(registry.maa?.runtimePending)return "MAA 正在复核运行文件，请稍后重试";
   return registry.maa?.problem || (checkingMaa?"MAA 正在重新校验，请稍后重试":"请先在插件管理中启用 MAA");
 }
 function readInstalled(dir){
@@ -139,49 +185,51 @@ function readInstalled(dir){
   return plugin;
 }
 function scan() {
-  let next = {},
-    bad = [];
+  let next = {}, bad = [];
   for (const e of fs
     .readdirSync(root, { withFileTypes: true })
     .filter((x) => x.isDirectory() && !x.name.startsWith("."))) {
+    if(e.name.toLowerCase()==="maa"){next.maa=readMaa(e.name);continue}
     try {
       const a = readInstalled(p.join(root, e.name));
       if (a.id !== e.name) throw Error("目录名须与 id 一致");
-      if(a.id==="maa"){
-        checkingMaa=false;maaRetry=0;clearTimeout(maaTimer);
-        a.problem=maaAuth.reason(a,allowed.maa,baseline);
-        if(a.problem)bad.push(a.problem);
-      }
       next[a.id] = bundled.attach(a);
     } catch (err) {
-      if(e.name.toLowerCase()!=="maa"){bad.push(e.name + " · " + err.message);continue}
-      invalidateMaa();
-      const problem="MAA · "+maaAuth.describe(err);
-      next.maa={id:"maa",name:"MAA · 明日方舟",version:"未通过校验",widgets:[],invalid:true,problem};
-      bad.push(problem);
-      if(maaRetry<3&&!quitting){
-        clearTimeout(maaTimer);
-        maaTimer=setTimeout(scan,[300,850,1800][maaRetry++]);
-      }
+      bad.push(e.name+" · "+err.message);
     }
   }
+  if(!next.maa){
+    clearTimeout(maaTimer);
+    maaWriteStarted=null;
+    if(allowed.maa)next.maa={id:"maa",name:"MAA · 明日方舟",version:"未通过校验",widgets:[],invalid:true,
+      problem:"MAA · manifest.json · 授权目录不存在或不是普通目录"};
+  }
+  pluginErrors=bad;
   registry = next;
+  publishPlugins(false);
+}
+function publishPlugins(onlyMaa) {
+  const next=registry, bad=pluginErrors.slice();
+  if(next.maa?.problem)bad.push(next.maa.problem);
+  if(!enabled(next.maa) && !next.maa?.runtimePending) maaGeneration++;
   for (const [id, job] of pending) {
+    if (onlyMaa && id!=="maa") continue;
     if (!enabled(next[id]) || next[id].digest !== job.digest) pending.delete(id);
   }
   for (const id of Object.keys(memory)) {
+    if (onlyMaa && id!=="maa") continue;
     if (!enabled(next[id]) || next[id].digest !== memory[id].digest) delete memory[id];
   }
-  if(!enabled(registry.maa)){if(!checkingMaa||maaRetry>=3)releaseMaa()}
+  if(!enabled(registry.maa)){if(!registry.maa?.runtimePending||registry.maa.invalid)releaseMaa()}
   else if(maaReports)void maaReports.resume();
-  services?.sync(registry,enabled);
+  if(!onlyMaa)services?.sync(registry,enabled);
   if (!test && !quitting) {
     const issue = mobile.sync(registry, enabled);
     if (issue) bad.push(issue);
   }
   errors = bad;
   const token = JSON.stringify([
-    Object.values(next).map((x) => [x.id, x.digest, allowed[x.id]]),
+    Object.values(next).map((x) => [x.id, x.digest, allowed[x.id], x.runtimePending]),
     bad,
   ]);
   if (prev !== token) {
@@ -208,7 +256,7 @@ function list() {
     name: a.name,
     version: a.version,
     active: !!enabled(a),
-    problem:a.problem||"",invalid:!!a.invalid,canRevoke:a.id==="maa"&&!!allowed.maa&&!enabled(a),
+    problem:a.problem||"",invalid:!!a.invalid,runtimePending:!!a.runtimePending,canRevoke:a.id==="maa"&&!!allowed.maa&&!enabled(a),
     service:enabled(a)?services?.state(a):undefined,
     defaultShortcut:!!a.meta?.defaultShortcut,
     aiQuota:a.id==="ai-quota" && a.digest===aiDigest,
@@ -283,6 +331,7 @@ async function tick(forceId, refreshFailed = false) {
   }
 }
 async function approve(a) {
+  if(a?.runtimePending)throw Error("MAA 正在复核运行文件，请稍后重试");
   if(!a||a.invalid)throw Error(a?.problem||"插件未通过校验");
   const res = await dialog.showMessageBox(win, {
     type: "question",
@@ -292,7 +341,7 @@ async function approve(a) {
       a.dir,
       a.layered ? "完整应用 · "+a.all.length+" 个文件 · "+(a.size/1048576).toFixed(1)+" MiB" : "",
       a.problem,
-      a.id==="maa"?"MAA 状态策略 v2 · 仅允许校验后的任务日期、窗口、公告、统计及指定日志变化。执行配置、资源与程序更新需要重新确认。":a.runtimeFiles?.length ? "以下可写数据不参与授权校验，请确认不含脚本或指令："+a.runtimeFiles.join("、") : "",
+      a.id==="maa"?"MAA 状态策略 v2 · 仅允许校验后的任务日期、窗口、公告、统计、指定日志和已验证的干员识别截图变化。执行配置、资源与程序更新需要重新确认。":a.runtimeFiles?.length ? "以下可写数据不参与授权校验，请确认不含脚本或指令："+a.runtimeFiles.join("、") : "",
       a.id === "flyos-mobile" ? "配置后会在本机回环地址启动手机看板，已配对设备可通过你配置的 HTTPS 入口访问已授权插件。" : "",
       a.mobileHashes?.has(p.join("mobile", "manifest.json")) ? "此插件提供手机页面。配对时可单独授权其数据和操作。" : "",
       a.provider?.type === "python"
@@ -468,8 +517,23 @@ function bindQuick(){
   }));
 }
 const maaTarget=p.join(root,"maa","daily.py");
-async function runMaa(){
-  if(test || !recheckMaa())throw Error(maaProblem());
+async function runMaa(due){
+  const grant=allowed.maa, generation=maaGeneration;
+  if(test || !grant)throw Error(maaProblem());
+  // Wait only before the first scheduled launch. Never replay a worker.
+  if(!recheckMaa()){
+    const window=maaWriteStarted;
+    if(!due || !registry.maa?.runtimePending)throw Error(maaProblem());
+    for(const ms of [100,200,400,800,1500]){
+      await new Promise(resolve=>setTimeout(resolve,ms));
+      if(quitting || !due() || generation!==maaGeneration || allowed.maa!==grant ||
+         Date.now()-window.at>=maaAuth.waitLimit)
+        throw Error("MAA 定时任务已取消或复核超时，未下发");
+      if(recheckMaa())break;
+      if(!registry.maa?.runtimePending || maaWriteStarted!==window)throw Error(maaProblem());
+    }
+    if(!enabled(registry.maa))throw Error("MAA 复核超时，未下发");
+  }
   if(!maaRemote)throw Error("MAA 远程服务未配置")
   const lease=maaRemote.reserve()
   return new Promise((resolve,reject)=>{
@@ -860,7 +924,7 @@ else {
     ])
       screen.on(ev, fitDisplay);
     const remoteConfig=load(p.join(layout.data("maa"),"remote.json"),null)
-    if(!test&&remoteConfig)maaRemote=require("./maa/maa-remote.cjs")(remoteConfig,()=>!!enabled(registry.maa))
+    if(!test&&remoteConfig)maaRemote=require("./maa/maa-remote.cjs")(remoteConfig,()=>!!enabled(registry.maa),captureMaaGrant)
     if(maaRemote){
       maaReports=require("./maa/maa-bark.cjs").service(layout,maaRemote)
       if(enabled(registry.maa))void maaReports.resume()
@@ -871,8 +935,8 @@ else {
     });
     alerts=require("./alerts.cjs")(home,bounds,test);
     if(!test)services=bundled.manager(home,prefs,savePreferences,alerts.post);
-    daily=require("./daily.cjs")({home,load,write,send,logDir:test?null:layout.logs,report:alerts.post,run:target=>{
-      if(p.resolve(target).toLowerCase()===maaTarget.toLowerCase())return runMaa();
+    daily=require("./daily.cjs")({home,load,write,send,logDir:test?null:layout.logs,report:alerts.post,run:(target,due)=>{
+      if(p.resolve(target).toLowerCase()===maaTarget.toLowerCase())return runMaa(due);
       if(/\.ps1$/i.test(target))return start("powershell.exe",["-NoProfile","-File",target],p.dirname(target));
       return launch(target);
     }});
@@ -909,6 +973,7 @@ else {
       if(id?.startsWith("."))return;
       if(!id||id.toLowerCase()==="maa"){
         if(id==="maa"&&!checkingMaa&&maaAuth.unchanged(registry.maa,String(file).slice(4)))return;
+        if(id==="maa"&&allowed.maa){recheckMaa();return}
         invalidateMaa();
       }
       if(id)appCache.delete(p.join(root,id).toLowerCase());

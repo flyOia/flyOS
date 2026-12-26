@@ -133,6 +133,8 @@ function stats(k,x){
 }
 const data=new Set(["app/data/Achievement.json","app/data/DepotData.json","app/data/OperBoxData.json","app/cache/etag.json","app/cache/last_modified.json"]);
 function kind(k){
+ const frame=/^app\/debug\/oper\/(20\d\d)\.(\d\d)\.(\d\d)-(?:[01]\d|2[0-3])\.[0-5]\d\.[0-5]\d\.\d{3}_raw\.png$/.exec(k);
+ if(frame&&day(frame.slice(1,4).join("-")))return "frame";
  if(/^app\/config\/gui(?:\.new)?\.json(?:\.bak)?$/.test(k))return "config";
  if(/^app\/debug\/(?:asst|gui|pending-update-applier)(?:\.bak)?\.log$/.test(k))return "log";
  if(data.has(k))return "stats";
@@ -142,17 +144,66 @@ function kind(k){
  }
  return "";
 }
+// Only recognized runtime data can wait for a transient metadata failure.
+// The loader still verifies every protected file before permitting a wait.
+class RuntimeWrite extends Error {}
+const transientIO = new Set(["EBUSY","EACCES","EPERM","EAGAIN","EINTR","ENOENT"]);
+const runtimeData = type => ["frame","stats","daily","log"].includes(type);
+function metadata(file, k) {
+  try { return fs.lstatSync(file,{bigint:true}); }
+  catch (err) {
+    if (!transientIO.has(err.code) || !runtimeData(kind(k))) throw err;
+    throw Object.assign(new RuntimeWrite(k+" · 运行文件属性暂不可读"), {relative:k, code:err.code});
+  }
+}
+
+// No protected projection can be trusted until the whole configuration
+// parses. Never treat this error as a validated runtime data exception.
+class ConfigWrite extends Error {}
+const pngHeader=Buffer.from("89504e470d0a1a0a0000000d49484452","hex");
+function incomplete(type,raw){
+ if(type==="frame"){
+   if(!pngHeader.subarray(0,raw.length).equals(raw.subarray(0,pngHeader.length)))return false;
+   // A complete IEND chunk, even one with a bad CRC or trailing bytes,
+   // indicates a malformed file rather than a frame still being produced.
+   for(let offset=8,i=0;i<2048;i++){
+     if(raw.length<offset+12)return true;
+     const end=offset+12+raw.readUInt32BE(offset);
+     if(end>8388608)return false;
+     if(end>raw.length)return true;
+     if(raw.toString("latin1",offset+4,offset+8)==="IEND")return false;
+     offset=end;
+   }
+   return false;
+ }
+ return false;
+}
 function validate(f,k,type,st){
  if(type==="log")return null;
+ const runtime=runtimeData(type);
+ let raw,changed=false;
  try{
-   check(st.size>0&&st.size<=8388608);
-   const raw=fs.readFileSync(f);
+   check(st.size<=8388608);
+   raw=fs.readFileSync(f);
+   check(raw.length>0&&raw.length<=8388608);
    let result;
-   if(type==="config")result=crypto.createHash("sha256").update(project(raw,k.includes("gui.new."))).digest();
+   if(type==="frame")require("./maa-png.cjs").validateFrame(raw);
+   else if(type==="config")result=crypto.createHash("sha256").update(project(raw,k.includes("gui.new."))).digest();
    else {const {root}=parse(raw);if(type==="daily")daily(root);else stats(k,root)}
-   const after=fs.lstatSync(f,{bigint:true});
-   check(after.isFile()&&after.size===st.size&&after.ino===st.ino&&after.mtimeNs===st.mtimeNs&&after.ctimeNs===st.ctimeNs);
+   const after=metadata(f,k);
+   check(after.isFile()&&after.nlink===1n);
+   changed=after.size!==st.size||after.ino!==st.ino||after.mtimeNs!==st.mtimeNs||after.ctimeNs!==st.ctimeNs;
+   check(!changed);
    return result||null;
- }catch{throw Error(k+" · JSON 不完整、含歧义或状态结构不符")}
+ }catch(err){
+   if(err instanceof RuntimeWrite)throw err;
+   const message=k+(type==="frame"?" · 调试 PNG 无效、超限或写入中":" · JSON 不完整、含歧义或状态结构不符");
+   if(type==="config"&&(changed||raw?.length===0||err.code==="EBUSY"))
+     throw Object.assign(new ConfigWrite(message),{relative:k});
+   if(runtime&&(changed||raw?.length===0||transientIO.has(err.code)||
+       raw&&raw.length<=8388608&&incomplete(type,raw)))throw Object.assign(new RuntimeWrite(message),{relative:k});
+   throw Error(message);
+ }
 }
-module.exports={parse,kind,validate,project};
+module.exports={parse,kind,validate,project,metadata,isRuntimePending:err=>err instanceof RuntimeWrite,
+ isConfigPending:err=>err instanceof ConfigWrite};

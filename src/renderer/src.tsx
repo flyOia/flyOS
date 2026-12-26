@@ -624,13 +624,13 @@ function Desk({ boot }) {
                   插件拥有当前账户的文件和网络访问权限。
                 </small>
                 {plugins.map((p) => (
-                  <React.Fragment key={p.id}><button disabled={!!p.invalid} onClick={() => call("toggle", p.id)}>
+                  <React.Fragment key={p.id}><button disabled={!!p.invalid || !!p.runtimePending} onClick={() => call("toggle", p.id)}>
                     <Blocks />
                     {p.name}
                     <small>
                       {p.aiQuota?"首页插件":p.quotaSource?"额度数据源":p.source} · {p.version}
                     </small>
-                    {p.active ? "停用" : p.invalid ? "校验失败" : p.problem ? "重新授权" : "启用"}
+                    {p.runtimePending ? "复核中" : p.active ? "停用" : p.invalid ? "校验失败" : p.problem ? "重新授权" : "启用"}
                   </button>
                   {p.id === "flyos-mobile" && p.active && (
                     <button className="pluginOption" onClick={() => modal("mobile")}>
