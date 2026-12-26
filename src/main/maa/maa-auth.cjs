@@ -56,7 +56,8 @@ function review(read, {grant, baseline, wait, busy, version, paused = false, now
     const problem = data && error.parts && grant && !matching && !paused
       ? reason({digest:error.protectedDigest,parts:error.parts},grant,baseline)
       : "MAA · " + describe(error);
-    return {wait, plugin:{...blocked, version:"未通过校验", invalid:true, problem}};
+    // Only an expired runtime write retains a wait record on this failure path.
+    return {wait, plugin:{...blocked, version:"未通过校验", invalid:true, runtimeTimedOut:!!wait, problem}};
   }
 }
 

@@ -39,7 +39,8 @@ function summary({ id, title, source, status, step, started, submitted, ended, d
 // MaaCore options. Daily, mobile and manual rounds all enter this FIFO.
 function createQueue({ layout, remote, reports, initialState, sandbox = false, allowed, recheck = allowed, digest = () => null,
   itemReview = () => require("./maa-items.cjs").verify.pending?.(),
-  runtimePending = () => false, pendingApproval = () => null, generation = () => 0,
+  runtimePending = () => false, runtimeTimedOut = () => false,
+  pendingApproval = () => null, generation = () => 0,
   isCurrent = () => true, reportsRestored = () => {}, changed = () => {},
   runner = sandbox ? simulated() : windows({ layout, remote, reports }) }) {
   const dir = path.join(layout.plugins, "maa", "app");
@@ -414,7 +415,13 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
         const pending = () => generation() === job.generation && approved &&
           (pendingApproval() === approved || (digest() === approved && runtimePending()));
         for (const ms of [100, 200, 400, 800, 1500]) {
-          if (signal.aborted || writeFault || !pending()) return false;
+          if (signal.aborted || writeFault) return false;
+          if (!pending()) {
+            // The host's earlier deadline may have invalidated this grant
+            // before our delay elapsed. Preserve the cause, never retry it.
+            timedOut = runtimeTimedOut(approved);
+            return false;
+          }
           progress(pendingApproval() ? "等待重新读取插件授权" : "等待 MAA 运行文件完成写入");
           const remaining = deadline - performance.now();
           if (remaining <= 0) break;
@@ -423,7 +430,7 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
           if (performance.now() > deadline) break;
           if (verified()) { progress(previous); return true; }
         }
-        timedOut = !!pending();
+        timedOut = !!pending() || runtimeTimedOut(approved);
         return false;
       }
       try {

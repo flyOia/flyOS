@@ -835,6 +835,8 @@ function createMaaQueue(initialState){
     sandbox,allowed:()=>maaQueue===instance&&!!enabled(registry.maa),digest:()=>allowed.maa,generation:()=>maaGeneration,
     pendingApproval:()=>maaQueue===instance&&approvalState==="unknown"&&approvalTimer&&!quitting?interruptedGrant:null,
     itemReview:()=>registry.maa?.verifyingItems?require("./maa/maa-items.cjs").verify.pending?.():null,
+    runtimeTimedOut:grant=>maaQueue===instance && !!grant && grant===allowed.maa &&
+      grant===maaWriteStarted?.grant && !!registry.maa?.runtimeTimedOut && !paused.has("maa") && !quitting,
     runtimePending:()=>!!(maaQueue===instance&&registry.maa?.runtimePending&&allowed.maa&&!paused.has("maa")&&!quitting),
     isCurrent:()=>maaQueue===instance&&!quitting,
     reportsRestored:()=>resumeReports(instance,true),

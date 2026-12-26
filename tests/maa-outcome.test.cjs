@@ -139,23 +139,27 @@ test("下一项入队写入尚未完成时，当前轮的执行结果已经落�
   const q=createQueue({layout:layout(home),remote:{},allowed:()=>true,
     runner:{async run(){runs++;ready.resolve();await done.promise;return {state:"success"}}}});
   const first=await q.submit({daily:true});await ready.promise;
-  let failed=false;
+  let failed=false, state;
   const rename=fs.renameSync;
   t.mock.method(fs,"renameSync",(from,to)=>{
-    if(!failed&&to===path.join(home,"maa-queue.json")){
-      failed=true;throw Object.assign(Error("busy"),{code:"EBUSY"});
+    if(to===path.join(home,"maa-queue.json")){
+      if(!failed){
+        failed=true;throw Object.assign(Error("busy"),{code:"EBUSY"});
+      }
+      // Observe the durable result just before the next admission commits.
+      // A delayed setImmediate may run after both rounds have already finished.
+      const candidate=JSON.parse(fs.readFileSync(from,"utf8"));
+      if(!state && candidate.pending.some(r=>r.id!==first.id))state=read(home);
     }
     return rename(from,to);
   });
   const second=q.submit({daily:true},{source:"定时"});
   done.resolve();
-  await new Promise(setImmediate);
-  assert.ok(failed);
-  const state=read(home);
+  await second;await q.stop("drain");
+  assert.ok(failed && state);
   assert.equal(state.history[0].id,first.id);
   assert.equal(state.history[0].status,"成功");
   assert.ok(!state.pending.some(r=>r.id===first.id));
-  await second;await q.stop("drain");
   assert.equal(runs,2);
 });
 

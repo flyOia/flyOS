@@ -279,6 +279,24 @@ test("写入期间到点仍占位，停止等待不下发，残缺和危险文�
   assert.equal(f.exec("enabled(registry.maa)"),false);
 });
 
+test("宿主先于队列判定截图复核超时，仍显示真实原因且不下发",async t=>{
+  let launches=0;
+  const f=queueFixture(t,async()=>{launches++;return {state:"success"}});
+  f.partial();
+  await f.ctx.runMaa("定时");
+  await f.waiting();
+  // The host timer starts before the queued round starts its own wait.
+  assert.equal(f.exec("maaWriteStarted.at-=4000;recheckMaa()"),false);
+  await f.queue.stop("drain");
+  const [row]=f.queue.snapshot().history;
+  assert.equal(row.status,"失败");
+  assert.match(row.detail,/复核超时/);
+  f.complete();
+  assert.ok(f.exec("recheckMaa()"));
+  assert.equal(launches,0);
+  assert.equal(f.queue.busy(),false);
+});
+
 test("截图一直不完整会限时失败，晚到的数据不会重发这一轮",async t=>{
   let calls=0;
   const f=queueFixture(t,async()=>{calls++;return {state:"success"}});
