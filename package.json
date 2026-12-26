@@ -21,7 +21,8 @@
     "test:mobile": "node --test tests/mobile-*.test.cjs",
     "posttest": "node --test tests/maa-recheck.test.cjs tests/maa-cache.test.cjs",
     "plugin:install": "node scripts/local-plugin.cjs",
-    "test": "npm run check && npm run check:plugins && npm run check:mobile && npm run test:persistence && npm run test:update && npm run test:validation && npm run test:integration && npm run test:mobile && node --test tests/profile-storage.test.cjs && node scripts/check-plugin.cjs examples/hello --sample && node scripts/check-plugin.cjs examples/disk-free --sample && npm run build"
+    "test": "npm run check && npm run check:plugins && npm run check:mobile && npm run test:persistence && npm run test:update && npm run test:validation && npm run test:integration && npm run test:mobile && node --test tests/profile-storage.test.cjs && node scripts/check-plugin.cjs examples/hello --sample && node scripts/check-plugin.cjs examples/disk-free --sample && npm run test:desktop && npm run build",
+    "test:desktop": "node --test tests/desktop.test.cjs tests/daily.test.cjs"
   },
   "devDependencies": {
     "@resvg/resvg-js": "^2.6.2",

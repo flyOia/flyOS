@@ -24,6 +24,14 @@ fs.mkdirSync(app, { recursive: true });
 // Package only runtime files. Keep development plugins and credentials outside the bundle.
 const files = [
   "package.json",
+  "src/main/profile.cjs",
+  "src/main/permissions.cjs",
+  "src/main/tasks.cjs",
+  "src/main/app-icon.cjs",
+  "src/main/codex-notice.cjs",
+  "src/main/codex-complete.py",
+  "src/main/devkit/fixtures.cjs",
+
   "icon.png",
   "LICENSE",
   "assets/qrcode-generator-LICENSE.txt",

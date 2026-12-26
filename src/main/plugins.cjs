@@ -64,6 +64,22 @@ function digestFiles(dir,all,manifest){
   // Record the bytes actually covered by desktop approval. The mobile service
   // checks these hashes before caching any independently read web resources.
   const mobileHashes=new Map();
+  // The native bridge is tied to host code and the desktop contract. Mobile
+  // resources are approved separately by the *full* digest and device grant.
+  const native = ["charger-monitor","flclash","ai-quota"].includes(manifest.id)
+    && !manifest.application && !ignored.size ? hash() : null;
+  function recordDigest(k,digest){
+    const rel=k.split(p.sep).join("/");
+    if(rel.startsWith("mobile/"))mobileHashes.set(k,digest.toString("hex"));
+    if(!native || rel==="mobile/manifest.json" ||
+        /^mobile\/public\/.+\.(html|css|js|png|webp|jpe?g)$/.test(rel))return;
+    native.update(JSON.stringify(rel));
+    // Version bumps alone do not change the service or the desktop contract.
+    if(rel==="manifest.json"){
+      const {version,...contract}=manifest;
+      native.update(hash().update(JSON.stringify(contract)).digest());
+    }else native.update(digest);
+  }
   let size=0, unfinished;
   // A partial package never enters the cache. Continue hashing protected
   // files so a changed script takes precedence over a busy runtime file.
@@ -102,7 +118,13 @@ function digestFiles(dir,all,manifest){
           continue;
         }
         const sig=validateState(f,rel,rule,st);
-        if(!sig){ignored.add(k);continue}
+        // A newly rotated backup is redundant only when its protected
+        // content exactly matches the validated primary configuration.
+        if(!sig||(rule==="config"&&rel.endsWith(".bak")&&
+            parts[rel.slice(0,-4)]===sig.toString("hex"))){
+          ignored.add(k);
+          continue;
+        }
         parts[rel]=sig.toString("hex");
         h.update(JSON.stringify([rel,"state-v2"])).update(sig);
         continue;
@@ -112,9 +134,9 @@ function digestFiles(dir,all,manifest){
     h.update(JSON.stringify([strict?k.split(p.sep).join("/"):k,Number(st.size)]));
     const mobile=k.startsWith("mobile"+p.sep);
     if(!layered){
-      const copyHash=mobile?hash():null;
+      const copyHash=mobile||native?hash():null;
       feed(h,f,st,copyHash);
-      if(mobile)mobileHashes.set(k,copyHash.digest("hex"));
+      if(copyHash)recordDigest(k,copyHash.digest());
       continue;
     }
     const stamp=fingerprint(st);
@@ -125,7 +147,7 @@ function digestFiles(dir,all,manifest){
     }
     if(strict)parts[k.split(p.sep).join("/")]=record.digest.toString("hex");
     next.set(k,record);
-    if(mobile)mobileHashes.set(k,record.digest.toString("hex"));
+    if(mobile||native)recordDigest(k,record.digest);
     h.update(record.digest);
   }
   if(unfinished){
@@ -138,7 +160,7 @@ function digestFiles(dir,all,manifest){
     fileCache.set(key,next);
     if(fileCache.size>32)fileCache.delete(fileCache.keys().next().value);
   }else fileCache.delete(key);
-  return {digest:h.digest("hex"),size,layered,ignored,parts,mobileHashes};
+  return {digest:h.digest("hex"),nativeDigest:native?.digest("hex"),size,layered,ignored,parts,mobileHashes};
 }
 function local(url) {
   const u = new URL(url);
@@ -161,7 +183,7 @@ function read(dir) {
   }
   const all=files(dir,"",[],strict),index=new Set(all);
   if(!index.has("manifest.json"))throw Error("缺少 manifest.json");
-  const {digest,size,layered,ignored,parts,mobileHashes}=digestFiles(dir,all,m);
+  const {digest,nativeDigest,size,layered,ignored,parts,mobileHashes}=digestFiles(dir,all,m);
   if(raw!==inline(p.join(dir,"manifest.json"),"utf8"))throw Error("插件清单正在更新");
   const file = (k) => {
     if (typeof k !== "string" || p.isAbsolute(k) || /[:\x00]/.test(k) || (strict && (k.includes("\\") || k.split("/").some(v=>!v||v==="."||v==="..") || policy.kind(k))) || !index.has(p.normalize(k)) || ignored.has(p.normalize(k)) || k.split(/[\\/]/).includes(".."))
@@ -238,7 +260,7 @@ function read(dir) {
     id: m.id,
     name: m.name,
     version: String(m.version || "1"),
-    digest, size, layered, parts, mobileHashes, runtimeFiles:[...ignored],
+    digest, nativeDigest, size, layered, parts, mobileHashes, runtimeFiles:[...ignored],
     icon,
     widgets,
     provider: a,
@@ -337,4 +359,8 @@ function copyChecked(dir,root){
   return {id:a.id,digest:a.digest};
 }
 if(!isMainThread && workerData?.job==="import")parentPort.postMessage(copyChecked(workerData.dir,workerData.root));
-module.exports={read,sample,normalizeSample,importDirectory,LIMITS};
+function sampleError(id,data){
+  if(!data)return null;
+  return normalizeSample(id,data)?.error || (id==="maa" && data.maa?.error) || null;
+}
+module.exports={read,sample,normalizeSample,sampleError,importDirectory,LIMITS};
