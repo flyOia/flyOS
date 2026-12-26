@@ -67,6 +67,7 @@ const files = [
   "src/main/mobile.cjs",
   "src/main/notepad.cjs",
   "src/main/plugin-services.cjs",
+  "src/main/plugin-update.cjs",
   "src/main/plugins.cjs",
   "src/main/preload.cjs",
   "src/main/quick-launch.cjs",
