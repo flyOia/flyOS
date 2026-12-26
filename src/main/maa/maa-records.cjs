@@ -9,22 +9,26 @@ function tail(file,limit=1024*1024,offset=0){
    return buf.subarray(0,fs.readSync(fd,buf,0,buf.length,begin)).toString("utf8")
  }catch{return ""}finally{if(fd!==undefined)fs.closeSync(fd)}
 }
-function folder(){
+function folder(layout){
  const valid=d=>['MAA.exe','MaaCore.dll','config/gui.new.json','resource/config.json'].every(f=>fs.existsSync(path.join(d,f)))
- const root=[process.env.FLYOS_ROOT,path.resolve(__dirname,'..'),path.resolve(__dirname,'../../..')].find(d=>d&&fs.existsSync(path.join(d,'flyos.layout.json')))
+ if(layout?.plugins){
+   const app=path.join(layout.plugins,'maa','app')
+   return valid(app)?app:null
+ }
+ const root=process.env.FLYOS_ROOT||[path.resolve(__dirname,'..'),path.resolve(__dirname,'../../..')].find(d=>d&&fs.existsSync(path.join(d,'flyos.layout.json')))
  if(!root)return null
- const local=path.join(root,'plugins','maa','app')
+ const local=path.join(process.env.FLYOS_MAA_PLUGIN||path.join(root,'plugins','maa'),'app')
  return valid(local)?local:null
 }
-function config(){
+function config(layout){
  try{
-  const dir=folder()
+  const dir=folder(layout)
   const c=JSON.parse(fs.readFileSync(path.join(dir,"config/gui.new.json"),"utf8").replace(/^\uFEFF/,""))
   return c.Configurations[c.Current].TaskQueue
  }catch{return null}
 }
-function plans(){
- const t=config()
+function plans(layout){
+ const t=config(layout)
  if(!t)return null
  const days=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday']
  return t.filter(x=>x.TaskType==="Fight").map(x=>({
@@ -33,9 +37,9 @@ function plans(){
  }))
 }
 const pad=n=>String(n).padStart(2,"0")
-function records(text,now=new Date()){
+function parseRuns(lines,now,keepLogs){
  let r,rows=[]
- for(const line of text.split(/\r?\n/)){
+ for(const line of lines){
   const m=/^(\d\d-\d\d) (\d\d:\d\d:\d\d) (.+)$/.exec(line)
   if(!m)continue
   const [,md,clock,msg]=m
@@ -44,8 +48,9 @@ function records(text,now=new Date()){
   const stamp=year+"-"+md+"T"+clock
   if(msg.startsWith("已读取勾选")||(!r&&msg.startsWith("未完成 ·"))){
    r={id:stamp,date:stamp.slice(0,10),start:clock,steps:[],stages:[],skips:0,recruits:0,sanity:null,logs:[],state:"未确认",verified:false}
-   rows.unshift(r)
+   rows.push(r)
   }
+  if(msg.startsWith("本轮自选"))r=null
   if(!r)continue
   const pid=/^已连接原版 MAA · PID (\d+)$/.exec(msg)
   if(pid)r.pid=pid[1]
@@ -53,8 +58,10 @@ function records(text,now=new Date()){
     r.end=clock
     r.seconds=Math.max(0,(Date.parse(stamp)-Date.parse(r.id))/1000)
   }
-  const safe=msg.replace(/https?:\/\/\S+/g,"[链接]").replace(/任务Id:.+$/i,"").replace(/[,，]$/,'').replace(/[a-f0-9-]{32,}/gi,"…").slice(0,220)
-  r.logs.push(clock+" "+safe)
+  if(keepLogs){
+    const safe=msg.replace(/https?:\/\/\S+/g,"[链接]").replace(/任务Id:.+$/i,"").replace(/[,，]$/,'').replace(/[a-f0-9-]{32,}/gi,"…").slice(0,220)
+    r.logs.push(clock+" "+safe)
+  }
   const event=/^(开始|完成)任务[:：]\s*(.+)/.exec(msg)
   if(event){
     const [,op,name]=event
@@ -71,7 +78,12 @@ function records(text,now=new Date()){
   const stage=/^([A-Za-z0-9-]+) 掉落统计/.exec(msg)?.[1]
   if(stage&&!r.stages.includes(stage))r.stages.push(stage)
   if(msg.includes("已收到 MAA 远程回执"))r.verified=true
-  if(msg.startsWith("队列结果未确认")){r.verified=false;r=null;continue}
+  if(msg.startsWith("队列结果未确认")){
+    r.verified=false
+    r.state="未确认"
+    r=null
+    continue
+  }
   const outcome=/^执行结果 · (\d+(?:\.\d+)?) · (已完成|有报错)$/.exec(msg)
   if(outcome&&r.verified&&!r.roundId){
     r.roundId="daily:"+Number(outcome[1])
@@ -90,9 +102,68 @@ function records(text,now=new Date()){
     r=null
   }
  }
- return rows.slice(0,30).map(x=>({...x,logs:x.logs.slice(-300)}))
+ return rows.reverse()
 }
-let itemCache,iconCache=new Map()
+function records(text,now=new Date()){
+ return parseRuns(text.split(/\r?\n/),now,true).slice(0,30).map(x=>({...x,logs:x.logs.slice(-300)}))
+}
+
+// The desktop page is deliberately small. Recovery has to find the original
+// receipt even after it leaves the page or the last MiB of the log. Stream
+// one stable file snapshot and keep only structured evidence, not log text.
+const recoveryCache=new WeakMap()
+function* dailyLines(fd,size){
+ const buf=Buffer.alloc(128*1024)
+ const decoder=new (require("node:string_decoder").StringDecoder)("utf8")
+ let prefix=""
+ for(let at=0;at<size;){
+   const n=fs.readSync(fd,buf,0,Math.min(size-at,buf.length),at)
+   if(!n)throw Error("日常日志读取中断")
+   at+=n
+   const lines=(prefix+decoder.write(buf.subarray(0,n))).split(/\r?\n/)
+   prefix=lines.pop()
+   if(prefix.length>1024*1024)throw Error("日常日志行过长")
+   yield* lines
+ }
+ prefix+=decoder.end()
+ if(prefix)yield prefix
+}
+function recoveryRuns(layout){
+ const file=path.join(layout.logs,"maa","daily.log")
+ const now=new Date()
+ const signature=st=>[st.dev,st.ino,st.size,st.mtimeNs,st.ctimeNs,now.toDateString()].join("/")
+ let fd
+ try{
+   const st=fs.lstatSync(file,{bigint:true,throwIfNoEntry:false})
+   if(!st||!st.isFile()||st.nlink!==1n)return []
+   const key=signature(st),prior=recoveryCache.get(layout)
+   if(prior?.key===key)return prior.rows
+   fd=fs.openSync(file,"r")
+   if(signature(fs.fstatSync(fd,{bigint:true}))!==key)throw Error("日常日志已变化")
+   const rows=parseRuns(dailyLines(fd,Number(st.size)),now,false)
+   if(signature(fs.lstatSync(file,{bigint:true}))!==key)throw Error("日常日志已变化")
+   recoveryCache.set(layout,{key,rows})
+   return rows
+ }finally{if(fd!==undefined)fs.closeSync(fd)}
+}
+function legacyRun(layout,id){
+ const matches=recoveryRuns(layout).filter(run=>run.roundId===id)
+ if(matches.length!==1||!matches[0].verified)return null
+ return {...matches[0],day:reportDate(matches[0])}
+}
+// Equal-sized updates can share timestamps on Windows. Use the file
+// identity to detect a replacement during a read, never as a content key.
+let itemCache
+function resourceBytes(file,limit){
+ const before=fs.lstatSync(file,{bigint:true})
+ if(!before.isFile()||before.nlink!==1n||before.size>limit)throw Error("物品资源无效")
+ const bytes=fs.readFileSync(file)
+ const after=fs.lstatSync(file,{bigint:true})
+ if(!after.isFile()||after.nlink!==1n||BigInt(bytes.length)!==before.size||
+    ["dev","ino","size","mtimeNs","ctimeNs"].some(key=>before[key]!==after[key]))
+   throw Error("物品资源正在更新")
+ return bytes
+}
 function getItem(dir,id,images=true){
  if(!/^[a-z0-9_-]{1,96}$/i.test(id))return {id:"?",name:"未知物品"}
  const item=itemCache?.data[id]
@@ -100,20 +171,17 @@ function getItem(dir,id,images=true){
  const filename=item?.icon||id+'.png'
  if(images&&/^[a-z0-9_-]+\.png$/i.test(filename)){
    const file=path.join(dir,'resource','template','items',filename)
-   try{
-     if(!iconCache.has(file)&&fs.statSync(file).size<160000){
-       if(iconCache.size>180)iconCache.clear()
-       iconCache.set(file,fs.readFileSync(file).toString('base64'))
-     }
-     icon=iconCache.get(file)
-   }catch{}
+   try{icon=resourceBytes(file,160000).toString("base64")}catch{}
  }
  return {id,name:String(item?.name||id).slice(0,32),icon}
 }
 function loadItems(dir){
  try{
-   const f=path.join(dir,'resource','item_index.json'),key=f+fs.statSync(f).mtimeMs
-   if(itemCache?.key!==key){iconCache.clear();itemCache={key,data:JSON.parse(fs.readFileSync(f,'utf8').replace(/^\uFEFF/,''))}}
+   const bytes=resourceBytes(path.join(dir,'resource','item_index.json'),1024*1024)
+   if(!itemCache?.bytes.equals(bytes)){
+     const data=JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/,''))
+     itemCache={bytes,data}
+   }
  }catch{itemCache=null}
 }
 function readReport(dir,date){
@@ -134,9 +202,17 @@ function readReport(dir,date){
    return {sessions,reportStatus:sessions.length?"ready":"empty"}
  }catch{return {reportStatus:"invalid"}}
 }
-function dayLoot(dir,date,images=true){
+function dayLoot(dir,date,images=true,unconfirmed=[]){
  const {sessions,reportStatus}=readReport(dir,date)
- const result=totalLoot(dir,date,sessions||[],images)
+ // An independent GUI session is valid on its own. A session overlapping
+ // an unresolved daily run cannot be attributed safely or split by time.
+ const kept=unconfirmed.length?(sessions||[]).filter(row=>{
+   if(!row.startTime)return !unconfirmed.some(run=>reportDate({id:run.started})<=date&&date<=reportDate({id:run.ended}))
+   const start=Date.parse(row.startTime),end=Date.parse(row.endTime)
+   return !unconfirmed.some(run=>start<run.ended&&end>run.started)
+ }):sessions||[]
+ const result=totalLoot(dir,date,kept,images)
+ result.excludedSessions=(sessions?.length||0)-kept.length
  if(reportStatus==="unavailable"||reportStatus==="invalid")
    Object.assign(result,{unconfirmed:true,count:null,sanity:null,medicine:null,stones:null})
  return {...result,reportStatus}
@@ -168,6 +244,41 @@ function reportDate(r){
  return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())
 }
 
+function withinRound(run,round){
+ const start=Date.parse(run.id)
+ return start>=Math.floor(round.started/1000)*1000&&start+run.seconds*1000<=round.ended
+}
+// A GUI report spans the game day, whereas a notification describes one
+// queue round. Never allocate part of a session, or substitute a day total.
+function roundLoot(layout,run,window=run.window){
+ const dir=folder(layout)
+ const start=window?.started??Date.parse(run.id)
+ // Legacy daily.log timestamps only resolve to whole seconds.
+ const end=window?.ended??(start+run.seconds*1000+999)
+ const missing=()=>({...totalLoot(null,run.day,[],false),unconfirmed:true})
+ if(run.queueUnconfirmed||!dir||!Number.isFinite(start)||!Number.isFinite(end)||end<=start||end-start>2*86400000)return missing()
+ const first=reportDate({id:start}),last=reportDate({id:end})
+ const sessions=[]
+ const stamp=value=>typeof value==="string"&&/(?:Z|[+-]\d\d:\d\d)$/.test(value)?Date.parse(value):NaN
+ for(let day=first;day<=last;day=new Date(Date.parse(day+"T00:00:00Z")+86400000).toISOString().slice(0,10)){
+   const {sessions:rows}=readReport(dir,day)
+   if(!rows)return missing()
+   for(const session of rows){
+     const from=stamp(session?.startTime),to=stamp(session?.endTime)
+     if(!Number.isFinite(from)||!Number.isFinite(to)||to<from)return missing()
+     if(to<=start||from>=end)continue
+     if(from<start||to>end||typeof session.stage!=="string"||!Number.isSafeInteger(session.times)||
+       !Number.isSafeInteger(session.sanity)||!session.drops||typeof session.drops!=="object")return missing()
+     sessions.push(session)
+   }
+ }
+ if(!sessions.length)return missing()
+ const result=totalLoot(dir,first,sessions,true)
+ const depot=gains(ledger(layout),last,dir)
+ if(depot&&depot.to>=start&&depot.to<=end)result.depot=depot
+ return result
+}
+
 // Only compare completed scans on adjacent game days. Never treat a missing
 // item as zero, or add a net change to the corresponding combat drop.
 function openLedger(layout){
@@ -181,10 +292,46 @@ function openLedger(layout){
 function ledger(layout){
  try{return openLedger(layout).value ?? {}}catch{return {}}
 }
-function harvest(layout,r,dir=folder()){
- if(!dir||!r?.verified||(!r.closed&&r.state!=='已完成')||!r.pid||!r.steps.some(s=>s.end&&/仓库识别/.test(s.name)))return false
- const start=Date.parse(r.id),end=start+r.seconds*1000+1500
- const valid=at=>at>=start&&at<end&&reportDate({id:at})===r.day
+const scanned=r=>r.steps?.some(s=>s.end&&/仓库识别/.test(s.name))
+function scanWindow(run,at){
+ const start=Date.parse(run.id)
+ return at>=start&&at<start+run.seconds*1000+1500&&reportDate({id:at})===run.day
+}
+// A receipt can survive expiry or cancellation of push notifications. Recover
+// only an independently verified, unique daily run. A newer scan always wins.
+function reconcileDepot(layout){
+ const dir=folder(layout)
+ if(!dir)return
+ const runs=recoveryRuns(layout)
+ if(!runs.some(scanned))return
+ const days=openLedger(layout).value??{}
+ let history
+ const matches=(run,row)=>!run.roundId&&withinRound(run,row)
+ for(const source of runs){
+   if(!scanned(source)||!source.verified||!["已完成","有报错"].includes(source.state))continue
+   const r={...source,day:reportDate(source)}
+   const prior=days[r.day]?.at
+   if(prior>=Date.parse(r.id))continue
+   if(r.roundId){
+     const start=Number(r.roundId.slice(6))*1000
+     if(!Number.isFinite(start)||Math.abs(Date.parse(r.id)-start)>330000||
+        runs.filter(other=>other.roundId===r.roundId).length!==1)continue
+   }else{
+     if(!history)history=require("./queue-state.cjs").readState(path.join(layout.data("maa"),"maa-queue.json"))
+       ?.history.filter(row=>row.daily&&Number.isFinite(row.started)&&Number.isFinite(row.ended))||[]
+     const candidates=history.filter(row=>matches(r,row))
+     if(candidates.length!==1)continue
+     const [row]=candidates
+     if(row.status!==(r.state==="已完成"?"成功":"失败")||
+        runs.filter(run=>matches(run,row)).length!==1)continue
+     r.closed=row.closed
+   }
+   if(harvest(layout,r,dir))days[r.day]={at:Date.parse(r.id)}
+ }
+}
+function harvest(layout,r,dir=folder(layout)){
+ if(!dir||!r?.verified||(!r.closed&&r.state!=='已完成')||!r.pid||!scanned(r))return false
+ const valid=at=>scanWindow(r,at)
  let scan
  // MAA may keep DepotData.json in memory until the GUI exits.
  const lines=tail(path.join(dir,'debug','asst.log'),4*1024*1024).split(/\r?\n/)
@@ -216,7 +363,7 @@ function harvest(layout,r,dir=folder()){
  const days=snapshot.value??{}
  if(days[r.day]?.at>=scan.at)return false
  days[r.day]={at:scan.at,data}
- const keys=Object.keys(days).filter(k=>/^\d{4}-\d\d-\d\d$/.test(k)).sort().slice(-31)
+ const keys=Object.keys(days).filter(k=>/^\d{4}-\d\d-\d\d$/.test(k)).sort().slice(-400)
  snapshot.save(Object.fromEntries(keys.map(k=>[k,days[k]])))
  return true
 }
@@ -228,25 +375,54 @@ function gains(days,date,dir){
  for(const [id,n] of Object.entries(today.data)){
    const before=yesterday.data[id]
    if(!Number.isSafeInteger(n)||!Number.isSafeInteger(before)||n<=before)continue
-   const {name}=getItem(dir,id)
+   const {name}=getItem(dir,id,false)
    if(name!==id&&name!=='未知物品')items.push({name,qty:n-before})
  }
  return {from:yesterday.at,to:today.at,items}
 }
 
-function summary(layout){
- const runs=records(tail(path.join(layout.logs,"maa","daily.log")))
+function summary(layout,target){
+ const runs=target?recoveryRuns(layout)
+   .filter(run=>!run.roundId&&withinRound(run,target)).map(run=>({...run})):
+   records(tail(path.join(layout.logs,"maa","daily.log")))
  const events=tail(path.join(layout.logs,"scheduler.log"),65536).trim().split(/\r?\n/).filter(Boolean)
  const heartbeat=events.filter(x=>x.includes("调度心跳")).at(-1)?.slice(0,19)
- const dir=folder(),loot={},days=ledger(layout)
+ const dir=folder(layout),loot={},days=ledger(layout)
+ let rounds=[]
+ try{
+   rounds=require("./queue-state.cjs").parseQueue(fs.readFileSync(path.join(layout.data("maa"),"maa-queue.json")))
+     .history.filter(row=>row.daily&&row.started)
+ }catch{}
+ const unconfirmed=rounds.filter(row=>row.status==="未确认")
  for(const run of runs){
+   const matches=run.roundId?[]:rounds.filter(row=>withinRound(run,row))
+   if(target&&matches.length&&(matches.length!==1||matches[0].id!==target.id))return {runs:[]}
+   if(matches.some(row=>row.status==="未确认"))run.queueUnconfirmed=true
+   if(matches.length===1){
+     const [match]=matches
+     run.window={started:match.started,ended:match.ended}
+     run.closed=match.closed
+     run.closingNote=match.cleanup==="pending"?"模拟器收尾待确认":match.detail
+     run.report=match.report
+     if(run.verified&&run.state==="已完成"&&match.status==="成功"&&match.recruitment&&
+        runs.filter(other=>!other.roundId&&withinRound(other,match)).length===1)
+       run.recruitment=require("./maa-recruit.cjs").report(match.recruitment)
+   }
    run.day=reportDate(run)
+   if(scanned(run)){
+     const at=days[run.day]?.at
+     run.depotStatus=!run.verified||run.queueUnconfirmed?"本轮未确认":
+       scanWindow(run,at)?"已入库":at>Date.parse(run.id)?"当天已有更新记录":"尚未入库，请核对本轮扫描和历史文件"
+   }
    if(!loot[run.day]){
-     loot[run.day]=dayLoot(dir,run.day)
+     loot[run.day]=dayLoot(dir,run.day,true,unconfirmed)
      if(dir)loot[run.day].depot=gains(days,run.day,dir)
+     // React should refresh the preview even when only a name or icon changed.
+     loot[run.day].previewRevision=require("node:crypto").createHash("sha256")
+       .update(JSON.stringify(loot[run.day])).digest("hex")
    }
  }
- return {runs,heartbeat,plans:plans(),loot}
+ return {runs,heartbeat,plans:plans(layout),loot}
 }
 function begin(){
  try{
@@ -264,5 +440,76 @@ function outcome(start){
  if(rows.some(x=>/已停止/.test(x)))return "已停止"
  return ""
 }
-module.exports={summary,config,records,begin,outcome,dayLoot,reportDate,harvest,gains}
-
+// The queue is also a persistence boundary. Old or malformed worker
+// receipts must not contribute a subset of their fields to a later total.
+function validCombatStats(row,limits){
+ const count=n=>Number.isSafeInteger(n)&&n>=0&&n<=2147483647
+ const id=value=>typeof value==="string"&&/^[a-zA-Z0-9_-]{1,96}$/.test(value)
+ if(!row||!count(row.count)||!id(row.stage)||!row.count||
+    (row.sanity!==undefined&&row.sanity!==null&&!count(row.sanity))||
+    !count(row.medicine)||row.medicine>999||!count(row.stones)||row.stones>999||
+    !row.drops||typeof row.drops!=="object"||Array.isArray(row.drops)||
+    !Object.entries(row.drops).every(([k,v])=>id(k)&&count(v)))return false
+ return !limits||(row.stage===limits.stage&&row.count<=(limits.times??2147483647)&&
+   row.medicine<=limits.medicine&&row.stones<=limits.stone)
+}
+// The GUI writes one cumulative DailyReport per game day, independent of
+// how many queued runs finished. Read each file once. Direct MaaCore runs
+// use a separate data directory and provide per-round callback totals.
+function statistics(layout, history, period = "week", offset = 0, sandbox = false, now = Date.now()) {
+ if (!["week", "month"].includes(period) || !Number.isInteger(offset) || offset < 0 || offset > 52)
+   throw Error("统计日期无效")
+ const day = new Date(reportDate({id:now})+"T00:00:00Z")
+ if (period==="month") day.setUTCMonth(day.getUTCMonth()-offset,1)
+ else day.setUTCDate(day.getUTCDate()-(day.getUTCDay()+6)%7-7*offset)
+ const from = day.toISOString().slice(0,10)
+ if (period==="month") day.setUTCMonth(day.getUTCMonth()+1)
+ else day.setUTCDate(day.getUTCDate()+7)
+ const to = new Date(+day-86400000).toISOString().slice(0,10)
+ const dir = path.join(layout.plugins,"maa","app")
+ const depot = sandbox ? {} : ledger(layout)
+ const stages=new Map(), drops=new Map(), net=new Map(), results=new Map()
+ const unconfirmed=history.filter(row=>row.daily&&row.status==="未确认"&&Number.isFinite(row.started))
+ const stats = {from,to, period, count:0, seconds:0, medicine:0, stones:0, sanity:0, missingCost:false, days:0, scans:0,
+   guiCount:0,customCount:0,incompleteDays:[],excludedSessions:0,invalidRuns:0}
+ const add = (table,k,n) => {
+   if (typeof k==="string" && Number.isSafeInteger(n) && n>0) table.set(k,(table.get(k)||0)+n)
+ }
+ function total(row) {
+   for (const k of ["count","medicine","stones","sanity"]) {
+     if (Number.isSafeInteger(row[k]) && row[k]>=0) stats[k]+=row[k]
+   }
+   if (row.count && row.sanity==null) stats.missingCost=true
+ }
+ for (let t=Date.parse(from+"T00:00:00Z");t<+day&&!sandbox;t+=86400000) {
+   const date=new Date(t).toISOString().slice(0,10)
+   const loot=dayLoot(dir,date,false,unconfirmed)
+   if(loot.unconfirmed)stats.incompleteDays.push(date)
+   stats.excludedSessions+=loot.excludedSessions
+   if (loot.count) { stats.days++; stats.guiCount+=loot.count }
+   total(loot)
+   for (const row of loot.stages) add(stages,row.name,row.count)
+   for (const item of loot.items) add(drops,item.id,item.qty)
+   const delta=gains(depot,date,dir)
+   if (delta) stats.scans++
+   for (const item of delta?.items||[]) add(net,item.name,item.qty)
+ }
+ for (const run of history) {
+   const date=reportDate({id:run.started||run.submitted})
+   if (date<from||date>to) continue
+   add(results,run.status,1)
+   if (run.started && run.ended>=run.started) stats.seconds+=Math.round((run.ended-run.started)/1000)
+   // Older queues could persist counters even when callback ownership was unresolved.
+   if (!run.stats || run.status!=="成功" || (run.daily&&!sandbox)) continue
+   if (run.stats.stage==null&&run.stats.count===0) continue
+   if (!validCombatStats(run.stats)) { stats.invalidRuns++; continue }
+   stats.customCount+=run.stats.count
+   total(run.stats)
+   add(stages,run.stats.stage,run.stats.count)
+   for(const [id,qty] of Object.entries(run.stats.drops||{})) add(drops,id,qty)
+ }
+ const items = table => [...table].map(([name,qty])=>({name,qty})).sort((a,b)=>b.qty-a.qty)
+ return {...stats,stages:items(stages),net:items(net),results:items(results),
+   drops:items(drops).map(({name,qty})=>({qty,name:sandbox?(name==="30012"?"固源岩":name):getItem(dir,name,false).name}))}
+}
+module.exports={summary,legacyRun,reconcileDepot,config,records,begin,outcome,dayLoot,roundLoot,withinRound,reportDate,harvest,gains,statistics,validCombatStats}

@@ -1,4 +1,4 @@
-import os, json, time
+import os, json, time, math
 from pathlib import Path
 from datetime import datetime
 
@@ -26,14 +26,47 @@ def category(status):
         return '已完成'
     return '其他'
 
+def unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("作业快照字段重复")
+    return result
+
+
+def timestamp(value):
+    return type(value) in (int, float) and math.isfinite(value) and 0 <= value < 32503680000
+
+
+def snapshot():
+    try:
+        raw = (ROOT / 'snapshot.json').read_text(encoding='utf-8-sig')
+    except FileNotFoundError:
+        return None
+    data = json.loads(raw, object_pairs_hook=unique_fields)
+    if not isinstance(data, dict) or not timestamp(data.get("at")) or not isinstance(data.get("rows"), list):
+        raise ValueError("作业快照格式错误")
+    for row in data["rows"]:
+        if not isinstance(row, dict) or not all(isinstance(row.get(key), str) for key in ("status", "title")):
+            raise ValueError("作业条目无效")
+        if row.get("due") is not None and not timestamp(row["due"]):
+            raise ValueError("作业时间无效")
+    return data
+
+
 def sample():
     now = time.time()
-    d, s = read('snapshot.json'), read('sync.json')
+    try:
+        d = snapshot()
+    except (OSError, ValueError, OverflowError, RecursionError):
+        return {"error": "作业快照暂不可读，请检查同步状态"}
+    s = read('sync.json')
+    if not isinstance(s, dict) or not timestamp(s.get("at")) or not isinstance(s.get("message"), str):
+        s = {}
     message = s.get('message','') if 0 <= now-s.get('at',0) < 1100 else ''
     if not message:
         message = '快照 · 点「打开应用」同步'
-    if not d or 'rows' not in d:
-        return {'widgets':{'board':{'message':message},'pending':{'value':'—','note':message}}}
+    if d is None:
+        return {'widgets':{'board':{'message':message,'snapshotMissing':True},'pending':{'value':'—','note':message}}}
     rows = d['rows']
     for r in rows:
         r['group'] = category(r['status'])

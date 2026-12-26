@@ -1,9 +1,9 @@
 const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),https=require('node:https')
-const {randomBytes}=require('node:crypto')
-const {spawn}=require('node:child_process')
-const {summary,harvest}=require('./maa-records.cjs')
+const {randomBytes,createHash}=require('node:crypto')
 const {parse}=require('./maa-state.cjs')
+const {spawn}=require('node:child_process')
 const {createReportStore,unknown,cancelled,unregistered}=require('./maa-report-store.cjs')
+const {summary,harvest,reconcileDepot,roundLoot,legacyRun}=require('./maa-records.cjs')
 function program(file,args,stdin,timeout=12000,env={}){
  return new Promise((ok,fail)=>{
   const proc=spawn(file,args,{windowsHide:true,env:{...process.env,...env},stdio:['pipe','pipe','ignore']})
@@ -27,9 +27,11 @@ async function privateNetwork(){
  const output=await ps("$idx=@(Get-NetConnectionProfile | Where-Object {$_.NetworkCategory -eq 'Private' -and $_.IPv4Connectivity -ne 'Disconnected'} | ForEach-Object {$_.InterfaceIndex});Get-NetIPAddress -AddressFamily IPv4 | Where-Object {$idx -contains $_.InterfaceIndex -and $_.AddressState -eq 'Preferred' -and !$_.SkipAsSource} | ForEach-Object {Write-Output ($_.IPAddress+'/'+$_.PrefixLength)}")
  return output.toString().trim().split(/\s+/).map(x=>x.split('/')).filter(([ip,len])=>/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip)&&+len>=8&&+len<=30).map(([ip,prefix])=>({ip,prefix:+prefix}))[0]
 }
-function render(r){
- const {date,start,end,state,seconds,steps,stages,sanity,recruits,skips,closed,closingNote,loot}=r
- return program('python',['-B','-X','utf8',path.join(__dirname,'maa-poster.py')],JSON.stringify({date,start,end,state,seconds,steps,stages,sanity,recruits,skips,closed,closingNote,loot}))
+function posterInput({date,start,end,state,seconds,steps,stages,sanity,recruitment,skips,closed,closingNote,loot}){
+ return JSON.stringify({date,start,end,state,seconds,steps,stages,sanity,recruitment,skips,closed,closingNote,loot})
+}
+function render(r,input=posterInput(r)){
+ return program('python',['-B','-X','utf8',path.join(__dirname,'maa-poster.py')],input)
 }
 const number=addr=>addr.split('.').reduce((n,x)=>(n<<8)+Number(x),0)
 async function publish({ip,prefix},buf,lifetime=600000,onRead=()=>{},authorized=()=>true){
@@ -70,10 +72,11 @@ function post(json){
  })
 }
 function service(layout,remote,deps={}){
- const home=layout.data("maa"),keyfile=path.join(home,"bark.dpapi")
- const store=createReportStore(home),{load,save}=store
+ const home=layout.data('maa'),keyfile=path.join(home,'bark.dpapi')
+ const store=createReportStore(home)
+ const {load,save}=store
  const log=msg=>{try{fs.appendFileSync(path.join(layout.logs,'maa','bark.log'),new Date().toISOString()+' '+msg+'\n')}catch{}}
- let busy=false,cache
+ let busy=false,cache,pending
  const shares=new Map()
  let generation=0
  function discard(link){
@@ -92,26 +95,27 @@ function service(layout,remote,deps={}){
    try{return ticket===generation&&deps.authorized?.()!==false}
    catch{return false}
  }
- const prefs=(s=load())=>{
-   const last=s.last
+ const prefs=()=>{
+   const s=load(),last=s.last
    if(last?.status==="Bark 已接收 · 等待取图"){
      if(Date.now()-last.at>=(last.lifetime||600000))last.status="取图链接已过期 · 未检测到下载"
      else if(![...shares.values()].some(v=>v.at===last.at&&v.id===last.id))last.status="Bark 已接收 · 取图链接已关闭"
    }
-   return {auto:s.auto===true,hasKey:fs.existsSync(keyfile),last,busy}
+   return {auto:s.auto===true,recruitScan:s.recruitScan===true,hasKey:fs.existsSync(keyfile),last,busy}
  }
  const find=id=>{
-   const {runs,loot}=summary(layout)
+   const {runs}=summary(layout)
    const record=runs.find(r=>r.id===id)
    if(!record||record.state==='未确认')throw Error('尚无已结束的日常记录')
-   if(closing.has(record.roundId))record.closingNote="正在核实模拟器关闭结果"
-   return {...record,loot:loot[record.day]}
+   return {...record,loot:roundLoot(layout,record)}
  }
  const poster=async r=>{
-   const tag=r.id+r.end+r.state+r.closingNote+JSON.stringify([r.loot.items.map(x=>[x.id,x.qty]),r.loot.depot,r.loot.stages,r.loot.sanity,r.loot.reportStatus])
+   // Compare the exact render input, including names, icon bytes and receipts.
+   const input=posterInput(r)
+   const tag=createHash("sha256").update(input).digest("hex")
    if(cache?.tag!==tag){
     let bytes
-    try{bytes=await (deps.render||render)(r)}catch{throw Error("战报生成失败，请检查 Python、Pillow 与微软雅黑字体")}
+    try{bytes=await (deps.render?deps.render(r):render(r,input))}catch{throw Error("战报生成失败，请检查 Python、Pillow 与微软雅黑字体")}
     cache={tag,bytes}
    }
    return cache.bytes
@@ -126,7 +130,8 @@ function service(layout,remote,deps={}){
   if(screen&&!bytes)throw Error("截图已更换或过期，请重新截图")
   busy=true
   const lifetime=screen?600000:12*3600000
-  const entry={at:Date.now(),roundId:arg.roundId,kind:screen?'模拟器截图':'日常战报',id:arg.id,lifetime}
+  const entry={at:Date.now(),kind:screen?'模拟器截图':'日常战报',id:arg.id,lifetime}
+  if(arg.roundId)entry.roundId=arg.roundId
   let link,fetched=false
   try{
    let key
@@ -136,11 +141,12 @@ function service(layout,remote,deps={}){
    const earned=screen?'':loot.items.map(t=>t.name+' ×'+t.qty.toLocaleString('en-US')).join('、')
    const net=loot?.depot?.items.map(t=>t.name+' +'+t.qty.toLocaleString('en-US')).join('、')
    const brief=(s,max)=>s.length>max?s.slice(0,max).split('、').slice(0,-1).join('、')+'…（完整清单见 flyOS）':s
-   const body=screen?'MuMu 12 · 实例 0':(loot.unconfirmed?'MAA 日报暂不可读，作战和掉落未确认':earned?'作战掉落　'+brief(earned,360):'MAA 日报暂无可确认的作战掉落')+
-    (net?'\n仓库净增（含掉落）　'+brief(net,230):'')+'\n'+[
+   const body=screen?'MuMu 12 · 实例 0':(loot.unconfirmed?'本轮数据未确认，无法核对作战次数、消耗和掉落':earned?'本轮作战掉落　'+brief(earned,360):'本轮暂无可确认的作战掉落')+
+    (net?'\n仓库当日净增（含掉落）　'+brief(net,230):'')+'\n'+[
      r.date.slice(5)+' '+r.start.slice(0,5)+'–'+r.end.slice(0,5),
      Math.floor(r.seconds/60)+'分'+r.seconds%60+'秒',
-     loot.count?loot.stages.slice(0,5).map(t=>t.name+' ×'+t.count).join(' / '):'',loot.count?loot.sanity+' 理智':'',r.closingNote||(r.closed?'模拟器已关闭':'请检查运行日志')
+     loot.count?loot.stages.slice(0,5).map(t=>t.name+' ×'+t.count).join(' / '):'',loot.count?loot.sanity+' 理智':'',
+     loot.medicine?'用药 '+loot.medicine:'',loot.stones?'源石 '+loot.stones:'',r.closingNote||(r.closed?'模拟器已关闭':'请检查运行日志')
     ].filter(Boolean).join(' · ')
    let fallback='未找到专用局域网'
    try{
@@ -162,6 +168,7 @@ function service(layout,remote,deps={}){
    }catch{fallback='图片服务不可用'}
    if(screen&&!link)throw Error(fallback+'，未发送截图')
    const message={device_key:key,title,body,group:'明日方舟'}
+   if(r?.recruitment)message.body+="\n公开招募 · "+r.recruitment.lines.join("\n")
    if(screen)message.ttl=600
    else message.isArchive='1'
    if(link)message.image=link.url
@@ -170,10 +177,11 @@ function service(layout,remote,deps={}){
    if(!active()||(screen&&!remote.snapshot(arg.id))){
      throw Object.assign(Error("授权已变化或截图已过期，请重新操作"),{cancelled:true})
    }
-   if(arg.automatic){
-     const current=load()
-     if(arg.beforePost ? !arg.beforePost() : (!current.auto||current.autoCycle!==arg.cycle)){discard(link);return}
-     message.level='passive'
+   if(arg.automatic)message.level='passive'
+   const skip=arg.beforePost?.()
+   if(skip){
+    discard(link)
+    return skip
    }
    await (deps.post||post)(message)
    if(!link)entry.status="已发纯文字 · "+fallback
@@ -191,14 +199,97 @@ function service(layout,remote,deps={}){
    throw e
   }finally{busy=false}
  }
+ // Automatic queue notifications are claimed on disk before posting.
+ // A timeout after POST is ambiguous and must never cause an automatic resend.
+ let chain=Promise.resolve()
+ function dailyRecord(row){
+   if(!row.daily||!['成功','失败'].includes(row.status))return null
+   try{
+     const {runs}=summary(layout,row)
+     if(runs.length!==1)return null
+     const [entry]=runs
+     if(!entry.verified||entry.queueUnconfirmed||entry.state==="未确认")return null
+     const record={...entry,state:row.status==="成功"?"已完成":"有报错",closed:row.closed,
+       closingNote:row.detail||(row.cleanup==="none"?"未接管模拟器":"模拟器供下一轮复用")}
+     try{harvest(layout,record)}catch{log('本次仓库记录不可用')}
+     record.loot=roundLoot(layout,entry,row)
+     return record
+   }catch{log('本次仓库记录不可用');return null}
+ }
+ // Registration and final receipts are local transactions. The delivery
+ // chain serializes the one external operation and never retries it.
+ const active=new Map(), handingOff=new Set()
+ function enqueueRound(row,record,ticket){
+   if(active.has(row.id))return active.get(row.id)
+   const next=chain.then(()=>postRound(row,record,ticket)).finally(()=>active.delete(row.id))
+   active.set(row.id,next)
+   chain=next.catch(()=>{})
+   return next
+ }
+ async function postRound(row,record,ticket){
+   while(busy)await new Promise(resolve=>setTimeout(resolve,100))
+   let claimed=false
+   function check(s){
+     if(s.roundIds?.includes(row.id))return store.receipt(row.id)||"此轮已处理"
+     if(!store.eligible(s,ticket,row))return store.close(s,row.id,cancelled)
+     if(!s.pendingRounds?.some(item=>item.id===row.id))return unregistered
+     if(deps.authorized?.()===false)return "等待授权后发送"
+   }
+   function beforePost(){
+     const current=load()
+     const skip=check(current)
+     if(skip)return skip
+     store.claim(current,row.id)
+     claimed=true
+   }
+   let status
+   try{
+     const s=load(),skip=check(s)
+     if(skip)return skip
+     if(!deps.key&&!fs.lstatSync(keyfile,{throwIfNoEntry:false}))return store.close(s,row.id,"未配置 Bark")
+     status=await deliver(row,record,beforePost)
+   }catch{
+     if(!claimed){
+       // The durable pending entry already exists. Only a new resume may
+       // prepare it again, and only while its original cycle remains valid.
+       log("战报准备失败，保留待发记录")
+       try{return check(load())||"战报准备失败，等待重试"}
+       catch{return "战报准备失败，等待重试"}
+     }
+     status=unknown
+   }
+   return claimed?store.finish(row.id,status):status
+ }
+ async function deliver(row,record,beforePost){
+   const r=record||dailyRecord(row)
+   if(r)return send({op:"report",id:r.id,roundId:row.id,record:r,automatic:true,beforePost})
+   busy=true
+   const entry={id:row.id,roundId:row.id,kind:"队列战报",at:Date.now()}
+   try{
+    const key=await (deps.key||readKey)(keyfile)
+    const details=[row.source+" · "+row.title,Math.round((row.ended-row.started)/1000)+" 秒"]
+    if(row.daily)details.push("本轮数据未确认，无法核对作战次数、消耗和掉落")
+    if(row.stats?.stage)details.push("已确认作战 "+row.stats.count+" 次 · 用药 "+row.stats.medicine+" · 源石 "+row.stats.stones)
+    if(row.detail)details.push(row.detail)
+    const skip=beforePost()
+    if(skip)return skip
+    try{
+      await (deps.post||post)({device_key:key,title:"明日方舟 · "+row.status,body:details.join("\n"),group:"明日方舟",level:"passive",isArchive:"1"})
+      entry.status="Bark 已接收"
+    }catch{entry.status="战报未确认送达"}
+   }finally{busy=false}
+   try{save({last:entry})}catch{log("最近一次推送记录未保存")}
+   log("队列战报 "+entry.status)
+   return entry.status
+ }
  // Keep a live worker's report blocked until its MuMu check ends. After
  // restart the execution is still valid but an unfinished close is unknown.
  const closing=new Set()
- let resuming,again=false
  const roundId=start=>"daily:"+start
  const stateFile=path.join(home,"state.json")
  const readState=()=>parse(fs.readFileSync(stateFile)).root
  function capture(start){
+   if(start===undefined)return store.capture()
    closing.add(roundId(start))
    // A receipt file lost after POST cannot start the same consent cycle.
    try{
@@ -209,7 +300,7 @@ function service(layout,remote,deps={}){
  }
  function outcome(state){
    const id=roundId(state.started)
-   const run=summary(layout).runs.find(r=>r.roundId===id&&r.verified)
+   const run=legacyRun(layout,id)
    if(!run||run.state!==state.execution||!Number.isFinite(state.ended)||!state.reportTicket)return
    return {id,ended:state.ended,status:run.state,ticket:state.reportTicket}
  }
@@ -230,83 +321,89 @@ function service(layout,remote,deps={}){
      if(row)store.restore(row,row.ticket)
    }catch{ /* Older workers have no checkpoint. Leave existing pending rows intact. */ }
  }
- async function deliver(row){
+ async function resumeDaily(row){
    if(closing.has(row.id))return
-   while(busy)await new Promise(resolve=>setTimeout(resolve,100))
-   let claimed=false
-   function check(){
-     const s=load()
-     if(s.roundIds?.includes(row.id)||!s.pendingRounds?.some(r=>r.id===row.id))return false
-     if(!store.eligible(s,row.ticket,row)){
-       store.close(s,row.id,cancelled)
-       return false
-     }
-     return deps.authorized?.()!==false && s
-   }
-   if(!check())return
-   const data=summary(layout)
-   const run=data.runs.find(r=>r.roundId===row.id&&r.verified)
+   // The old daily worker did not write a queue row. Only its verified
+   // execution receipt can supply a report. Never synthesize a queue result.
+   const run=legacyRun(layout,row.id)
    if(!run||run.state!==row.status)return
-   let status
-   try{
-     const record={...run,loot:data.loot[run.day]}
-     status=await send({op:"report",id:run.id,roundId:row.id,record,automatic:true,beforePost(){
-       const current=check()
-       if(!current)return false
-       store.claim(current,row.id)
-       claimed=true
-       return true
-     }})
-   }catch{
-     if(!claimed)return
-     status=unknown
-   }
-   if(claimed)await store.finish(row.id,status)
+   return enqueueRound(row,{...run,loot:roundLoot(layout,run)},row.ticket)
  }
- async function flush(){
-   do{
-     again=false
-     restore()
-     const {last}=load()
-     if(last?.roundId)store.restoreReceipt(last.roundId,last.status)
-     await store.flush()
-     const s=load()
-     for(const row of s.pendingRounds||[])if(row.id.startsWith("daily:"))await deliver(row)
-   }while(again)
- }
- function resume(){
-   if(resuming){again=true;return resuming}
-   resuming=flush().catch(()=>log("战报记录暂不可用")).finally(()=>{resuming=null})
-   return resuming
- }
+ let resuming
  return {
+  // The updater must also wait for background retries and receipt writes.
+  isBusy:()=>busy||!!resuming||active.size>0,
+  canScanRecruitment(){
+    try{return load().recruitScan===true&&deps.authorized?.()===true}catch{return false}
+  },
   capture,stage,
+  restore:store.restore,
+  restoreReceipt:store.restoreReceipt,
+  receipt:store.receipt,
+  async round(row,authorized,ticket=store.capture(),onRegistered){
+    // Depot history is independent of whether automatic notifications are on.
+    const record=authorized&&dailyRecord(row)
+    if(ticket?.auto===false)return "未开启自动战报"
+    if(onRegistered)handingOff.add(row.id)
+    const terminal=await store.register(row,ticket)
+    if(terminal){handingOff.delete(row.id);return terminal}
+    if(onRegistered&&!await onRegistered())return unregistered
+    handingOff.delete(row.id)
+    if(!authorized)return "等待授权后发送"
+    return enqueueRound(row,record,ticket)
+  },
   defer(start){
    if(closing.delete(roundId(start)))return
    try{
     if(!Number.isFinite(start)||!load().auto)return
-    save({pending:{start,at:Date.now()}})
+    pending={start,at:Date.now()}
+    save({pending})
     log('日常战报待发 · 等待恢复插件授权')
    }catch{log('记录待发战报失败')}
   },
-  async resume(){
-   await resume()
-   try{
-    const s=load(),item=s.pending
-    if(!item||busy||!s.auto||deps.authorized?.()===false)return
-    if(Number.isFinite(item.start)&&item.at<=Date.now()&&Date.now()-item.at<86400000)
-      await this.finish(item.start)
-   }catch{log("待发战报未送达")}
+  resume(recovered){
+   // A queue can finish reloading after the current pass read its list.
+   // Only that event requests another pass. Ordinary scans share the work.
+   if(resuming)return recovered?resuming.then(()=>recovered()?this.resume():undefined):resuming
+   if(recovered&&!recovered())return
+   const run=async()=>{
+    try{
+     if(deps.authorized?.()!==false)reconcileDepot(layout)
+    }catch{log("本次仓库记录不可用")}
+    try{
+     store.retireExpiredDaily()
+     restore()
+     const {last}=load()
+     if(last?.roundId)store.restoreReceipt(last.roundId,last.status)
+     await store.flush()
+     const current=load()
+     pending=current.pending
+     const ticket={auto:current.auto,cycle:current.autoCycle}
+     for(const row of current.pendingRounds||[]){
+       if(row.id.startsWith("daily:"))await resumeDaily(row)
+       else if(!handingOff.has(row.id))await enqueueRound(row,null,ticket)
+     }
+    }catch{log("待发队列战报未送达")}
+    if(!pending||busy)return
+    const item=pending
+    pending=null
+    try{
+     save({pending:null})
+     if(Number.isFinite(item.at)&&Number.isFinite(item.start)&&item.at<=Date.now()&&Date.now()-item.at<86400000&&load().auto)await this.finish(item.start)
+     else log('已超过补发时限或关闭推送，可手动发送')
+    }catch{log('待发战报未送达，可手动发送')}
+   }
+   resuming=run().finally(()=>{resuming=undefined})
+   return resuming
   },
   async finish(start){
    if(closing.delete(roundId(start))){
      try{
-       const run=summary(layout).runs.find(r=>r.roundId===roundId(start))
+       const run=legacyRun(layout,roundId(start))
        if(run)harvest(layout,run)
      }catch{log("本次仓库记录不可用")}
-     return resume()
+     return this.resume(()=>true)
    }
-   // Compatibility with pending reports saved before the worker handshake.
    try{
     const s=load()
     if(s.autoStart===start)return
@@ -316,25 +413,35 @@ function service(layout,remote,deps={}){
     if(!Number.isFinite(start)||!r?.verified||!r.closed||!Number.isFinite(Date.parse(r.id))||Date.parse(r.id)<start*1000-2000||Date.parse(r.id)>start*1000+330000||Date.parse(r.id)>Date.now()+2000)return
     try{harvest(layout,r)}catch{log('本次仓库记录不可用')}
     if(!s.auto||s.last?.id===r.id)return
+    pending=null
     save({autoStart:start,pending:null})
-    await send({op:'report',id:r.id,automatic:true,cycle:s.autoCycle})
+    await send({op:'report',id:r.id,automatic:true,
+      beforePost:()=>{const current=load();return current.auto&&current.autoCycle===s.autoCycle&&deps.authorized?.()!==false?undefined:cancelled}})
    }catch{log('自动战报未送达，可手动重发')}
   },
   revoke,
   async action({op,id,value}={}){
     if(op==='summary'){
       const data=summary(layout)
-      let state
-      try{state=load()}catch(e){return {...data,reportProblem:e.message}}
-      const pending=new Set(state.pendingRounds?.map(row=>row.id))
-      for(const run of data.runs)if(run.roundId){
-        const id=run.roundId
-        if(closing.has(id))run.closingNote="正在核实模拟器关闭结果"
-        run.report=store.receipt(id)||(pending.has(id)?"战报待发":undefined)
-      }
-      return {...data,bark:prefs(state)}
+      try{
+        const bark=prefs()
+        const pendingIds=new Set(load().pendingRounds?.map(row=>row.id))
+        for(const run of data.runs)if(run.roundId){
+          if(closing.has(run.roundId))run.closingNote="正在核实模拟器关闭结果"
+          run.report=store.receipt(run.roundId)||(active.has(run.roundId)?"等待战报回执":pendingIds.has(run.roundId)?"战报待发":undefined)
+        }
+        return {...data,bark}
+      }catch(e){return {...data,reportProblem:e.message}}
     }
-    if(op==='auto'&&typeof value==='boolean'){store.setAutomatic(value);return prefs()}
+    if(op==="recruitScan"&&typeof value==="boolean"){
+      save({recruitScan:value})
+      return prefs()
+    }
+    if(op==='auto'&&typeof value==='boolean'){
+      store.setAutomatic(value)
+      if(!value)pending=null
+      return prefs()
+    }
     if(op==='preview')return 'data:image/png;base64,'+(await poster(find(id))).toString('base64')
     if(op==='report'||op==='screen')return send({op,id})
     throw Error("未知战报操作")

@@ -21,7 +21,8 @@ import os
 import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PATH = os.path.join(os.path.dirname(HERE), "..", "..", "data", "plugins", "charger-monitor", "blocked.json")
+DATA_DIR = os.environ.get("FLYOS_CHARGER_DATA") or os.path.join(os.path.dirname(HERE), "..", "..", "data", "plugins", "charger-monitor")
+PATH = os.path.join(DATA_DIR, "blocked.json")
 _lock = threading.RLock()
 
 

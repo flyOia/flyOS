@@ -34,7 +34,12 @@ class ChargerState(unittest.TestCase):
         gui.save_cfg(CONFIG)
 
     def arm(self, want):
-        gui.set_armed({"armed": want})
+        cfg = gui.load_cfg()
+        request = {"armed": want}
+        request["revision"] = gui.queue_state.snapshot(cfg)["revision"]
+        if want:
+            request["stations"] = [0]
+        gui.set_armed(request)
 
     def poll(self, response=(True, None, SITES)):
         with patch.object(monitor, "collect", return_value=response):

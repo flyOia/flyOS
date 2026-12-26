@@ -119,7 +119,7 @@ def host(parent,exe):
 if __name__=='__main__':
     try:
         root=Path(os.environ['FLYOS_ROOT'])
-        worker=root/'plugins/maa/worker.py'
+        worker=Path(os.environ.get('FLYOS_MAA_PLUGIN') or root/'plugins/maa')/'worker.py'
         folder=subprocess.check_output([sys.executable,'-B','-X','utf8',worker,'--ensure'],timeout=25,encoding='utf8',creationflags=subprocess.CREATE_NO_WINDOW).strip()
         exe=Path(folder)/'MAA.exe'
         host(int(sys.argv[1]),exe)

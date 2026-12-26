@@ -1,7 +1,47 @@
 "use strict";
 
 const offlineHint = "连接已中断，请在电脑上核对是否执行。不会自动重试。";
-const actionLabels = { setStage: "指定明日方舟刷关任务", reserve: "预约充电站" };
+const actionLabels = { setStage: "提交明日方舟任务", reserve: "更改空位排队", launch: "启动 MAA 或 MuMu 12" };
+const outcomes = { queued:"已提交到电脑队列，请在历史中核对结果", applied:"电脑已更新排队状态",
+  launch:"已发送启动请求，请在电脑上核对" };
+
+function quickActions(plugin) {
+  const { id, data, actions, status } = plugin;
+  if (status !== "ready" || !data) return [];
+  if (id === "charger-monitor" && actions.includes("reserve") && data.revision &&
+      (data.armed || (!data.loginRequired && !data.stateUnavailable && data.names?.length))) {
+    const payload = { armed:!data.armed, revision:data.revision };
+    if (payload.armed) payload.stations = data.names.map((_,i) => i);
+    return [{ label:data.armed ? "结束排队" : "开始排队 · 全部关注站点", action:"reserve", payload }];
+  }
+  if (id === "maa" && actions.includes("launch") && !data.storagePaused && !data.saving && !data.closing && !data.draining && !data.opening &&
+      !data.current && !data.waitingCount) return [
+    { label:"启动 MAA", action:"launch", payload:{ launch:"maa" } },
+    { label:"启动 MuMu 12", action:"launch", payload:{ launch:"vm" } },
+  ];
+  return [];
+}
+
+function actionSummary(plugin, action, payload) {
+  if (action === "reserve") {
+    if (!payload.armed) return "结束当前排队，停止空位提醒。";
+    const stations = payload.stations.map(i => plugin.data.names[i]);
+    return "开始排队 · " + stations.join("、") + "\n电脑按原设置通知空位，不会锁定充电口。";
+  }
+  if (action === "launch") return payload.launch === "vm" ? "单独启动 MuMu 12" : "单独启动 MAA";
+  const names = { Fight:"刷理智", Infrast:"基建换班", Recruit:"公开招募", Mall:"信用购物", Award:"领取奖励" };
+  const lines = [payload.tasks.map(t => names[t]).join(" → ")];
+  const f = payload.fight;
+  if (f) {
+    lines.push("关卡 " + f.stage + " · " + (f.times ? "最多 " + f.times + " 次" : "次数不限"),
+      "药剂上限 " + (f.medicine ?? 0) + " · 源石上限 " + (f.stone ?? 0),
+      "代理倍率 " + (f.series === 0 ? "自动" : (f.series ?? 1) + " 倍"));
+    if (f.material) lines.push("指定材料 " +
+      (plugin.data.materials[plugin.data.materialIds.indexOf(f.material.id)] || f.material.id) + " × " + f.material.count);
+  }
+  lines.push("最后一轮结束后将关闭模拟器。");
+  return lines.join("\n");
+}
 
 async function api(endpoint, body) {
   const response = await fetch("/api/" + endpoint, {
@@ -174,7 +214,8 @@ function mount() {
   const $ = id => document.getElementById(id);
   const board = $("board"), gate = $("gate"), dialog = $("confirm"), cards = new Map();
   const client = createClient({ status, render, signedOut });
-  let snapshot, token, noticeTimer, stale = false;
+  const menu = $("shortcuts"), cover = $("cover");
+  let snapshot, token, noticeTimer, stale = false, menuCard;
 
   function notice(text) {
     clearTimeout(noticeTimer);
@@ -207,6 +248,7 @@ function mount() {
     if (state === "offline") stale = true;
     $("logout").disabled = !client.online;
     if (!client.online && dialog.open) dialog.close("no");
+    if (!client.online && menu.open) menu.close();
     for (const card of cards.values()) update(card);
   }
 
@@ -214,6 +256,11 @@ function mount() {
     snapshot = null;
     for (const card of cards.values()) card.element.remove();
     cards.clear();
+    cover.hidden = true;
+    cover.removeAttribute("src");
+    $("unavailable").textContent = "";
+    $("choices").replaceChildren();
+    $("shortcutTitle").textContent = "";
     $("name").textContent = $("title").textContent = $("subtitle").textContent = "";
     $("notice").textContent = $("question").textContent = $("params").textContent = "";
     $("notice").hidden = true;
@@ -238,11 +285,13 @@ function mount() {
     stamp.classList.toggle("error", !!plugin.error);
     button.disabled = !client.online || plugin.status === "refreshing" || button.hasAttribute("aria-busy");
     button.classList.toggle("refreshing", plugin.status === "refreshing");
+    element.querySelector(".more").disabled = !client.online;
+    if (menu.open && menuCard === card && card.menuState !== JSON.stringify(quickActions(plugin))) menu.close();
     if (!frame) return;
     frame.inert = !client.online;
     if (card.loaded) frame.contentWindow?.postMessage({
       type: "fly:data", data: plugin.data, updatedAt: plugin.updatedAt,
-      status: plugin.status, error: plugin.error,
+      status: plugin.status, error: plugin.error, detail: card.detail,
       online: client.online, actions: client.online ? plugin.actions : [],
     }, "*");
   }
@@ -261,6 +310,74 @@ function mount() {
     }
   }
 
+  async function requestAction(card, action, requestId, payload, source) {
+    const { plugin } = card;
+    const title = actionLabels[action];
+    const valid = () => client.online && !document.hidden && cards.get(plugin.id) === card &&
+      (!source || card.frame?.contentWindow === source) &&
+      card.plugin.digest === plugin.digest && card.plugin.actions.includes(action) &&
+      card.plugin.status === "ready" && (action !== "reserve" || card.plugin.data?.revision === payload.revision);
+    if (!title || !valid()) throw Error("操作已失效，请刷新");
+    const summary = (plugin.data?.sandbox ? "模拟操作\n" : "") + actionSummary(plugin, action, payload);
+    if (!await ask("确认" + title + "？", summary)) throw Error("未确认操作");
+    if (!valid()) throw Error("状态已变更，请重新确认");
+    const result = await client.post("action", { id:plugin.id, action, requestId, payload });
+    const message = outcomes[result.outcome] || "已提交，请核对电脑状态";
+    notice(message);
+    return message;
+  }
+
+  function shortcuts(card) {
+    if (!client.online || dialog.open || menu.open || document.hidden) return;
+    menuCard = card;
+    card.menuState = JSON.stringify(quickActions(card.plugin));
+    const root = $("choices");
+    $("shortcutTitle").textContent = card.plugin.name;
+    root.replaceChildren();
+    function choice(text, run) {
+      const button = document.createElement("button");
+      button.textContent = text;
+      button.onclick = async () => {
+        menu.close();
+        try { await run(); } catch(error) { if (snapshot) notice(error.message); }
+      };
+      root.append(button);
+    }
+    for (const { label, action, payload } of quickActions(card.plugin)) {
+      choice(label, () => requestAction(card, action, crypto.randomUUID(), payload));
+    }
+    if (card.plugin.page) choice("查看详情", () => { location.hash = "plugin/" + card.plugin.id; });
+    if (!card.button.disabled) choice("刷新数据", () => refresh(card));
+    menu.showModal();
+  }
+
+  function bindMenu(card, link) {
+    const more = card.element.querySelector(".more");
+    more.hidden = false;
+    more.setAttribute("aria-label", card.plugin.name + "快捷菜单");
+    more.onclick = () => shortcuts(card);
+    // Handle only the header, never the iframe, its controls or scrolling.
+    let timer, start, held = false;
+    const stop = () => { clearTimeout(timer); start = null; };
+    link.onpointerdown = event => {
+      stop();
+      held = false;
+      if (!event.isPrimary || event.button !== 0) return;
+      start = event;
+      timer = setTimeout(() => {
+        if (!start || !link.isConnected) return;
+        held = true;
+        shortcuts(card);
+      }, 500);
+    };
+    link.onpointermove = event => {
+      if (start && Math.hypot(start.clientX-event.clientX, start.clientY-event.clientY) > 9) stop();
+    };
+    link.onpointerup = link.onpointercancel = link.onpointerleave = stop;
+    link.oncontextmenu = event => { event.preventDefault(); shortcuts(card); };
+    link.onclick = event => { if (held) { event.preventDefault(); held = false; } };
+  }
+
   function createCard(plugin, detail, src) {
     const element = $("card").content.firstElementChild.cloneNode(true);
     const link = element.querySelector("a"), button = element.querySelector("button");
@@ -269,6 +386,7 @@ function mount() {
     else {
       link.querySelector("span").textContent = plugin.name;
       if (plugin.page || !src) link.href = "#plugin/" + plugin.id;
+      bindMenu(card, link);
     }
     button.setAttribute("aria-label", "刷新" + plugin.name);
     button.onclick = () => refresh(card).catch(error => { if (snapshot) notice(error.message); });
@@ -312,7 +430,21 @@ function mount() {
     }
     $("back").hidden = !detail;
     if (!detail) $("back").href = "#" + tab;
-    $("landscape").hidden = tab !== "home";
+    const artwork = tab === "home" && /^\/api\/cover\/[a-f0-9-]{36}\.webp$/.test(state.cover) && state.cover;
+    if (artwork && cover.getAttribute("src") !== artwork) {
+      cover.hidden = true;
+      cover.onload = () => { cover.hidden = false; $("landscape").toggleAttribute("hidden", true); };
+      cover.onerror = () => { cover.hidden = true; $("landscape").toggleAttribute("hidden", false); };
+      cover.src = artwork;
+    } else if (!artwork) {
+      cover.onload = null;
+      cover.hidden = true;
+      cover.removeAttribute("src");
+    }
+    $("landscape").toggleAttribute("hidden", tab !== "home" || !cover.hidden);
+    $("unavailable").hidden = !state.unavailable || !!detail;
+    $("unavailable").textContent = state.unavailable
+      ? state.unavailable + " 个已授权插件暂停共享。请检查电脑上的启用状态或重新配对授权。" : "";
     $("title").textContent = detail?.name || { home: "今日看板", plugins: "全部插件", device: "本机授权" }[tab];
     $("subtitle").textContent = tab === "home"
       ? new Date().toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "long" })
@@ -327,6 +459,7 @@ function mount() {
       if ((stale && !navigation) || !plugin || plugin.digest !== card.plugin.digest || card.detail !== !!detail ||
           card.src !== frameUrl(plugin)) {
         if (dialog.open) dialog.close("no");
+        if (menu.open) menu.close();
         card.element.remove();
         cards.delete(id);
       }
@@ -346,7 +479,7 @@ function mount() {
     const msg = frameRequest(cards, event);
     if (!msg) return;
     const { card, type, requestId, action, payload } = msg;
-    const { id, name } = card.plugin;
+    const { id } = card.plugin;
     if (type === "fly:resize") { card.frame.height = msg.height; return; }
     if (type === "fly:open") {
       if (client.online && card.plugin.page) location.hash = "plugin/" + id;
@@ -356,13 +489,7 @@ function mount() {
     try {
       if (type === "fly:refresh") await refresh(card);
       else {
-        const label = actionLabels[action];
-        if (!label || !(await ask("确认" + label + "？", name + "\n" + JSON.stringify(payload, null, 2))))
-          throw Error("未确认操作");
-        if (cards.get(id) !== card || card.frame?.contentWindow !== event.source ||
-            !card.plugin.actions.includes(action)) throw Error("操作已失效");
-        await client.post("action", { id, action, requestId, payload });
-        notice("操作已确认");
+        receipt.message = await requestAction(card, action, requestId, payload, event.source);
       }
       receipt.ok = true;
     } catch (error) {
@@ -372,6 +499,8 @@ function mount() {
     if (cards.get(id) === card) card.frame?.contentWindow?.postMessage(receipt, "*");
   });
 
+  $("dismiss").onclick = () => menu.close();
+  menu.onclose = () => { menuCard = null; };
   $("accept").onclick = () => dialog.close("yes");
   $("cancel").onclick = () => dialog.close("no");
   $("logout").onclick = async () => {
@@ -411,5 +540,5 @@ function mount() {
   navigate();
 }
 
-if (typeof module !== "undefined") module.exports = { api, createClient, frameRequest, sampleLabel };
+if (typeof module !== "undefined") module.exports = { api, createClient, frameRequest, sampleLabel, quickActions, actionSummary };
 else mount();

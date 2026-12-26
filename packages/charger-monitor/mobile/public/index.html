@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>充电站排队</title>
+{{fly:ui}}
+<style>
+#stations label { flex:1; min-width:0 }
+#stations input:disabled { opacity:1 }
+#stations label span { flex:1 }
+#stations .row strong { flex:none }
+#bars { display:grid; grid-template-columns:repeat(24,minmax(0,1fr)); align-items:end; gap:3px; height:90px; margin:12px 0 0 }
+#bars button { min-width:0; min-height:2px; border-radius:4px 4px 0 0; background:#809975; padding:0 }
+#bars button:disabled { background:#d8d6ce; opacity:1 }
+#bars button:focus { background:#c27241 }
+#reserve { width:100% }
+#pick { width:100%; margin-top:8px }
+</style>
+<body><main id="content">
+  <section>
+    <small id="warning" class="warn"></small>
+    <div class="row"><b id="status"></b><button id="open" data-widget>选站与排队</button></div>
+    <small id="stamp"></small>
+    <div id="stations" class="gap"></div>
+    <div class="stack gap" data-detail>
+      <button id="reserve" class="primary"></button>
+      <small id="note"></small>
+    </div>
+  </section>
+  <section data-detail>
+    <h2>近 24 小时空位</h2>
+    <select id="pick" aria-label="趋势站点"></select>
+    <div class="tint gap">
+      <div id="bars" aria-label="各时段平均空位数"></div>
+      <div class="row"><small>24 小时前</small><small>现在</small></div>
+      <p id="bucket" class="muted gap"></p>
+    </div>
+    <p id="forecast" class="gap"></p>
+  </section>
+</main>
+<script>
+const { $, node } = fly;
+let selected = [], revision, snapshot;
+$("open").onclick = fly.open;
+$("reserve").onclick = () => {
+  if (!snapshot || $("reserve").disabled) return;
+  const payload = { armed: !snapshot.armed, revision: snapshot.revision };
+  if (payload.armed) payload.stations = selected.slice();
+  fly.action("reserve", payload);
+};
+$("pick").onchange = plot;
+function plot() {
+  const d = snapshot, i = $("pick").selectedIndex, bars = $("bars");
+  bars.replaceChildren();
+  $("forecast").textContent = "";
+  $("bucket").textContent = "尚无连续采样";
+  if (i < 0) return;
+  const points = d.hourly.slice(i * 24, (i+1) * 24);
+  const top = Math.max(1, ...points);
+  for (const [j, value] of points.entries()) {
+    const button = node(bars, "button");
+    const t = d.now - (24 - j) * 3600;
+    const time = ts => new Date(ts*1000).toLocaleTimeString("zh-CN", { hour:"2-digit", minute:"2-digit", hour12:false });
+    const line = time(t) + " – " + time(t + 3600) + (value == null ? " · 缺少采样" : " · 平均 " + value + " 个空位");
+    button.style.height = value == null ? "2px" : Math.max(3, 100 * value / top) + "%";
+    button.disabled = value == null;
+    button.setAttribute("aria-label", line);
+    button.onclick = () => { $("bucket").textContent = line; };
+    if (value != null) $("bucket").textContent = line;
+  }
+  if (d.idle[i] === 0 && d.waitLow[i] != null) {
+    $("forecast").textContent = "同一时段预计等候 " + d.waitLow[i] + "–" + d.waitHigh[i]
+      + " 分钟 · 可信度" + d.confidence[i] + " · " + d.days[i] + " 天样本";
+  }
+}
+fly.mount((d, state) => {
+  snapshot = d;
+  if (revision !== d.revision) {
+    selected = d.armed ? d.selected.slice() : d.names.map((_, i) => i);
+    revision = d.revision;
+    $("pick").replaceChildren();
+    d.names.forEach(name => node($("pick"), "option", name));
+  }
+  const permitted = fly.can("reserve");
+  $("warning").textContent = d.stateUnavailable ? "电脑暂时无法读取排队状态，已暂停新排队和提醒" :
+    d.loginRequired ? "站点授权失效，请在电脑更新令牌" :
+    d.failed ? "站点刷新失败，保留最近采样" : "";
+  $("status").textContent = (d.sandbox ? "模拟 · " : "") + (d.armed ? "排队中" : "未排队");
+  $("stamp").textContent = d.armed && d.since ? fly.date(d.since * 1000) + " 开始" : "已关注 " + d.names.length + " 个站点";
+  const list = $("stations");
+  list.replaceChildren();
+  if (!d.names.length) node(list, "small", "请先在电脑上关注站点");
+  const button = $("reserve");
+  button.textContent = d.armed ? "结束排队" : "开始排队";
+  button.disabled = !permitted || !d.revision || (!d.armed && (!selected.length || d.loginRequired || d.stateUnavailable));
+  $("note").textContent = (state.online && !state.actions.includes("reserve") ? "此设备仅可查看。" : "")
+    + (d.sandbox ? "模拟排队不会触发通知。" : "电脑按原设置提醒空位，排队不会锁定充电口。");
+  d.names.slice(0, state.detail ? 100 : 4).forEach((name, i) => {
+    const row = node(list, "div", null, "row");
+    const label = node(row, "label");
+    if (state.detail) {
+      const check = node(label, "input");
+      check.type = "checkbox";
+      check.checked = selected.includes(i);
+      check.disabled = !permitted || d.armed;
+      check.onchange = () => {
+        selected = check.checked ? [...selected, i] : selected.filter(j => j !== i);
+        button.disabled = !permitted || d.loginRequired || d.stateUnavailable || !selected.length;
+      };
+    }
+    node(label, "span", name + (d.armed && d.selected.includes(i) ? " · 排队中" : ""));
+    const current = d.measured[i] && d.now - d.measured[i] <= 420;
+    node(row, "strong", d.idle[i] == null || !current ? (d.measured[i] ? "已过期" : "待采样")
+      : d.idle[i] + " / " + d.total[i] + " 空闲", d.idle[i] === 0 ? "warn" : "");
+  });
+  if (state.detail) plot();
+});
+</script></body></html>

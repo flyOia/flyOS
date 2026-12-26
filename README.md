@@ -6,7 +6,7 @@
 
 **当前为开发预览版**，从源码运行。宿主提供卡片、快捷启动、任务和通知。10 个插件按需安装，部分原生集成仍需单独开发或配置。
 
-[快速运行](#运行看板) · [第一个插件](docs/first-plugin.md) · [插件目录](docs/plugins.md) · [Codex Skill](docs/codex.md) · [架构图](docs/architecture.md) · [开发进度](docs/roadmap.md) · [参与协作](CONTRIBUTING.md)
+[快速运行](#运行看板) · [桌面插件管理](docs/desktop.md) · [开发沙盒](docs/developer.md) · [第一个插件](docs/first-plugin.md) · [插件目录](docs/plugins.md) · [Codex Skill](docs/codex.md) · [架构图](docs/architecture.md) · [开发进度](docs/roadmap.md) · [参与协作](CONTRIBUTING.md) · [Agent 指南](agent.md)
 
 ## 运行看板
 
@@ -46,11 +46,13 @@ npm start
 | 想做的事 | 从哪里开始 |
 | --- | --- |
 | 把副屏变成工作台 | 用 F11 切换全屏。在设置中配置侧边栏，长按拖动调整顺序，隐藏暂时不用的入口 |
-| 快速打开程序和文件 | 通过侧栏搜索应用，或在设置中选择「编辑快捷启动」整理常用入口 |
+| 快速打开程序和文件 | 通过侧栏搜索应用，或在「插件管理 → 快速启动」整理常用入口 |
 | 查看日期、安排任务 | 侧栏可查看月历。在「每日任务」中选本机文件和启动时间，查看上次运行状态或暂停任务。调度依赖宿主运行 |
 | 随手记文字、查看小日志 | 搜索「记事本」，新建、查找、替换或保存文本。支持打开 1 MiB 以内的 TXT、MD、LOG、CSV 文件 |
 | 在桌面查看服务状态 | 在「插件管理」启用插件，再配置首页小组件。部分插件还有侧栏详情页 |
-| 在手机上查看已授权的卡片 | 按[手机看板指南](docs/mobile.md)安装 flyOS Mobile，配置 HTTPS 入口，用手机扫码配对。可先试用[步行记录示例](examples/mobile-demo) |
+| 在手机上查看已授权的卡片 | 按[手机看板指南](docs/mobile.md)安装 flyOS Mobile，配置 HTTPS 入口，用手机扫码配对。可查看 AI 额度、充电站、DDNS、FlClash、明日方舟和学习通作业 |
+| 手机提交任务 | 通过[双端队列](docs/maa.md)指定关卡或执行多项任务。充电站支持远程开关空位提醒 |
+| 在隔离环境调试 | 运行 `npm run sandbox`，从[开发者中心](docs/developer.md)查看模拟数据、预览两端、检查诊断和管理版本 |
 | 接收本机任务提醒 | 本地工具可通过 [scripts/notify.py](scripts/notify.py) 提交通知。用 `python scripts/notify.py --help` 查看参数 |
 
 记事本、快捷启动、月历、任务调度和通知随宿主提供。手机看板仅显示已接入[移动端规范 v1](packages/flyos-mobile/docs/mobile-v1.md)的插件，电脑退出后停止服务。当前版本通过本地目录安装插件，GitHub 插件市场尚未提供。

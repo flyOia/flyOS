@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>学习通作业</title>
+{{fly:ui}}
+<body><main id="content">
+  <div class="row"><big id="count"></big><button id="open" data-widget>查看作业</button></div>
+  <small id="synced"></small>
+  <nav class="wrap gap" id="groups" data-detail aria-label="作业状态"></nav>
+  <div id="assignments" class="gap"></div>
+  <p class="muted gap" data-detail>截止时间来自电脑同步的快照，请以学习通为准。</p>
+</main>
+<script>
+const { $, node } = fly;
+let selected = "未交";
+$("open").onclick = fly.open;
+fly.mount((d, state) => {
+  const filter = $("groups"), rows = $("assignments");
+  filter.replaceChildren();
+  rows.replaceChildren();
+  $("count").textContent = d.pending == null ? "尚未同步" : d.pending + " 项待交";
+  $("synced").textContent = d.synced ? (d.expired ? "快照已过期 · " : "电脑同步 · ") + fly.date(d.synced * 1000)
+    + (d.partial ? " · 仅展示 500 项，待交作业优先" : "") : "请在电脑上同步作业";
+  $("synced").className = d.expired ? "warn" : "";
+  if (d.pending == null) return;
+  for (const group of ["未交", "待批阅", "已完成", "其他"]) {
+    const button = node(filter, "button", group);
+    button.setAttribute("aria-pressed", String(group === selected));
+    button.onclick = () => { selected = group; fly.draw(); };
+  }
+  const visible = d.groups.map((_,i) => i).filter(i => d.groups[i] === (state.detail ? selected : "未交"))
+    .sort((a, b) => (d.deadlines[a] || Infinity) - (d.deadlines[b] || Infinity));
+  for (const i of visible.slice(0, state.detail ? 500 : 2)) {
+    const item = node(rows, "article"), due = d.deadlines[i] * 1000;
+    node(item, "small", d.courses[i]);
+    node(item, "h3", d.titles[i]);
+    const urgent = selected === "未交" && due && due - Date.now() < 86400000;
+    node(item, "time", due ? fly.date(due) + (urgent && due < Date.now() ? " 已到期，请复核" : " 截止")
+      : "未标明截止时间", urgent ? "warn" : "");
+  }
+  if (!visible.length) node(rows, "small", d.partial && selected !== "未交"
+    ? "手机只显示部分清单，请在电脑查看这个分组。"
+    : "当前没有" + selected + "的作业");
+});
+</script></body></html>

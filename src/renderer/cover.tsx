@@ -1,36 +1,97 @@
 import React,{useEffect,useRef,useState} from "react";
-import {ImagePlus,RotateCcw,Check,ZoomIn,ZoomOut} from "lucide-react";
+import {ImagePlus,RotateCcw,Check,ZoomIn,ZoomOut,Monitor,Smartphone} from "lucide-react";
 import Drawing from "./illustration";
+import {sceneKey} from "./desktop-model.mjs";
 import "./cover.css";
 
 type Crop={x:number;y:number;zoom:number};
-type Cover=Crop & {src:string;aspect:number};
+type Cover=Crop & {src:string;aspect:number;mobile?:Crop};
+const slots={home:"默认",morning:"早晨 06–12",day:"午后 12–18",night:"夜间 18–06",active:"任务进行中"};
+type Slot=keyof typeof slots;
+type Theme={scenes:Partial<Record<Slot,Cover|null>>; automatic:boolean; shared:boolean};
+const initial: Theme = {scenes:{},automatic:false,shared:false};
 const center={x:.5,y:.5,zoom:1};
-function store(value?:Cover|null):Promise<Cover|null>{
+
+function store(value?:Theme):Promise<Theme>{
   return new Promise((resolve,reject)=>{
     const open=indexedDB.open("flyOS.appearance",1);
     open.onupgradeneeded=()=>open.result.createObjectStore("covers");
     open.onerror=()=>reject(open.error);
     open.onsuccess=()=>{
       const db=open.result;
-      const tx=db.transaction("covers",value===undefined?"readonly":"readwrite");
+      const tx=db.transaction("covers",value?"readwrite":"readonly");
       const table=tx.objectStore("covers");
-      const req=value===undefined?table.get("home"):value===null?table.delete("home"):table.put(value,"home");
-      tx.oncomplete=()=>{db.close();resolve(value===undefined?req.result||null:value)};
+      // Keep the old home key usable across upgrades and rollbacks.
+      const home=value?null:table.get("home");
+      const scenes=value?null:table.get("theme");
+      if(value){
+        const {home,...others}=value.scenes;
+        if(home)table.put(home,"home");else table.delete("home");
+        table.put({...value,scenes:others},"theme");
+      }
+      tx.oncomplete=()=>{
+        db.close();
+        const saved=scenes?.result||initial;
+        resolve(value||{...saved,scenes:{...saved.scenes,home:home?.result||null}});
+      };
       tx.onabort=()=>{db.close();reject(tx.error)};
     };
   });
 }
-export function useCover(){
-  const [cover,set]=useState<Cover|null>(null);
-  const changed=useRef(false);
-  useEffect(()=>{store().then(v=>{if(!changed.current)set(v)}).catch(()=>{})},[]);
-  return [cover,async(v:Cover|null)=>{await store(v);changed.current=true;set(v)}] as const;
+export function useCover(now: Date, running:boolean, mobileEnabled:boolean){
+  const [theme,set]=useState(initial);
+  const [ready,loaded]=useState(false);
+  const [error,warn]=useState("");
+  const [revision,retry]=useState(0);
+  useEffect(()=>{
+    store().then(value=>{set(value);loaded(true)}).catch(()=>warn("无法读取本机插画设置"));
+  },[]);
+  const slot:Slot=sceneKey(now.getHours(),running,theme.automatic,theme.scenes);
+  const cover=theme.scenes[slot]||null;
+  const shared=mobileEnabled&&theme.shared&&cover;
+  useEffect(()=>{
+    if(!ready||!mobileEnabled)return;
+    let active=true;
+    async function update(){
+      try{
+        const src=shared?await mobileCrop(shared):null;
+        if(!active)return;
+        await (window as any).fly.call("mobileCover",src);
+        if(active)warn("");
+      }catch{
+        if(!active)return;
+        await (window as any).fly.call("mobileCover",null).catch(()=>{});
+        if(active)warn("插画同步失败，请检查手机服务或更换图片。");
+      }
+    }
+    update();
+    return ()=>{active=false};
+  },[shared,ready,mobileEnabled,revision]);
+  async function save(value:Theme){ await store(value);set(value); }
+  return {theme,cover,slot,ready,save,error,retry:()=>retry(n=>n+1)};
 }
+
 function geometry(pic:Cover,aspect:number){
   const w=Math.max(1,pic.aspect/aspect)*pic.zoom;
   const h=Math.max(1,aspect/pic.aspect)*pic.zoom;
   return {w,h,left:(1-w)*pic.x,top:(1-h)*pic.y};
+}
+function forPhone(pic:Cover):Cover{return {...pic,...(pic.mobile||center)};}
+async function mobileCrop(pic:Cover) {
+  const image=new Image();
+  image.src=pic.src;
+  await image.decode();
+  const canvas=document.createElement("canvas");
+  canvas.width=1000;canvas.height=400;
+  const ctx=canvas.getContext("2d")!;
+  const g=geometry(forPhone(pic),2.5);
+  ctx.imageSmoothingQuality="high";
+  ctx.drawImage(image,g.left*1000,g.top*400,g.w*1000,g.h*400);
+  for(const quality of [.88,.72,.55,.38]){
+    const src=canvas.toDataURL("image/webp",quality);
+    if(src.startsWith("data:image/webp;base64,")&&src.length<400*1024)return src;
+  }
+  throw Error("图片过大");
 }
 function Photo({pic,ratio}:{pic:Cover;ratio:number}){
   const g=geometry(pic,ratio);
@@ -46,6 +107,25 @@ export function Banner({cover}:{cover:Cover|null}){
     return ()=>observer.disconnect();
   },[]);
   return <div ref={el} className="banner">{cover?<Photo pic={cover} ratio={ratio}/>:<Drawing/>}</div>;
+}
+
+export function ShareCover({appearance,edit}:{appearance:ReturnType<typeof useCover>;edit:()=>void}){
+  const {theme,cover,ready,error,retry,save}=appearance;
+  const [busy,pending]=useState(false);
+  return <section>
+    <h3>手机首页插画</h3>
+    <label className="mobileCheck">
+      <input type="checkbox" checked={theme.shared} disabled={!ready||busy} onChange={async e=>{
+        pending(true);
+        try{await save({...theme,shared:e.target.checked});}finally{pending(false);}
+      }}/>向已配对设备共享首页插画
+    </label>
+    <small>开启后，所有已配对设备都能看到当前插画和后续自动切换的插画。仅传送手机取景范围内的图片。</small>
+    {theme.shared&&cover&&<div className="coverSharePreview"><Photo pic={forPhone(cover)} ratio={2.5}/></div>}
+    {theme.shared&&!cover&&<small>未选择个人插画，手机将使用默认背景。</small>}
+    {error&&<div className="mobileActions"><small role="alert">{error}</small><button onClick={retry}>重试</button></div>}
+    <button disabled={!ready||busy} onClick={edit}><ImagePlus/>调整插画和手机取景</button>
+  </section>;
 }
 
 async function decode(file:File):Promise<Cover>{
@@ -65,23 +145,52 @@ async function decode(file:File):Promise<Cover>{
   }finally{bitmap.close()}
 }
 const bound=(v:number)=>Math.max(0,Math.min(1,v));
-export function CoverEditor({cover,save,cancel}){
-  const [draft,set]=useState<Cover|null>(cover);
+export function CoverEditor({appearance,save,cancel,phone=false}:{
+  appearance: ReturnType<typeof useCover>; save:(value:Theme)=>Promise<void>;cancel:()=>void;phone?:boolean;
+}){
+  const [theme,change]=useState(appearance.theme);
+  const [slot,select]=useState<Slot>(appearance.slot);
+  const [mobile,showMobile]=useState(phone);
+  const source=theme.scenes[slot];
+  const draft=source&&mobile?forPhone(source):source;
+  const fallback=slot!=="home"?theme.scenes.home:null;
+  const preview=draft|| (fallback&&mobile?forPhone(fallback):fallback);
+  function replace(pic:Cover|null){change({...theme,scenes:{...theme.scenes,[slot]:pic}});}
+  function set(pic:Cover){
+    const {x,y,zoom}=pic;
+    replace(mobile&&source?{...source,mobile:{x,y,zoom}}:pic);
+  }
   const [busy,pending]=useState(false);
   const [error,warn]=useState("");
   const file=useRef<HTMLInputElement>(null);
   const drag=useRef<any>(null);
   const banner=document.querySelector<HTMLElement>(".darkbody .banner");
-  const ratio=banner?.clientHeight?banner.clientWidth/banner.clientHeight:1301/150;
+  const ratio=mobile?2.5:banner?.clientHeight?banner.clientWidth/banner.clientHeight:1301/150;
   function zoom(v:number){if(draft)set({...draft,zoom:Math.min(5,Math.max(1,v))})}
   async function read(f?:File){
     if(!f||busy)return;
     pending(true);warn("");
-    try{set(await decode(f))}catch(e){warn(e instanceof DOMException?"图片读取失败，请选择其他图片":e.message||"无法读取图片")}
+    try{replace(await decode(f))}catch(e){warn(e instanceof DOMException?"图片读取失败，请选择其他图片":e.message||"无法读取图片")}
     finally{pending(false)}
   }
   return <div className="coverEditor" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();e.stopPropagation();read(e.dataTransfer.files[0])}}>
     <input hidden ref={file} type="file" accept="image/png,image/jpeg,image/webp,image/bmp,image/avif" onChange={e=>{read(e.target.files?.[0]);e.target.value=""}}/>
+    <div className="sceneControls">
+      <label><input type="checkbox" disabled={busy} checked={theme.automatic} onChange={e=>{
+        change({...theme,automatic:e.target.checked});
+        if(!e.target.checked)select("home");
+      }}/>根据时间和任务切换</label>
+      <button aria-pressed={!mobile} onClick={()=>showMobile(false)}><Monitor/>电脑</button>
+      <button aria-pressed={mobile} onClick={()=>showMobile(true)}><Smartphone/>手机</button>
+    </div>
+    {theme.automatic&&<>
+      <div className="sceneControls">
+        {(Object.keys(slots) as Slot[]).map(k=><button key={k} disabled={busy} aria-pressed={slot===k} onClick={()=>select(k)}>
+          {slots[k]}{theme.scenes[k]&&<Check/>}
+        </button>)}
+      </div>
+      <small>任务插画优先于时段插画。没有对应图片时沿用默认背景。</small>
+    </>}
     <div className="coverStage" tabIndex={0} role="group" aria-label="拖动或使用方向键裁剪背景"
       onKeyDown={e=>{
         if(!draft||!e.key.startsWith("Arrow"))return;
@@ -94,7 +203,7 @@ export function CoverEditor({cover,save,cancel}){
       onPointerDown={e=>{
         if(!draft||e.button!==0)return;
         const g=geometry(draft,ratio);
-        const w=e.currentTarget.getBoundingClientRect().width;
+        const w=e.currentTarget.querySelector(".coverWindow")!.getBoundingClientRect().width;
         drag.current={x:e.clientX,y:e.clientY,pic:draft,dx:w*(g.w-1),dy:w/ratio*(g.h-1)};
         e.currentTarget.setPointerCapture(e.pointerId);
       }}
@@ -103,8 +212,8 @@ export function CoverEditor({cover,save,cancel}){
         set({...d.pic,x:d.dx?bound(d.pic.x-(e.clientX-d.x)/d.dx):.5,y:d.dy?bound(d.pic.y-(e.clientY-d.y)/d.dy):.5});
       }}
       onLostPointerCapture={()=>drag.current=null}>
-      <div className="coverWindow" style={{aspectRatio:ratio}}>
-        {draft?<Photo pic={draft} ratio={ratio}/>:<Drawing/>}
+      <div className="coverWindow" style={{aspectRatio:ratio,maxWidth:mobile?"min(100%,95vh,875px)":undefined}}>
+        {preview?<Photo pic={preview} ratio={ratio}/>:<Drawing mobile={mobile}/>}
       </div>
     </div>
     <div className="coverScale">
@@ -112,20 +221,18 @@ export function CoverEditor({cover,save,cancel}){
       <input aria-label="背景缩放" type="range" min="1" max="5" step=".01" disabled={!draft} value={draft?.zoom||1} onChange={e=>zoom(+e.target.value)}/>
       <button aria-label="放大" disabled={!draft} onClick={()=>zoom(draft.zoom+.1)}><ZoomIn/></button>
       <output>{Math.round((draft?.zoom||1)*100)}%</output>
-      <button disabled={!draft} onClick={()=>set({...draft,...center})}>重新居中</button>
+      <button disabled={!draft} onClick={()=>set({...draft!,...center})}>重新居中</button>
     </div>
-    <small>{draft?"拖动图片调整位置，滚轮缩放。亮色框内是首页显示范围。":"选择图片或将图片拖到此处，裁剪成首页横幅。"}</small>
+    <small>{draft?"拖动图片调整位置，滚轮缩放。电脑和手机分别保存取景。":"选择图片或将图片拖到此处。"}{mobile&&!theme.shared&&" 在手机看板设置中开启共享后可见。"}</small>
     {error&&<small role="alert">{error}</small>}
     <div className="coverActions">
       <button disabled={busy} onClick={()=>file.current?.click()}><ImagePlus/>选择图片</button>
-      <button disabled={busy||!draft} onClick={()=>{set(null);warn("")}}><RotateCcw/>恢复默认</button>
+      <button disabled={busy||!draft} onClick={()=>{replace(null);warn("")}}><RotateCcw/>恢复默认</button>
       <button onClick={cancel}>取消</button>
       <button className="primary" disabled={busy} onClick={async()=>{
         pending(true);warn("");
-        try{await save(draft)}catch{warn("保存失败，请检查本机存储空间");pending(false)}
+        try{await save(theme)}catch{warn("保存失败，请检查本机存储空间");pending(false)}
       }}><Check/>保存背景</button>
     </div>
   </div>
 }
-
-

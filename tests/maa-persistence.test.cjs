@@ -81,7 +81,7 @@ for(const phase of ["closing","closed","failed","no-key","timeout","revoked","sw
   });
 }
 
-test("实际 Python 日常脚本在关闭前保存执行结论，错误回调不产生成功记录",()=>{
+test("旧版中断后 Python 采样保留执行结论且不暴露战报凭据",()=>{
   const env={...process.env,PYTHONOPTIMIZE:""};
   for(const k of Object.keys(env))if(k.startsWith("FLYOS_"))delete env[k];
   require("node:child_process").execFileSync(process.platform==="win32"?"python":"python3",

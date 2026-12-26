@@ -14,7 +14,24 @@ rows=max(1,(len(items[:36])+columns-1)//columns)
 gains=(loot.get("depot") or {}).get("items",[])
 delta_rows=(min(len(gains),16)+1)//2
 extra=150+rows*103+(143+delta_rows*50 if gains else 0)
-H=840+len(steps)*54+extra
+# The host supplies the same sanitized lines used by the desktop and Bark.
+recruit=(data.get("recruitment") or {}).get("lines") or []
+recruit_lines=[]
+for line_text in recruit:
+    segment=""
+    units=0
+    for letter in line_text:
+        width=1 if ord(letter)<128 else 2
+        if units+width>67:
+            recruit_lines.append(segment)
+            segment="    "
+            units=4
+        segment+=letter
+        units+=width
+    if segment:
+        recruit_lines.append(segment)
+recruit_height=96+len(recruit_lines)*40 if recruit_lines else 0
+H=840+len(steps)*54+extra+recruit_height
 img=Image.new("RGB",(W*scale,H*scale),"#faf9f3")
 draw=ImageDraw.Draw(img)
 ink="#173e35"
@@ -69,7 +86,7 @@ for i,(title,val) in enumerate([("运行时长",duration(data["seconds"])),("作
     if i:box((x-32,451,x-30,538),"#e2e9df")
     txt(x,460,title,23,muted)
     txt(x,521,val,35,ink,True)
-txt(58,636,"作战掉落",31,ink,True)
+txt(58,636,"本轮作战掉落",31,ink,True)
 txt(900,636,str(loot.get("date",data["date"])).replace("-", ".")+"   /   "+str(len(items))+" 种",22,muted,False,"rm")
 import base64,io
 for i,item in enumerate(items[:36]):
@@ -88,7 +105,7 @@ for i,item in enumerate(items[:36]):
     text=item['name']
     txt(x+94,y+44,text if len(text)<=10 else text[:9]+"…",24 if len(text)<8 else 19,ink,True)
     txt(x+402,y+44,"× "+format(item['qty'],","),26,green,True,"rm")
-if not items:txt(58,720,"MAA 日报暂不可读，作战和掉落未确认" if loot.get("unconfirmed") else "MAA 日报暂无已确认的作战掉落",23,muted)
+if not items:txt(58,720,"本轮数据未确认，无法核对作战次数、消耗和掉落" if loot.get("unconfirmed") else "本轮暂无已确认的作战掉落",23,muted)
 txt(58,710+rows*103,"仅统计 MAA 识别的关卡掉落"+("，更多物品见看板" if len(items)>36 else ""),20,muted)
 if gains:
     y=785+rows*103
@@ -100,6 +117,13 @@ if gains:
         txt(x,t,item["name"][:11],21,ink)
         txt(x+399,t,"+"+format(item["qty"],","),23,green,True,"rm")
     txt(58,y+delta_rows*50+75,"已包含作战掉落与期间消耗，请勿相加"+("，更多物品见看板" if len(gains)>16 else ""),20,muted)
+if recruit_lines:
+    y=636+extra
+    txt(58,y,"公开招募",30,ink,True)
+    for i,label in enumerate(recruit_lines):
+        heading=label.startswith(("已招募","待手动确认"))
+        txt(59,y+55+i*40,label,23 if heading else 21,green if heading else ink,heading)
+    extra+=recruit_height
 txt(58,636+extra,"本次任务用时",28,ink,True)
 txt(900,636+extra," / ".join(t["name"]+" ×"+str(t["count"]) for t in loot.get("stages",[])[:3])[:32],22,green,True,"rm")
 longest=max([s["seconds"] for s in steps]+[1])

@@ -1,0 +1,131 @@
+const {test} = require("node:test");
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const fs = require("node:fs");
+const os = require("node:os");
+const {execFileSync} = require("node:child_process");
+const {setTimeout:delay} = require("node:timers/promises");
+const icon = require("../src/main/app-icon.cjs");
+const createNotice = require("../src/main/codex-notice.cjs");
+const model = import("../src/renderer/desktop-model.mjs");
+
+test("拖动只调整可见槽位，隐藏、停用或移除后仍记住原顺序", async () => {
+  const {railOrder} = await model;
+  const catalog = [{id:"a",title:"A"},{id:"b",title:"B"},{id:"d",title:"D"}];
+  const stored = ["A","b","unavailable","d"];
+  const order = railOrder(stored,catalog,["d","a"]);
+  assert.deepEqual(order,["d","b","unavailable","a"]);
+  assert.deepEqual(railOrder(order,catalog),order);
+  assert.deepEqual(railOrder(order,catalog,["d","d"]),order);
+  assert.deepEqual(railOrder(order,catalog,["d","x"]),order);
+});
+
+test("插件筛选同时匹配名称、摘要、分类和启停状态", async () => {
+  const {filterPlugins} = await model;
+  const plugins = [
+    {id:"maa",name:"明日方舟",category:"游戏",summary:"战报",active:true},
+    {id:"codex",name:"Codex",category:"人工智能",active:false,problem:"已修改"},
+  ];
+  assert.deepEqual(filterPlugins(plugins,"MAA 战报","游戏","active"),[plugins[0]]);
+  assert.deepEqual(filterPlugins(plugins,"MAA","游戏","off"),[]);
+  assert.deepEqual(filterPlugins(plugins,"","人工智能","problem"),[plugins[1]]);
+});
+
+test("情景插画在本地时段边界切换，任务优先，缺图回落", async () => {
+  const {sceneKey} = await model;
+  const scenes = {morning:{},day:{},night:{},active:{}};
+  for (const [hour,key] of [[5,"night"],[6,"morning"],[11,"morning"],[12,"day"],[17,"day"],[18,"night"]])
+    assert.equal(sceneKey(hour,false,true,scenes),key);
+  assert.equal(sceneKey(10,true,true,scenes),"active");
+  assert.equal(sceneKey(10,true,false,scenes),"home");
+  assert.equal(sceneKey(10,true,true,{morning:{}}),"morning");
+  assert.equal(sceneKey(10,true,true,{}),"home");
+});
+
+test("Windows 快捷方式优先读独立图标，其次目标应用，跳过网络路径", async () => {
+  const image=name=>({isEmpty:()=>false,getSize:()=>({width:64,height:64}),toDataURL:()=>name});
+  const local = path.resolve("App.exe");
+  const artwork = path.resolve("Harness.ico");
+  const link = path.resolve("DeepSeek Harness.lnk");
+  const shortcut = {target:local,icon:artwork};
+  const electron = {
+    app:{getFileIcon:async file=>image(file)},
+    shell:{readShortcutLink:()=>shortcut},
+    nativeImage:{createFromPath:image},
+  };
+  assert.equal(await icon(link,electron),artwork);
+  assert.equal(await icon({target:link,previous:link},electron),artwork);
+  assert.equal(await icon({target:link,previous:"personal-art"},electron),undefined);
+  shortcut.icon="//remote/icons/other.ico";
+  assert.equal(await icon(link,electron),local);
+  shortcut.target="https://example.invalid";
+  assert.equal(await icon(link,electron),link);
+  assert.equal(await icon("relative.exe",electron),undefined);
+  assert.equal(await icon("//remote/test.exe",electron),undefined);
+});
+
+function fixture(t) {
+  const home=fs.mkdtempSync(path.join(os.tmpdir(),"flyos-notices-"));
+  t.after(()=>fs.rmSync(home,{force:true,recursive:true}));
+  return home;
+}
+
+test("Codex 完成通知保留电脑偏好，只接收空文件信号，不保存或复述会话正文", async t => {
+  const home=fixture(t), notices=[];
+  fs.writeFileSync(path.join(home,"actions.json"),JSON.stringify({pluginServices:{codex:true}}));
+  const service = createNotice({home,notify:(title,body)=>notices.push([title,body])});
+  t.after(()=>service.close());
+  const status=()=>service.command({op:"status"});
+  assert.equal(status().enabled,true);
+  assert.equal(status().listening,false);
+  service.sync(true);
+  assert.equal(status().listening,true);
+  const [python,...args]=JSON.parse(status().config.slice("notify = ".length));
+  const directory=args.at(-1);
+  const emit=type=>execFileSync(python,[...args,JSON.stringify({
+    type,"last-assistant-message":"PRIVATE","input-messages":["PRIVATE"]
+  })]);
+  emit("unrelated");
+  assert.deepEqual(fs.readdirSync(directory),["listening"]);
+  emit("agent-turn-complete");
+  for(const file of fs.readdirSync(directory))assert.equal(fs.statSync(path.join(directory,file)).size,0);
+  for(let n=0;n<40&&!notices.length;n++)await delay(100);
+  assert.equal(notices.length,1);
+  assert.doesNotMatch(JSON.stringify(notices),/PRIVATE/);
+  service.sync(false);
+  emit("agent-turn-complete");
+  assert.equal(status().listening,false);
+  assert.deepEqual(fs.readdirSync(directory),[]);
+  service.sync(true);
+  service.command({op:"set",enabled:false});
+  assert.equal(status().listening,false);
+  const restarted = createNotice({home,notify:()=>assert.fail("unexpected notice")});
+  assert.equal(restarted.command({op:"status"}).enabled,false);
+});
+
+test("Codex 开发沙盒不创建或监听真实事件目录", t => {
+  const home=fixture(t);
+  const service=createNotice({home,sandbox:true,notify:()=>assert.fail("unexpected notice")});
+  assert.throws(()=>service.command({op:"set",enabled:true}));
+  service.sync(true);
+  const state=service.command({op:"set",enabled:true});
+  assert.equal(state.listening,false);
+  assert.equal(state.config,"");
+  assert.equal(fs.existsSync(path.join(home,"codex-notices")),false);
+  service.close();
+});
+
+test("日常版清理示例并保留自定义快捷项，沙盒不会默认引入本机桌面", async () => {
+  const {migrateDesktop} = await model;
+  const custom = {kind:"app",id:"private",name:"我的应用",target:"app.exe",icon:"personal"};
+  const current = {version:2,entries:[custom,{kind:"plugin",plugin:"mobile-demo"}]};
+  const boot = {desktop:"user-desktop",plugins:[]};
+  assert.deepEqual(migrateDesktop({...boot,config:current}).entries,[custom]);
+  assert.deepEqual(migrateDesktop({...boot,config:current,sandbox:true}),current);
+  assert.deepEqual(migrateDesktop({...boot,sandbox:true}).entries,[]);
+  assert.deepEqual(migrateDesktop(boot).entries.map(row=>row.target),["user-desktop"]);
+  const old=migrateDesktop({...boot,config:{tiles:[custom,{kind:"app",target:"@mobile-demo"}]}});
+  assert.equal(old.entries.length,1);
+  assert.equal(old.entries[0].icon,"personal");
+  assert.equal(old.entries[0].target,"app.exe");
+});

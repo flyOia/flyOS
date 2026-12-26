@@ -46,7 +46,11 @@ function inline(f,encoding){
   if(fs.lstatSync(f).size>LIMITS.inline)throw Error("清单、图标或内嵌 HTML 单项不能超过 5 MiB");
   return fs.readFileSync(f,encoding);
 }
-function digestFiles(dir,all,manifest){
+function digestFiles(dir,all,manifest,maaPolicy,options){
+  const itemFiles=maaPolicy?require("./maa/maa-items.cjs"):null;
+  const items=maaPolicy?.resources?itemFiles:null;
+  const pins=items&&options.maaPolicy?.pins;
+  const approvedItems=Object.create(null);
   const key=p.resolve(dir), previous=fileCache.get(key), next=new Map();
   const runtime=manifest.runtimeFiles??[];
   if(!Array.isArray(runtime)||runtime.length>128||runtime.some(x=>typeof x!=="string"||!/^app\/(?:config|debug|logs|cache|data)\/[\w./ -]+\.(?:log|txt|json|bak)$/i.test(x)||p.normalize(x)!==x.split("/").join(p.sep)))throw Error("runtimeFiles 仅支持 app 下明确的运行数据文件");
@@ -64,12 +68,30 @@ function digestFiles(dir,all,manifest){
   // Record the bytes actually covered by desktop approval. The mobile service
   // checks these hashes before caching any independently read web resources.
   const mobileHashes=new Map();
+  // The native bridge is tied to host code and the desktop contract. Mobile
+  // resources are approved separately by the *full* digest and device grant.
+  const native = ["charger-monitor","flclash","ai-quota"].includes(manifest.id)
+    && !manifest.application && !ignored.size ? hash() : null;
+  function recordDigest(k,digest){
+    const rel=k.split(p.sep).join("/");
+    if(rel.startsWith("mobile/"))mobileHashes.set(k,digest.toString("hex"));
+    if(!native || rel==="mobile/manifest.json" ||
+        /^mobile\/public\/.+\.(html|css|js|png|webp|jpe?g)$/.test(rel))return;
+    native.update(JSON.stringify(rel));
+    // Version bumps alone do not change the service or the desktop contract.
+    if(rel==="manifest.json"){
+      const {version,...contract}=manifest;
+      native.update(hash().update(JSON.stringify(contract)).digest());
+    }else native.update(digest);
+  }
   let size=0, unfinished;
   // A partial package never enters the cache. Continue hashing protected
   // files so a changed script takes precedence over a busy runtime file.
   function pending(error) {
     if(!policy.isRuntimePending(error))throw error;
-    unfinished??=error;
+    // A half-written file takes precedence over a metadata-only lookup.
+    // Never let a simultaneous lookup grant manual wait eligibility to it.
+    if(!unfinished||unfinished.online&&!error.online)unfinished=error;
   }
   function validateState(f,rel,rule,st) {
     try{return policy.validate(f,rel,rule,st)}
@@ -80,7 +102,14 @@ function digestFiles(dir,all,manifest){
     const f=p.join(dir,k);
     let st;
     try{st=strict?policy.metadata(f,k.split(p.sep).join("/")):fs.lstatSync(f,{bigint:true})}
-    catch(err){pending(err);continue}
+    catch(err){
+      const rel=k.split(p.sep).join("/");
+      if(pins&&items.eligible(rel)&&items.writing(err)){
+        entries.push({k,f});
+        continue;
+      }
+      pending(err);continue;
+    }
     if(!st.isFile() || (strict && st.nlink!==1n))throw Error(k+" · 非普通文件或多重硬链接");
     size+=Number(st.size);
     if(size>LIMITS.bytes)throw Error("插件超过 5 GiB");
@@ -89,11 +118,51 @@ function digestFiles(dir,all,manifest){
   const layered=manifest.application===true||all.length>100||size>LIMITS.inline;
   const h=hash();
   if(layered)h.update(strict?"flyOS-maa-v2\0":"flyOS-app-v1\0");
+  // Preserve existing smart-mode grants. Bind every non-default selection
+  // to approval even when no matching files are present yet.
+  if(strict&&(maaPolicy.mode!=="smart"||items))h.update(JSON.stringify(["runtime-policy",maaPolicy]));
   for(const {k,f,st} of entries){
+    const rel=strict?k.split(p.sep).join("/"):k;
+    const itemPath=itemFiles?.eligible(rel);
     if(strict){
-      const rel=k.split(p.sep).join("/");
+      if(items&&itemPath){
+        const stamp=st&&fingerprint(st);
+        let entry=previous?.get(k),writing=!st;
+        if(!writing){
+          try{
+            const item=items.inspect(f,rel,st,entry?.item);
+            entry=item?{stamp,item,digest:Buffer.from(item.digest,"hex")}:null;
+          }catch(error){
+            writing=pins&&items.writing(error);
+            entry=null;
+          }
+        }
+        if(writing||entry){
+          if(!writing)next.set(k,entry);
+          ignored.add(k);
+          let value=writing?pins[rel]:entry.item.digest;
+          if(writing)pending(policy.checkingResource(rel));
+          else if(pins&&pins[rel]!==value){
+            const proof=items.verify(rel,entry.item,!!options.verifyOnline);
+            if(proof==="pending")pending(policy.checkingResource(rel,true));
+            // Pending scans can only produce diagnostics, never an executable
+            // plugin. A verified new icon has no prior digest contribution.
+            if(proof!=="unknown")value=pins[rel];
+          }
+          if(value){
+            parts[rel]=approvedItems[rel]=value;
+            h.update(JSON.stringify([rel,"item-v1"])).update(value);
+          }
+          continue;
+        }
+        // Unknown or malformed data remains protected by raw byte checks.
+      }
       const rule=policy.kind(rel);
-      if(rule){
+      if(rule&&!policy.allows(maaPolicy,rule)){
+        // Opting out protects the original bytes. It must never turn a
+        // malformed cache or configuration into an acceptable file.
+        policy.validate(f,rel,rule,st);
+      }else if(rule){
         if(rule==="frame"){
           const stamp=fingerprint(st);
           if(previous?.get(k)?.frame!==stamp)validateState(f,rel,rule,st);
@@ -102,30 +171,36 @@ function digestFiles(dir,all,manifest){
           continue;
         }
         const sig=validateState(f,rel,rule,st);
-        if(!sig){ignored.add(k);continue}
+        // A newly rotated backup is redundant only when its protected
+        // content exactly matches the validated primary configuration.
+        if(!sig||(rule==="config"&&rel.endsWith(".bak")&&
+            parts[rel.slice(0,-4)]===sig.toString("hex"))){
+          ignored.add(k);
+          continue;
+        }
         parts[rel]=sig.toString("hex");
         h.update(JSON.stringify([rel,"state-v2"])).update(sig);
         continue;
       }
     }
     if(ignored.has(k))continue;
-    h.update(JSON.stringify([strict?k.split(p.sep).join("/"):k,Number(st.size)]));
+    h.update(JSON.stringify([rel,Number(st.size)]));
     const mobile=k.startsWith("mobile"+p.sep);
     if(!layered){
-      const copyHash=mobile?hash():null;
+      const copyHash=mobile||native?hash():null;
       feed(h,f,st,copyHash);
-      if(mobile)mobileHashes.set(k,copyHash.digest("hex"));
+      if(copyHash)recordDigest(k,copyHash.digest());
       continue;
     }
     const stamp=fingerprint(st);
     let record=previous?.get(k);
-    if(!record||record.stamp!==stamp){
+    if(itemPath||!record||record.stamp!==stamp){
       const part=hash();try{feed(part,f,st)}catch{throw Error(k+" · 读取失败或写入中")}
       record={stamp,digest:part.digest()};
     }
-    if(strict)parts[k.split(p.sep).join("/")]=record.digest.toString("hex");
+    if(strict)parts[rel]=record.digest.toString("hex");
     next.set(k,record);
-    if(mobile)mobileHashes.set(k,record.digest.toString("hex"));
+    if(mobile||native)recordDigest(k,record.digest);
     h.update(record.digest);
   }
   if(unfinished){
@@ -138,7 +213,8 @@ function digestFiles(dir,all,manifest){
     fileCache.set(key,next);
     if(fileCache.size>32)fileCache.delete(fileCache.keys().next().value);
   }else fileCache.delete(key);
-  return {digest:h.digest("hex"),size,layered,ignored,parts,mobileHashes};
+  if(items)maaPolicy.pins=approvedItems;
+  return {digest:h.digest("hex"),nativeDigest:native?.digest("hex"),size,layered,ignored,parts,mobileHashes};
 }
 function local(url) {
   const u = new URL(url);
@@ -149,7 +225,7 @@ function local(url) {
     throw Error("只支持本机 HTTP 接口");
   return u;
 }
-function read(dir) {
+function read(dir,options={}) {
   const fileName=p.join(dir,"manifest.json");
   if(fs.lstatSync(dir).isSymbolicLink()||!fs.lstatSync(fileName).isFile())throw Error("manifest.json · 路径或链接错误");
   const raw=inline(fileName,"utf8");
@@ -161,10 +237,11 @@ function read(dir) {
   }
   const all=files(dir,"",[],strict),index=new Set(all);
   if(!index.has("manifest.json"))throw Error("缺少 manifest.json");
-  const {digest,size,layered,ignored,parts,mobileHashes}=digestFiles(dir,all,m);
+  const maaPolicy=strict?policy.publicChoice(options.maaPolicy):undefined;
+  const {digest,nativeDigest,size,layered,ignored,parts,mobileHashes}=digestFiles(dir,all,m,maaPolicy,options);
   if(raw!==inline(p.join(dir,"manifest.json"),"utf8"))throw Error("插件清单正在更新");
   const file = (k) => {
-    if (typeof k !== "string" || p.isAbsolute(k) || /[:\x00]/.test(k) || (strict && (k.includes("\\") || k.split("/").some(v=>!v||v==="."||v==="..") || policy.kind(k))) || !index.has(p.normalize(k)) || ignored.has(p.normalize(k)) || k.split(/[\\/]/).includes(".."))
+    if (typeof k !== "string" || p.isAbsolute(k) || /[:\x00]/.test(k) || (strict && (k.includes("\\") || k.split("/").some(v=>!v||v==="."||v==="..") || policy.kind(k) || (maaPolicy?.resources&&require("./maa/maa-items.cjs").eligible(k)))) || !index.has(p.normalize(k)) || ignored.has(p.normalize(k)) || k.split(/[\\/]/).includes(".."))
       throw Error("插件内找不到受校验的入口 " + k);
     return p.join(dir, k);
   };
@@ -238,7 +315,7 @@ function read(dir) {
     id: m.id,
     name: m.name,
     version: String(m.version || "1"),
-    digest, size, layered, parts, mobileHashes, runtimeFiles:[...ignored],
+    digest, nativeDigest, size, layered, parts, mobileHashes, runtimeFiles:[...ignored], maaPolicy,
     icon,
     widgets,
     provider: a,
@@ -337,4 +414,8 @@ function copyChecked(dir,root){
   return {id:a.id,digest:a.digest};
 }
 if(!isMainThread && workerData?.job==="import")parentPort.postMessage(copyChecked(workerData.dir,workerData.root));
-module.exports={read,sample,normalizeSample,importDirectory,LIMITS};
+function sampleError(id,data){
+  if(!data)return null;
+  return normalizeSample(id,data)?.error || (id==="maa" && data.maa?.error) || null;
+}
+module.exports={read,sample,normalizeSample,sampleError,importDirectory,LIMITS};

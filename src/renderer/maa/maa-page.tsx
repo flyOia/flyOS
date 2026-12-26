@@ -1,6 +1,7 @@
 import React from "react"
-import {Play,ExternalLink,Clock3,PanelsTopLeft,Sunrise,Swords,Building2,Users,ShoppingBag,Gift,Palette,Database,ListChecks,ChevronDown,LayoutDashboard,Radio,ScrollText,Check,ChevronRight,Camera,ScanLine,Smartphone,Send,RefreshCw,Square,Activity,Monitor,ImageIcon,CalendarClock,ArrowUpRight,PackageOpen,Search,Timer,CalendarDays,Maximize2,X,ChevronUp,ChartNoAxesColumn,Layers3,MountainSnow} from "lucide-react"
+import {Play,Clock3,PanelsTopLeft,Sunrise,Swords,Building2,Users,ShoppingBag,Gift,Palette,Database,ListChecks,ChevronDown,LayoutDashboard,Radio,ScrollText,Check,ChevronRight,Camera,ScanLine,Smartphone,Send,RefreshCw,Square,Activity,Monitor,ImageIcon,CalendarClock,ArrowUpRight,PackageOpen,Search,Timer,CalendarDays,Maximize2,X,ChevronUp,ChartNoAxesColumn,MountainSnow} from "lucide-react"
 import "./maa-mist.css"
+import {History,RoundQueue,useQueue} from "./maa-queue"
 const Pine=React.memo(function Pine(){
  const ridges=Array.from({length:5},(_,i)=>{
   const y=(x:number)=>Math.round(186+27*i-x*.097+17*Math.sin(x/95+i*2)+8*Math.sin(x/50+i*1.25)+3*Math.cos(x/17+i)+2*Math.cos(x*.76+i))
@@ -44,6 +45,7 @@ function Loot({loot,open}:{loot:any,open?:()=>void}){
  {items.length?<div className="mLootList">{items.map(x=><div key={x.id} className="mItem">
  {x.icon?<img src={"data:image/png;base64,"+x.icon} alt=""/>:<span className="mFallback"><PackageOpen/></span>}<div>{x.name}<strong>× {x.qty.toLocaleString("zh-CN")}</strong></div>
  </div>)}</div>:<p className="mFine">{loot?.unconfirmed?"日报暂不可读或内容异常，无法核对当天掉落。":loot?.reportStatus==="absent"?"当日没有日报文件。":"该日的 MAA 作战日报暂无已确认的掉落。"}</p>}
+ {!!loot?.excludedSessions&&<small className="mWarn">有 {loot.excludedSessions} 条作战记录与未确认的任务重叠，已排除。</small>}
  </div>
 }
 function Log({lines,title="运行日志"}){
@@ -81,7 +83,7 @@ function Queue({s,plans,open}){
  const planList=plans?.filter(t=>t.enabled)||[]
  let idx=0
  return <div className="mCard mQueue">
- <div className="mBetween"><h2><ListChecks/>当前队列</h2><button className="mLink" onClick={open}>{s?.checked?.length??"—"} 项勾选<ArrowUpRight/></button></div>
+ <div className="mBetween"><h2><ListChecks/>日常配置</h2><button className="mLink" onClick={open}>{s?.checked?.length??"—"} 项勾选<ArrowUpRight/></button></div>
  <div className="mRows">{s?.checked?.map((x,i)=>{
    const Icon=icons[x]||ListChecks,plan=x==="刷理智"?planList[idx++]:null
    return <div key={i} className="mRow">
@@ -96,6 +98,8 @@ function Queue({s,plans,open}){
 
 
 export default function MaaPage({data,tasks,dailyIssue,settings,panel}){
+ const {state:queue,error:queueError}=useQueue()
+ const sandbox=!!queue?.sandbox
  const s=data?.maa, call=(window as any).fly.call
  const schedules=tasks.filter(t=>t.target.replaceAll("\\","/").toLowerCase().endsWith("/plugins/maa/daily.py"))
  const today=new Date().toLocaleDateString("sv-SE")
@@ -108,8 +112,9 @@ export default function MaaPage({data,tasks,dailyIssue,settings,panel}){
    const intent=missed?{kind:"makeup",id:task.id,day:today,at:task.at,changed:task.changed,revision:task.revision}:{kind:"manual"}
    set("正在请求启动…")
    try{
-     const result=await call("maaRun",intent)
-     set(result?.dailyIssue?"任务已受理，每日记录暂未保存，请勿重复提交":"正在准备模拟器与 MAA…")
+     const reply=await call("maaRun",intent)
+     set(reply?.dailyIssue?"任务已受理，每日记录暂未保存。请核对队列，不要重复提交。":
+       reply?.existing?"本次任务已受理，请查看原队列记录":"已提交完整日常，请查看双端队列")
    }catch(e){set(String(e))}finally{setTimeout(()=>set(""),10000)}
  }
 
@@ -135,14 +140,20 @@ export default function MaaPage({data,tasks,dailyIssue,settings,panel}){
  const [page,setPage]=React.useState(0)
  const [detail,show]=React.useState<any>(null),[toast,notify]=React.useState(""),[failure,fail]=React.useState("")
  const timer=React.useRef<any>(null),box=React.useRef<HTMLDivElement>(null)
+ const reports=React.useRef<HTMLDivElement>(null)
+ function showReports(){
+   setPage(0)
+   requestAnimationFrame(()=>reports.current?.scrollIntoView({behavior:"smooth",block:"start"}))
+ }
  function notice(msg){clearTimeout(timer.current);notify(msg);timer.current=setTimeout(()=>notify(""),6500)}
  async function refresh(){
-   try{const r=await api("summary");show(r);fail("")}catch(e){fail(err(e))}
+   if(!queue?.reports||sandbox)return
+   try{const r=await api("summary");show(r);fail("")}catch{fail("暂时无法读取日常战报，请检查 MAA 远程服务")}
  }
- React.useEffect(()=>{refresh();const poll=setInterval(()=>{if(!document.hidden&&!dock)refresh()},s?.active?6000:30000);return ()=>clearInterval(poll)},[s?.active,s?.started,dock,page])
+ React.useEffect(()=>{refresh();const poll=setInterval(()=>{if(!document.hidden&&!dock)refresh()},s?.active?6000:30000);return ()=>clearInterval(poll)},[s?.active,s?.started,dock,page,sandbox,queue?.reports,queue?.history[0]?.id,queue?.history[0]?.report])
  React.useEffect(()=>()=>clearTimeout(timer.current),[])
  function select(i){setPage(i);box.current?.scrollTo({top:0})}
- const open=()=>{hintSet("正在连接 MAA…");showDock(true)}
+ const open=()=>{if(sandbox)return notice("沙盒不启动真实程序");hintSet("正在连接 MAA…");showDock(true)}
 
 
  if(dock)return <div className="maaDock">
@@ -159,23 +170,24 @@ export default function MaaPage({data,tasks,dailyIssue,settings,panel}){
  </div>
 
 
- const latest=detail?.runs?.[0],loot=detail?.loot?.[latest?.day],active=!!s?.active
+ const latest=detail?.runs?.[0],active=!!queue?.current||!!s?.active
  const failed=s?.error||data?.error||(!active&&s?.message&&/未完成|报错|中断/.test(s.message))
- const scheduledFailure=task?.last===today&&task?.status==="启动失败"
+ const unsent=task?.last===today&&typeof task.status==="string"&&task.status.startsWith("MAA 定时轮未下发")?task.status:""
+ const scheduledFailure=task?.last===today&&(task?.status==="启动失败"||!!unsent)
  const retried=scheduledFailure&&latest?.date===today&&latest.verified&&latest.state==="已完成"&&latest.start.slice(0,5)>=task.at
  const taskFailed=scheduledFailure&&!active&&!retried
  const live=latest?.steps?.filter(t=>!t.end)?.at(-1)
- const subtitle=active?"日常执行中":missed?"今日未触发":taskFailed||failed?"需要检查":latest?.state==="已完成"?(retried?"定时启动失败 · 手动执行已完成":"队列已结束"):"日常计划"
- const headline=missed?"已错过今天 "+task.at+" 的日常":taskFailed?"定时任务启动失败":active?(live?short(live.name)+"进行中":"日常执行中"):failed?"日常未完整执行":latest?.state==="已完成"?(latest.date===today?"今日日常已完成":"上次日常已完成"):s?.message||"等待日常任务"
+ const subtitle=sandbox?"开发沙盒 · 仅模拟":active?"任务执行中":missed?"今日未触发":taskFailed||failed?"需要检查":latest?.state==="已完成"?(retried?"定时启动失败 · 手动执行已完成":"队列已结束"):"日常计划"
+ const headline=queue?.saving?(queue.readFault?"正在读取队列":"正在保存队列"):queue?.storagePaused?"队列已暂停":queue?.current?.step||(taskFailed&&unsent?"定时轮未下发":!active&&queue?.history[0]?queue.history[0].title+" · "+queue.history[0].status:missed?"已错过今天 "+task.at+" 的日常":taskFailed?"定时任务启动失败":active?(live?short(live.name)+"进行中":"日常执行中"):failed?"日常未完整执行":latest?.state==="已完成"?(latest.date===today?"今日日常已完成":"上次日常已完成"):s?.message||"等待日常任务")
  const next=task?.enabled?((task.last===today||task.missed===today||new Date().toTimeString().slice(0,5)>task.at)?"明天 ":"今天 ")+task.at:""
- const tabs=[["运行看板",LayoutDashboard],["远程控制",Radio],["日常战报",ChartNoAxesColumn]] as const
+ const tabs=[["运行与战报",LayoutDashboard],["远程控制",Radio],["历史统计",ChartNoAxesColumn]] as const
  return <div className="mMist" ref={box}>
  <div className="mWrap">
    <div className="mBetween mNav">
     <div className="mTabs">{tabs.map(([label,Icon],i)=><button key={label} aria-pressed={page===i} onClick={()=>select(i)}><Icon/>{label}</button>)}</div>
     <button onClick={settings} className="mClock" title={"调度器最近心跳 · "+(detail?.heartbeat||"等待记录")}><Clock3/>{task?(task.enabled?"每天 ":"已暂停 ")+task.at:"设置每日任务"}<ChevronRight/></button>
    </div>
-   {failure&&<div className="mProblem">{failure}</div>}
+   {(queueError||failure)&&<div className="mProblem">{queueError||failure}</div>}
    {dailyIssue&&<div className="mProblem" role="alert">每日记录暂不可用，补跑已暂停。请在每日任务中重新读取配置。
      <button className="mLink" onClick={settings}>检查每日任务</button></div>}
    {page===0?<><div className="mHero">
@@ -183,28 +195,27 @@ export default function MaaPage({data,tasks,dailyIssue,settings,panel}){
     <div className="mHeroText">
       <div className={"mKicker"+(failed||taskFailed||missed?" mWarn":"")}><i/>{subtitle}{latest&&!missed&&!active&&!taskFailed&&<small>{fmtDay(latest.date)} · {latest.end}</small>}</div>
       <h1>{headline}</h1>
-      <div className="mMeta">{blocked?"补跑前需要核对原任务。":missed?"不会自动补跑。手动补跑将按当前勾选执行。":failed||active||taskFailed?(taskFailed?"请检查插件权限和远程连接":s?.error||data?.error||s?.message):
+      <div className="mMeta">{queue?.current?queue.current.title+" · 等待 "+queue.waiting.length+" 轮":blocked?"补跑前需要核对原任务。":missed?"不会自动补跑。手动补跑将按当前勾选执行。":failed||active||taskFailed?(taskFailed?unsent||"请检查插件权限和远程连接":s?.error||data?.error||s?.message):
       <>MAA {s?.version}　/　{s?.profile||"读取中"}　/　MuMu 12 · 实例 0</>}</div>
       <div className="mActions">
-        <button className="mPrimary" disabled={blocked||!!note||active||!s?.checked?.length} onClick={run}><Play/>{blocked?"补跑已暂停":missed?"手动补跑":dailyIssue?"独立执行日常":active?"执行中":"立即执行"}</button>
-        <button className="mWhite" onClick={open} title="在这里嵌入 MAA"><PanelsTopLeft/>打开MAA</button>
-        <button className="mWhite" onClick={()=>call("plugin","maa").catch(e=>notice(err(e)))} title="独立窗口"><ExternalLink/>打开原版</button>
+        <button className="mPrimary" disabled={blocked||!!note||!queue||queue.draining||queue.storagePaused||queue.saving||!sandbox&&!s?.checked?.length} onClick={run}><Play/>{blocked?"补跑已暂停":missed?"手动补跑":dailyIssue?"独立执行日常":active?"排入完整日常":"执行完整日常"}</button>
+        {!sandbox&&<button className="mWhite" onClick={open} title="在这里嵌入 MAA"><PanelsTopLeft/>嵌入 MAA</button>}
       </div>
     </div>
    </div>
    {(note||hint)&&<p className="mHint">{note||hint}</p>}
-   {loot&&<Loot loot={loot} open={()=>select(2)}/>}
-   <div className="mPair">
+   {queue&&<RoundQueue state={queue} notice={notice}/>}
+   {!sandbox&&<><div className="mPair">
      <Queue s={s} plans={detail?.plans} open={open}/>
      <div className="mCard">
-       <div className="mBetween"><h2><Timer/>{active?"本次运行":"上次运行"}</h2><small>{s?.time}</small></div>
-       <Stats run={latest} loot={loot}/>
-       {latest&&<div className="mBetween mSub"><small>{latest.start} – {latest.end}</small><small>{latest.closingNote||(latest.closed?"模拟器已关闭":latest.verified?"已收到回执":"运行记录")}{latest.skips?" · 跳过 "+latest.skips+" 项":""}</small></div>}
+       <div className="mBetween"><h2><Timer/>日常日志</h2><small>{s?.time}</small></div>
        <Log lines={active?s?.lines:latest?.logs||s?.lines}/>
-       <button className="mLink mMore" onClick={()=>select(2)}>任务用时与历史战报<ArrowUpRight/></button>
      </div>
-   </div></>:page===1?<Remote active={active} duplicate={detail?.plans?detail.plans.length>1:s?.checked?.filter(x=>x==="刷理智").length>1} open={open} notice={notice}/>:<Reports data={detail} refresh={refresh} notice={notice}/>}
-   <div className="mBottom"><div><CalendarClock/>{next?"下次执行 · "+next:"自动执行未启用"}　{task?.enabled?"电脑需保持唤醒，flyOS 需运行":""}</div><button onClick={()=>select(2)}><Smartphone/>{detail?.bark?.auto?"Bark 自动战报已开启":"Bark 战报设置"}<ChevronRight/></button></div>
+   </div>
+   <div ref={reports} style={{marginTop:18}}>{detail&&<Reports data={detail} refresh={refresh} notice={notice}/>}</div></>}
+   </>:page===1?sandbox?<p className="mHint">开发沙盒不会连接模拟器或发送截图。请在「运行与战报」中模拟任务。</p>:
+   <Remote active={active} open={open} notice={notice}/>:<History recent={queue?.history[0]?.id}/>}
+   <div className="mBottom"><div><CalendarClock/>{next?"下次执行 · "+next:"自动执行未启用"}　{task?.enabled?"电脑需保持唤醒，flyOS 需运行":""}</div>{detail&&<button onClick={showReports}><Smartphone/>{detail?.bark?.auto?"Bark 自动战报已开启":"Bark 战报设置"}<ChevronRight/></button>}</div>
  </div>
  {toast&&<button className="mToast" role="status" onClick={()=>notify("")}>{toast}<X/></button>}
  </div>
@@ -215,6 +226,27 @@ function Zoom({src,close}){
  React.useEffect(()=>{const key=e=>{if(e.key==="Escape")close()};window.addEventListener("keydown",key);return ()=>window.removeEventListener("keydown",key)},[close])
  return <div className="mZoom" role="dialog" aria-label="图片预览" onClick={close}><button aria-label="关闭预览" autoFocus><X/></button><img src={src} alt="图片预览"/></div>
 }
+function Recruitment({value}){
+ if(!value)return null
+ return <section className="mCard mRecruit" aria-label="公开招募">
+   <div className="mBetween"><h2><Users/>公开招募</h2><small>本轮日常</small></div>
+   <h3>已招募</h3>
+   {value.groups.length?value.groups.map(group=><div className="mRecruitRow" key={group.stars}>
+     <strong>{group.stars}★ × {group.count}</strong>
+     <span>{group.names.join("、")||"未识别名字"}</span>
+   </div>):<p className="mFine">{value.earned}</p>}
+   {!!value.unread&&<p className="mFine">有 {value.unread} 次领取结果未识别</p>}
+   <h3>待手动确认</h3>
+   <div className="mRecruitCounts">{value.guarantees.map(row=>
+     <strong key={row.stars} data-active={!!row.count}>{row.stars}★ × {row.count}</strong>)}</div>
+   {value.pending.map(row=><div className="mRecruitRow" key={row.slot}>
+     <strong>{row.slot} 号位 · {row.stars}★</strong><span>{row.tags.join(" + ")}
+       {row.observed.length>row.tags.length&&<small style={{display:"block"}}>其他标签　{row.observed.filter(tag=>!row.tags.includes(tag)).join("、")}</small>}
+     </span>
+   </div>)}
+   <p className="mFine">{value.uncertain?"部分记录无法核实，请在游戏内确认。":"每个招募位仅计最高保底星级，未计入已招募。"}</p>
+ </section>
+}
 function Reports({data,refresh,notice}){
  const [id,pick]=React.useState(""),[image,img]=React.useState(""),[problem,fail]=React.useState(""),[busy,setBusy]=React.useState(false),[zoom,expand]=React.useState(false)
  const runs=(data?.runs||[]).filter(x=>x.state!=="未确认"),run=runs.find(r=>r.id===id)||runs[0]
@@ -224,12 +256,12 @@ function Reports({data,refresh,notice}){
    img("");fail("")
    if(run)api("preview",{id:run.id}).then(x=>live&&img(x)).catch(e=>live&&fail(err(e)))
    return ()=>{live=false}
- },[run?.id,run?.state,run?.closingNote,run?.closed,loot?.reportStatus,loot?.count,loot?.depot?.to])
+ },[run?.id,run?.state,run?.closingNote,run?.closed,JSON.stringify(run?.recruitment),loot?.previewRevision,loot?.reportStatus,loot?.count,loot?.depot?.to])
  async function change(op){
    setBusy(true)
    try{
-    const result=await api(op,op==="auto"?{value:!bark?.auto}:{id:run?.id})
-    notice(op==="auto"?(result.auto?"日常结束后将推送战报":"已关闭战报推送，MAA 原生通知不变"):result)
+    const result=await api(op,["auto","recruitScan"].includes(op)?{value:!bark?.[op]}:{id:run?.id})
+    notice(op==="recruitScan"?(result.recruitScan?"已开启本机公招识别":"已关闭本机公招识别"):op==="auto"?(result.auto?"每轮结束后将推送战报":"已关闭战报推送，MAA 原生通知不变"):result)
     await refresh()
    }catch(e){notice(err(e))}finally{setBusy(false)}
  }
@@ -240,13 +272,18 @@ function Reports({data,refresh,notice}){
     <div className="mBetween"><h2><CalendarDays/>日常记录</h2>
     {!!runs.length&&<select className="mSelect" aria-label="选择运行记录" value={run.id} onChange={e=>pick(e.target.value)}>{runs.map(x=><option value={x.id} key={x.id}>{x.date.slice(5)}　{x.start} · {x.state}</option>)}</select>}</div>
     {run?<><Stats run={run} loot={loot}/><div className="mBetween mSub"><small>{run.start} – {run.end}</small><small>{run.closingNote||(run.closed?"模拟器已关闭":"未确认关闭")}{run.report&&" · "+run.report}{run.skips?" · 跳过 "+run.skips+" 项":""}</small></div>
+      {run.depotStatus&&<p className="mFine">仓库识别 · {run.depotStatus}</p>}
       {!!loot?.stages?.length&&<div className="mStage">{loot.stages.map(x=><span key={x.name}>{x.name} × {x.count}</span>)}{loot.medicine>0&&<span>用药 {loot.medicine}</span>}{loot.stones>0&&<span>源石 {loot.stones}</span>}</div>}</>:<p className="mFine">日常结束后在这里查看战报。</p>}
     </div>
-    {run&&<><Loot loot={loot}/><Depot depot={loot?.depot}/><div className="mCard"><Bars run={run}/><Log lines={run.logs}/></div></>}
+    {run&&<><Recruitment value={run.recruitment}/><Loot loot={loot}/><Depot depot={loot?.depot}/><div className="mCard"><Bars run={run}/><Log lines={run.logs}/></div></>}
   </div>
   <div className="mColumn mBark">
-   <div className="mCard"><div className="mBetween"><h2><Smartphone/>Bark 战报</h2><button role="switch" aria-checked={!!bark?.auto} aria-label="日常结束后自动发送" className="mSwitch" disabled={!bark||busy} onClick={()=>change("auto")}><i/></button></div>
-    <p className="mFine">{data?.reportProblem?"暂时无法核对推送设置":bark?.auto?"日常结束后自动发送":"仅手动发送"}。文字战报在 Bark 归档，不设过期时间。图片链接最长有效 12 小时，需电脑和服务在线。过期后可选择历史战报重发。MAA 原生通知独立保留。</p>
+   <div className="mCard"><div className="mBetween"><h2><Smartphone/>Bark 战报</h2><button role="switch" aria-checked={!!bark?.auto} aria-label="每轮结束后自动发送" className="mSwitch" disabled={!bark||busy} onClick={()=>change("auto")}><i/></button></div>
+    <p className="mFine">{data?.reportProblem?"暂时无法核对推送设置":bark?.auto?"每轮结束后自动发送":"仅手动发送"}。文字战报在 Bark 归档，不设过期时间。图片链接最长有效 12 小时，需电脑和服务在线。过期后可选择历史战报重发。MAA 原生通知独立保留。</p>
+    <div className="mBetween mRecruitOption"><h3>本机识别公招结果</h3>
+      <button type="button" role="switch" aria-checked={!!bark?.recruitScan} aria-label="本机识别公招结果"
+        className="mSwitch" disabled={!bark||busy} onClick={()=>change("recruitScan")}><i/></button></div>
+    <p className="mFine">开启后，日常领取期间通过本机 ADB 读取模拟器画面，使用 Windows 中文 OCR 核对干员。截图不保存、不上传。识别结果会出现在本轮战报中。待选标签无需开启。</p>
     {data?.reportProblem?<small className="mWarn">{data.reportProblem}</small>:!bark?.hasKey&&<small>未找到本地 Bark 密钥。</small>}
     {bark?.last&&<div className="mReceipt"><small>{new Date(bark.last.at).toLocaleString("zh-CN")} · {bark.last.kind}</small><div>{bark.last.status}</div></div>}
     <div className="mActions"><button className="mPrimary" onClick={()=>change("report")} disabled={!run||!bark?.hasKey||busy||bark?.busy}><Send/>{busy||bark?.busy?"处理中…":"发到 Bark"}</button>
@@ -258,9 +295,9 @@ function Reports({data,refresh,notice}){
  </div>
  {zoom&&image&&<Zoom src={image} close={()=>expand(false)}/>}</>
 }
-const commands={HeartBeat:"查询状态",CaptureImageNow:"立即截图",StopTask:"停止任务",LinkStart:"一键长草","LinkStart-WakeUp":"开始唤醒","LinkStart-Combat":"刷理智","LinkStart-Base":"基建换班","LinkStart-Recruiting":"公开招募","LinkStart-Mall":"信用购物","LinkStart-Mission":"领取奖励"}
-const syms={HeartBeat:Activity,CaptureImageNow:Camera,StopTask:Square,LinkStart:Play}
-function Remote({active,duplicate,open,notice}){
+const commands={HeartBeat:"查询状态",CaptureImageNow:"立即截图",StopTask:"停止任务"}
+const syms={HeartBeat:Activity,CaptureImageNow:Camera,StopTask:Square}
+function Remote({active,open,notice}){
  const [info,set]=React.useState<any>({history:[]}),[image,img]=React.useState(""),[zoom,expand]=React.useState(false),[busy,processing]=React.useState(""),[error,problem]=React.useState("")
  const known=React.useRef(""),seq=React.useRef(0)
  const ready=info.vm==="ready",pending=(t)=>["等待领取","已下发"].includes(t.state),working=active||info.history.some(t=>t.type.startsWith("LinkStart")&&pending(t))
@@ -283,9 +320,10 @@ function Remote({active,duplicate,open,notice}){
  }
  const command=k=>{
   const name=commands[k],Icon=syms[k]||icons[name]||ListChecks
-  const blocked=duplicate&&k==="LinkStart-Combat"
-  return <button key={k} title={blocked?"打开MAA，右键目标任务选择单次运行":name} className={k==="LinkStart"?"mPrimary":k==="StopTask"?"mStop":"mWhite"} disabled={!blocked&&(!!busy||!info.online||(!ready&&!["HeartBeat","StopTask"].includes(k))||(working&&k.startsWith("LinkStart"))||info.history.some(t=>pending(t)&&t.type===k))} onClick={blocked?open:()=>update(k)}>
-   <Icon/>{busy===k?"请求中…":blocked?"刷理智 · 打开MAA":name}{blocked&&<ArrowUpRight/>}
+  return <button key={k} title={name} className={k==="StopTask"?"mStop":"mWhite"}
+   disabled={!!busy||!info.online||(!ready&&k==="CaptureImageNow")||(working&&k==="StopTask")||info.history.some(t=>pending(t)&&t.type===k)}
+   onClick={()=>update(k)}>
+   <Icon/>{busy===k?"请求中…":name}
   </button>
  }
  return <>
@@ -299,12 +337,7 @@ function Remote({active,duplicate,open,notice}){
      <div className="mControls">{["HeartBeat","StopTask"].map(command)}</div>
      {(info.error||error)&&<p className="mProblem">{info.error||error}</p>}
     </div>
-    <div className="mCard">
-     <h2><Layers3/>任务控制</h2>
-     <div className="mControls mWide">{Object.keys(commands).slice(3).map(command)}</div>
-     {duplicate&&<p className="mHint">有多条刷理智配置，单刷请在 MAA 中右键目标任务，选择「单次运行」。</p>}
-     <p className="mFine">此处执行结束后保留模拟器。如需自动关闭，请从运行看板启动日常。</p>
-    </div>
+    <p className="mFine">任务启动和停止统一在「运行与战报」处理。这里可查看电脑远程连接，捕获画面或停止 MAA 中独立启动的任务。</p>
   </div>
   <div className="mColumn">
    <div className="mCard"><div className="mBetween"><h2><ScanLine/>模拟器画面</h2>{image&&<small>{new Date(info.captured).toLocaleTimeString("zh-CN")} 截图</small>}</div>

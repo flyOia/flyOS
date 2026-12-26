@@ -1,0 +1,571 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const vm = require("node:vm");
+const { execFileSync } = require("node:child_process");
+const { createBusiness, projection } = require("../src/main/business.cjs");
+const { demoStations } = require("../src/main/charger.cjs");
+const { read } = require("../src/main/plugins.cjs");
+const { plan, sandboxCatalog } = require("../src/main/maa/maa-plan.cjs");
+const { createCatalog } = require("../packages/flyos-mobile/services/catalog.cjs");
+const { createDevices } = require("../packages/flyos-mobile/services/devices.cjs");
+const { readMobile } = require("../packages/flyos-mobile/services/manifest.cjs");
+const { quickActions, actionSummary } = require("../packages/flyos-mobile/ui/app.js");
+const fixtures = require("../src/main/devkit/fixtures.cjs");
+
+const ids = ["ai-quota","charger-monitor","dorm-ddns","flclash","homework","maa"];
+const plugin = id => read(path.resolve(__dirname, "../packages", id));
+function temporary(t) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "flyos-business-"));
+  t.after(() => fs.rmSync(base, {recursive:true,force:true}));
+  return base;
+}
+
+test("Mobile v1 的六个业务页面共用受信 UI，仅公布清单声明的标量和扁平数组", async t => {
+  const business = createBusiness({root:temporary(t), sandbox:true, enabled:()=>true, trusted:()=>true, changed(){},
+    queue:()=>({snapshot:()=>({...sandboxCatalog,sandbox:true,current:{title:"1-7",step:"执行中"}})})});
+  const plugins = ids.map(plugin);
+  const inputs = Object.fromEntries(plugins.map(p=>[p.id, {digest:p.digest,time:123,data:fixtures.sample(p.id)}]));
+  inputs.codex = { data:{ value:0 } };
+  inputs.deepseek = { data:{ widgets:{ weekly:{value:26.8}, balance:{value:"private"} } } };
+  inputs["charger-monitor"].data = await business.sample(plugin("charger-monitor"));
+  const catalog = createCatalog(id=>business.read(id, key=>inputs[key]),business.handlers);
+  assert.equal(business.read("ai-quota", key=>inputs[key]).data, undefined);
+  business.quota([{id:"codex",value:0}, {id:"deepseek",value:26.8,unit:"¥",details:"private"}]);
+  catalog.sync(plugins);
+  assert.deepEqual(catalog.status().issues, []);
+  const grants = catalog.authorize(catalog.status().plugins);
+  const mobile = catalog.snapshot({grants}).plugins;
+  assert.equal(mobile.length,6);
+  for (const p of plugins) {
+    const m = readMobile(p);
+    const page = m.files.get(m.page).toString();
+    assert.ok(m.widget && m.page);
+    assert.ok(!page.includes("{{fly:ui}}"));
+    const scripts = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+    assert.equal(scripts.length, 2);
+    for (const [, script] of scripts) new vm.Script(script);
+    const item = mobile.find(row=>row.id===p.id);
+    assert.equal(item.status,"ready");
+    assert.deepEqual(Object.keys(item.data).sort(), [...m.fields].sort());
+    assert.doesNotMatch(JSON.stringify(item.data), /private|widgets|cookie|token|secret|authorization/i);
+  }
+  const data = id=>mobile.find(p=>p.id===id).data;
+  assert.deepEqual(data("ai-quota").values,[0,26.8]);
+  assert.deepEqual(data("ai-quota").units,["%","¥"]);
+  assert.equal(data("dorm-ddns").issues,0);
+  assert.equal(data("homework").pending,2);
+  assert.equal(data("flclash").percent,24);
+  assert.equal(data("maa").current,"1-7");
+  assert.equal(data("charger-monitor").idle[0],0);
+  assert.equal(data("charger-monitor").idle[2],null);
+  assert.equal(data("charger-monitor").hourly.length,72);
+});
+
+test("手机摘要剔除 IP、密钥、站点设备标识、作业链接和 MAA 运行日志", () => {
+  const station = demoStations();
+  station.items[0].device = "private";
+  const samples = {
+    homework:{widgets:{board:{rows:[{status:"private",title:"阅读",group:"已完成",url:"private"}]}}},
+    flclash:{widgets:{quota:{used:0,total:100,count:0,profile:"private",detail:[{addr:"private"}]}}},
+    "dorm-ddns":{widgets:{summary:{root_message:"private",domain:"private",ip:"private"}}},
+    "charger-monitor":station,
+    maa:{history:[{title:"访问",status:"成功",detail:"private",id:"private"}],config:"private"},
+  };
+  for (const [id,sample] of Object.entries(samples))
+    assert.doesNotMatch(JSON.stringify(projection(id,sample)), /private/);
+  assert.equal(projection("homework",samples.homework).pending,0);
+  assert.equal(projection("homework",{}).pending,null);
+  assert.equal(projection("flclash",samples.flclash).connections,0);
+});
+
+test("充电站桌面和手机共用同一版本，重复请求、重启及停用均不得二次操作",async t=>{
+  const base=temporary(t);
+  const root=path.join(base,"plugins");
+  let active=true;
+  const refreshes=[];
+  const create=()=>createBusiness({root,sandbox:true,enabled:()=>active,trusted:()=>active,refresh:key=>refreshes.push(key)});
+  const desktop=create(), id="charger-monitor";
+  const sample=async engine=>(await engine.sample({id})).widgets.availability;
+  const initial=await sample(desktop);
+  const reserve=desktop.handlers.get(id+":reserve");
+  const start={armed:true,stations:[1],revision:initial.revision};
+  for(const change of [{stations:[1,1]},{stations:[]},{stations:["x"]},{stations:[88]},
+    {revision:"bad"},{armed:1},{script:"test"}])
+    await assert.rejects(reserve({payload:{...start,...change}}));
+  const sent = await Promise.allSettled([reserve({payload:start}), desktop.reserve(start)]);
+  assert.equal(sent.filter(x=>x.status==="fulfilled").length,1);
+  assert.equal(refreshes.length,1);
+  const running=await sample(desktop);
+  assert.equal(running.armed,true);
+  assert.deepEqual(running.selected,[1]);
+  await desktop.pause(id);
+  const restarted=create();
+  const again=await sample(restarted);
+  assert.equal(again.since,running.since);
+  assert.equal(again.revision,running.revision);
+  assert.deepEqual(again.selected,[1]);
+  await assert.rejects(restarted.reserve(start));
+  const stop={armed:false,revision:again.revision};
+  assert.equal((await restarted.reserve(stop)).outcome,"applied");
+  assert.equal((await sample(restarted)).armed,false);
+  await assert.rejects(restarted.reserve(stop));
+  active=false;
+  assert.throws(()=>reserve({payload:start}));
+  assert.deepEqual(fs.readdirSync(path.join(base,"data/plugins",id)),["sandbox-queue.json"]);
+});
+
+test("MAA 的单独启动和入队权限互斥，拒绝传入额外命令或未确认关卡", async t=>{
+  const submitted=[];
+  const queue={submit:async (payload,meta)=>{
+    const result=plan(payload,sandboxCatalog,true);
+    submitted.push({result,meta});
+    return {ok:true};
+  }};
+  const business=createBusiness({sandbox:true,root:temporary(t),enabled:()=>true,
+    trusted:()=>true,changed(){},queue:()=>queue});
+  const launch=business.handlers.get("maa:launch"), stage=business.handlers.get("maa:setStage");
+  const game={payload:{launch:"vm"}}, job={payload:{tasks:["Fight"],fight:{stage:"1-7",times:2}},
+    deviceId:"phone",requestId:"task-0001"};
+  await assert.rejects(stage(game));
+  await assert.rejects(launch(job));
+  await assert.rejects(launch({payload:{launch:"script"}}));
+  await assert.rejects(stage({payload:{tasks:["Fight"],fight:{stage:"unknown"}}}));
+  await assert.rejects(stage({payload:{...job.payload,command:"run"}}));
+  assert.equal((await launch(game)).outcome,"launch");
+  assert.equal((await stage(job)).outcome,"queued");
+  assert.equal(submitted.length,2);
+  assert.deepEqual(submitted[1].meta,{source:"手机",requestId:"task-0001",deviceId:"phone"});
+  assert.equal(submitted[1].result.steps[1].params.stone,0);
+});
+
+test("快捷菜单按当前权限和状态选择操作，确认页明确列出资源上限", () => {
+  const plugin={id:"charger-monitor",actions:["reserve"],status:"ready",data:projection("charger-monitor",demoStations())};
+  assert.equal(quickActions(plugin)[0].payload.armed,true);
+  assert.deepEqual(quickActions({...plugin,actions:[]}),[]);
+  assert.deepEqual(quickActions({...plugin,status:"stale"}),[]);
+  plugin.data.stateUnavailable=true;
+  assert.deepEqual(quickActions(plugin),[]);
+  plugin.data.armed=true;
+  assert.equal(quickActions(plugin)[0].payload.armed,false);
+  const maa={id:"maa",actions:["launch"],status:"ready",data:{current:"1-7"}};
+  assert.deepEqual(quickActions(maa),[]);
+  assert.match(actionSummary(maa,"setStage",{tasks:["Fight"],fight:{stage:"1-7",times:6}}),/药剂上限 0 · 源石上限 0/);
+});
+
+test("沙盒限制手机端口，加载旧配置时也校验", t=>{
+  const base=temporary(t), devices=createDevices(base,true);
+  assert.equal(devices.config.port,27880);
+  assert.throws(()=>devices.configure("https://board.example",17880));
+  devices.configure("https://board.example",27979);
+  assert.equal(createDevices(base,true).config.port,27979);
+  createDevices(base).configure("https://board.example",17880);
+  assert.throws(()=>createDevices(base,true));
+});
+
+test("充电站选站过滤、冷却恢复、乱序授权响应和预测样本检查", t=>{
+  const base=temporary(t);
+  const python=process.platform==="win32"?"python":"python3";
+  execFileSync(python,["-B","-X","utf8",path.join(__dirname,"mobile-charger.py")],{
+    env:{...process.env,FLYOS_ROOT:base,FLYOS_CHARGER_DATA:base},timeout:10000,windowsHide:true,
+  });
+});
+
+test("仅沙盒允许复核手机服务后重载，日常服务维持固定授权", t => {
+  const { mobileBridge } = require("../src/main/mobile.cjs");
+  const host = plugin("flyos-mobile"), home = temporary(t);
+  const day = mobileBridge({home});
+  assert.throws(() => day.reload(), /沙盒/);
+  const lab = mobileBridge({home,business:{sandbox:true}});
+  t.after(lab.close);
+  const registry = {[host.id]:host};
+  assert.equal(lab.sync(registry,Boolean),null);
+  const file = require.resolve("../packages/flyos-mobile/services/server.cjs");
+  const initial = require.cache[file];
+  assert.throws(() => lab.reload("stale"), /复核/);
+  assert.equal(require.cache[file],initial);
+  lab.reload(host.digest);
+  assert.equal(require.cache[file],undefined);
+  assert.equal(lab.sync(registry,Boolean),null);
+  assert.notEqual(require.cache[file],initial);
+  assert.equal(lab.command({op:"status"}).port,27880);
+});
+
+function card(id) {
+  const mobile = readMobile(plugin(id)), html = mobile.files.get(mobile.widget).toString();
+  const elements = {}, sent = [];
+  const parent = {postMessage:msg=>sent.push(msg)};
+  const window = {addEventListener(type,fn){ this[type]=fn; }};
+  function node(tag) {
+    return {
+      tag,children:[],style:{},checked:false,disabled:false,hidden:false,
+      set id(k){elements[k]=this},
+      get selectedIndex(){return Math.max(0,this.children.findIndex(n=>String(n.value)===String(this.value)))},
+      get selectedOptions(){return [this.children[this.selectedIndex]]},
+      get valueAsNumber(){return Number(this.value)},
+      validity:{valid:true},
+      setAttribute(k,v){this[k]=v},
+      append(...items){this.children.push(...items)},
+      replaceChildren(...items){this.children=items},
+    };
+  }
+  for (const [,tag,id] of html.matchAll(/<(\w+) [^>]*?id="(\w+)"/g)) elements[id]=node(tag);
+  const document={body:node("body"), createElement:node, getElementById:id=>elements[id]};
+  const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(([,code])=>code).join("\n");
+  vm.runInNewContext(script,{document,parent,window,ResizeObserver:class{observe(){}},
+    crypto:{randomUUID:()=>"request-example"}});
+  const send = (data, detail = false, options = {})=>window.message({source:parent,data:{
+    type:"fly:data",data,detail,actions:mobile.actions,online:true,status:"ready",...options,
+  }});
+  return { send, elements, sent };
+}
+
+test("六张业务卡片均可无窗口切换详情，断线禁止操作，选关范围只取当前输入", () => {
+  for (const id of ids) {
+    const { send,elements:e,sent } = card(id);
+    const input=id==="maa"?{...sandboxCatalog,sandbox:true}:id==="charger-monitor"?demoStations():fixtures.sample(id);
+    const data=projection(id,input);
+    send(null);
+    assert.equal(e.content.hidden,true);
+    send(data);
+    assert.equal(e.content.hidden,false);
+    send(data,true);
+    if (id==="maa") {
+      e.Fight.checked = true;
+      e.stage.value = "1-7";
+      e.times.checked = true;
+      e.timesCount.value = "6";
+      e.start.oninput();
+      assert.equal(e.run.disabled,false);
+      e.run.onclick();
+      assert.deepEqual(JSON.parse(JSON.stringify(sent[0].payload)),{tasks:["Fight"],fight:{stage:"1-7",times:6,series:1}});
+      send(data,true,{online:false,actions:[]});
+      assert.equal(e.run.disabled,true);
+      assert.equal(e.vm.disabled,true);
+    } else if(id==="charger-monitor") {
+      send({...data,stateUnavailable:true},true);
+      assert.equal(e.reserve.disabled,true);
+      assert.match(e.warning.textContent,/暂时无法读取/);
+      e.reserve.onclick();
+      assert.equal(sent.length,0);
+      send({...data,stateUnavailable:true,armed:true},true);
+      assert.equal(e.reserve.disabled,false);
+      send(data,true);
+      e.reserve.onclick();
+      assert.equal(sent[0].payload.armed,true);
+      assert.equal(sent[0].payload.stations.length,3);
+      send(data,true,{online:false,actions:[]});
+      assert.equal(e.reserve.disabled,true);
+    } else assert.equal(sent.length,0);
+  }
+});
+
+// Exercise the actual Python worker protocol with a stub HTTP server and
+// simulated station samples. Profiles and the notice sink all live under base.
+function monitorFixture(t, mode, failStart = 0) {
+  const { paths, initialize } = require("../src/main/profile.cjs");
+  const childProcess = require("node:child_process");
+  const spawn = childProcess.spawn;
+  const id = "charger-monitor", base = temporary(t);
+  const bin = path.join(base,"app");
+  fs.mkdirSync(bin);
+  if (mode === "managed") fs.writeFileSync(path.join(bin,"flyos.layout.json"),"{}");
+  const settings = {bin,appData:path.join(base,"appData"),userData:path.join(base,"userData"),
+    profile:mode === "personal" ? path.join(base,"personal") : undefined};
+  const layout = initialize(paths(settings));
+  const lab = initialize(paths({...settings,profile:undefined,sandbox:true}));
+  const data = path.join(layout.dataDir,id), inbox = path.join(layout.system,"inbox");
+  const config = path.join(data,"config.json");
+  const polls = path.join(base,"polls.txt");
+  const fallback = path.join(base,"other-appdata");
+  fs.mkdirSync(data,{recursive:true});
+  fs.writeFileSync(config,JSON.stringify({
+    watch:[{id:"a",match:"A"},{id:"b",match:"B"}],
+    stage2:{enabled:true,headers:{Authorization:"Bearer demo"}},
+    armed:true,armed_since:125,armed_stations:["b"],armed_cooldown_seconds:900,
+    notify:{channels:[]},poll_seconds:3600,
+  }));
+  let started = 0;
+  t.mock.method(childProcess,"spawn", (file, args, options) => {
+    assert.equal(file,"python");
+    assert.equal(path.basename(args.at(-1)),"host.py");
+    assert.equal(options.env.FLYOS_CHARGER_DATA,data);
+    assert.equal(options.env.FLYOS_CHARGER_INBOX,inbox);
+    started++;
+    const journal = path.join(layout.system,"pending-plugin-update.json");
+    if (failStart === started) assert.ok(fs.existsSync(journal));
+    const interpreter = process.platform==="win32" ? "python" : "python3";
+    return spawn(interpreter,["-B","-u","-X","utf8",path.resolve(__dirname,"mobile-charger.py"),"--worker"],{
+      ...options,env:{...options.env,APPDATA:fallback,FLYOS_PROFILE_DIR:"",PYTHONOPTIMIZE:"",
+        TEST_BASE:base,TEST_INBOX:inbox,TEST_POLLS:polls,
+        TEST_JOURNAL:journal,TEST_FAIL_START:failStart === started ? "1" : "0"},
+    });
+  });
+  let active = true;
+  const business = createBusiness({root:layout.plugins,inbox,sandbox:false,
+    enabled:()=>active,trusted:()=>active,refresh(){}});
+  t.after(()=>business.close());
+  const notices=()=>fs.existsSync(inbox) ? fs.readdirSync(inbox).filter(f=>f.endsWith(".json")) : [];
+  const readings=()=>fs.existsSync(polls) ? fs.readFileSync(polls,"utf8").trim().split(/\r?\n/).length : 0;
+  async function waitFor(check){
+    for(let i=0;i<300;i++){
+      if(check())return;
+      await new Promise(r=>setTimeout(r,10));
+    }
+    assert.fail("充电站未按预期轮询");
+  }
+  return { layout,lab,id,config,notices,readings,business,waitFor,inbox,fallback,
+    starts:()=>started, disable:()=>{active=false;} };
+}
+
+for (const mode of ["normal","managed","personal"]) {
+  test("充电站仅向当前实例的收件箱写入模拟通知 · "+mode, async t=>{
+    const {business,inbox,notices,readings,waitFor,fallback,disable,starts}=monitorFixture(t,mode);
+    await business.activateCharger();  // no probe, no implicit start
+    assert.equal(starts(),0);
+    await business.sync({probe:true});
+    await business.sync();
+    assert.equal(starts(),1);
+    assert.equal(readings(),0);
+    assert.equal(notices().length,0);
+    await business.activateCharger();
+    await waitFor(()=>notices().length===1);
+    const notification=JSON.parse(fs.readFileSync(path.join(inbox,notices()[0])));
+    assert.match(notification.title,/B/);
+    assert.equal(readings(),1);
+    assert.equal(fs.existsSync(fallback),false);
+    disable();
+    await business.sync({probe:true});
+    await business.activateCharger();
+    assert.equal(starts(),1);
+  });
+}
+
+for (const failure of ["验证","启动监控线程"])
+test("充电站更新"+failure+"失败后仅恢复的版本启动轮询，保留选站、开始时间和通知冷却",async t=>{
+  const {createVersions}=require("../src/main/devkit/versions.cjs");
+  const activationFailure = failure==="启动监控线程";
+  const {business,layout,lab,id,notices,readings,waitFor,config}=monitorFixture(t,"personal",activationFailure?1:0);
+  const live=path.join(layout.plugins,id),source=path.join(lab.plugins,id);
+  for (const dir of [live,source]) {
+    fs.mkdirSync(dir,{recursive:true});
+    fs.writeFileSync(path.join(dir,"manifest.json"),JSON.stringify({
+      id,apiVersion:1,name:id,version:dir===live?"1":"2",widgets:[{id:"watch",template:"metric",size:"1x1"}],
+    }));
+  }
+  const published=createVersions({layout:lab,root:lab.plugins}).publish(id,source,read(source).digest,[],"");
+  let digest=read(live).digest, fail=true;
+  const commits=[];
+  const versions=createVersions({
+    root:layout.plugins,layout,confirm:async()=>true,busy:()=>false,enabled:plugin=>plugin.digest===digest,
+    activate:(_id,plugin)=>{digest=plugin.digest;},
+    pause:async key=>business.pause(key),
+    async resume(key,options){
+      assert.equal(key,id);
+      assert.equal(options.probe,true);
+      await business.sync(options);
+    },
+    async verify(key,plugin){
+      await business.sync({probe:true});
+      await business.sync();  // Simulate a regular scan during verification.
+      const cfg=JSON.parse(fs.readFileSync(config));
+      assert.equal(cfg.armed_since,125);
+      assert.deepEqual(cfg.armed_stations,["b"]);
+      if (fail) {
+        assert.equal(readings(),0);
+        assert.equal(notices().length,0);
+        if(plugin.version==="2")throw Error("模拟探测失败");
+      }
+    },
+    async committed(key){
+      assert.equal(key,id);
+      commits.push(read(live).version);
+      await business.activateCharger();
+    },
+  });
+  await assert.rejects(versions.change(published),activationFailure?/操作未确认/:/模拟探测失败/);
+  assert.equal(read(live).version,"1");
+  assert.equal(read(live).digest,digest);
+  assert.equal(fs.existsSync(path.join(layout.system,"pending-plugin-update.json")),false);
+  assert.equal(versions.list(id).status.phase,"rolledBack");
+  assert.deepEqual(commits,["1"]);
+  await waitFor(()=>notices().length===1);
+  assert.equal(readings(),1);
+  fail=false;
+  await versions.change(published);
+  await waitFor(()=>readings()===2);
+  assert.deepEqual(commits,["1","2"]);
+  const after=(await business.sample({id})).widgets.availability;
+  assert.equal(after.armed,true);
+  assert.equal(after.since,125);
+  assert.deepEqual(after.selected,[1]);
+  await business.pause(id);
+  assert.equal(notices().length,1);
+});
+
+test("充电站工作线程的启动和放行回执丢失时，先查询同一进程状态，不重发操作",async t=>{
+  const cp=require("node:child_process");
+  const {EventEmitter}=require("node:events"),{PassThrough}=require("node:stream");
+  const {createInterface}=require("node:readline");
+  const base=temporary(t),id="charger-monitor",data=path.join(base,"data/plugins",id);
+  fs.mkdirSync(data,{recursive:true});
+  fs.writeFileSync(path.join(data,"config.json"),"{}");
+  const calls=[];
+  let released=false,children=0;
+  const later=global.setTimeout;
+  t.mock.method(global,"setTimeout",(fn,ms,...args)=>later(fn,ms===14000?25:ms,...args));
+  t.mock.method(cp,"spawn",()=>{
+    children++;
+    const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough()});
+    createInterface({input:child.stdin}).on("line",line=>{
+      const {op,id}=JSON.parse(line);
+      calls.push(op);
+      if(op==="activate")return;
+      if(op==="release"){released=true;return;}
+      const data=op==="lifecycle"?{running:true,released}:true;
+      child.stdout.write(JSON.stringify({id,ok:true,data})+"\n");
+    });
+    child.stdin.on("end",()=>{child.stdout.end(); child.emit("close",0);});
+    return child;
+  });
+  const service=createBusiness({root:path.join(base,"plugins"),inbox:path.join(base,"inbox"),
+    enabled:()=>true,trusted:()=>true,refresh(){}});
+  t.after(()=>service.close());
+  await service.sync({probe:true});
+  await service.sync();
+  assert.deepEqual(calls,["ready","activate","lifecycle"]);
+  await service.activateCharger();
+  await service.sync();
+  assert.deepEqual(calls,["ready","activate","lifecycle","release","lifecycle"]);
+  assert.equal(children,1);
+});
+
+test("作业采样区分首次缺失、有效空表和坏快照，失败保留手机最后读数",async t=>{
+  const base=temporary(t),live=path.join(base,"plugins/homework");
+  fs.cpSync(plugin("homework").dir,live,{recursive:true});
+  const hw=read(live), data=path.join(base,"data/plugins/homework");
+  fs.mkdirSync(data,{recursive:true});
+  const file=path.join(data,"snapshot.json");
+  const business=createBusiness({root:path.dirname(live),sandbox:true,enabled:()=>true,trusted:()=>true,changed(){}});
+  let source;
+  const catalog=createCatalog(id=>business.read(id,()=>source),business.handlers);
+  async function get(time,rows){
+    if(rows!==undefined)fs.writeFileSync(file,typeof rows==="string"?rows:JSON.stringify({at:Date.now()/1000,rows}));
+    source={digest:hw.digest,data:await require("../src/main/plugins.cjs").sample(hw),time};
+    catalog.sync([hw]);
+    const grants=catalog.authorize(catalog.status().plugins);
+    return catalog.snapshot({grants}).plugins[0];
+  }
+  assert.equal((await get(1000)).data?.pending??null,null);
+  const ok=await get(2000,[{title:"测试",status:"未交",course:"课程",due:1234}]);
+  assert.equal(ok.data.pending,1);
+  for(const bad of ['{"rows":[','{}','{"at":1,"rows":[null]}','{"at":1,"rows":[],"rows":[]}']){
+    const result=await get(3000,bad);
+    assert.equal(result.status,"stale");
+    assert.equal(result.updatedAt,2000);
+    assert.deepEqual(result.data,ok.data);
+  }
+  const empty=await get(4000,[]);
+  assert.equal(empty.status,"ready");
+  assert.equal(empty.data.pending,0);
+  assert.equal(empty.updatedAt,4000);
+});
+for(const total of [500,501,650]){
+  test("手机作业优先保留最近截止的待交项 · "+total,()=>{
+    const done={course:"完成",group:"已完成",title:"旧题",due:1000};
+    const pending={course:"待交",group:"未交",title:"临近截止",due:2000};
+    const rows=[...Array(total-1).fill(done),pending];
+    const data=projection("homework",{widgets:{board:{at:100,rows}}});
+    assert.equal(data.pending,1);
+    assert.equal(data.groups.length,500);
+    assert.equal(data.partial,total>500);
+    const {send,elements}=card("homework");
+    send(data);
+    assert.equal(elements.assignments.children[0].children[1]?.textContent,"临近截止");
+    send(data,true);
+    assert.equal(elements.assignments.children[0].children[1]?.textContent,"临近截止");
+  });
+}
+test("超过上限的待交清单按截止时间保留，其他分组提示只展示部分",()=>{
+  const rows=Array.from({length:501},(_,i)=>({group:"未交",title:String(i),course:"课程",due:2000-i}));
+  rows.push({group:"已完成",title:"完成",course:"样例",due:500});
+  const data=projection("homework",{widgets:{board:{at:100,rows}}});
+  assert.equal(data.pending,501);
+  assert.equal(data.titles[0],"500");
+  const {send,elements}=card("homework");
+  send(data,true);
+  elements.groups.children[2].onclick();
+  assert.match(elements.assignments.children[0].textContent,/部分/);
+});
+
+test("作业已同步后快照暂时消失保留读数和原成功时间，恢复或空表能替换",async t=>{
+  const base=temporary(t),live=path.join(base,"plugins/homework");
+  fs.cpSync(plugin("homework").dir,live,{recursive:true});
+  const hw=read(live),file=path.join(base,"data/plugins/homework/snapshot.json");
+  fs.mkdirSync(path.dirname(file),{recursive:true});
+  const business=createBusiness({root:path.dirname(live),sandbox:true,enabled:()=>true,trusted:()=>true,changed(){}});
+  let source;
+  const catalog=createCatalog(id=>business.read(id,()=>source),business.handlers);
+  const sample=require("../src/main/plugins.cjs").sample;
+  async function update(time,rows){
+    if(rows)fs.writeFileSync(file,JSON.stringify({at:Date.now()/1000,rows}));
+    source={digest:hw.digest,time,data:await sample(hw)};
+    catalog.sync([hw]);
+    return catalog.snapshot({grants:catalog.authorize(catalog.status().plugins)}).plugins[0];
+  }
+  const first=await update(1000);
+  assert.equal(first.status,"waiting");
+  assert.equal(first.updatedAt,null);
+  assert.equal(first.data,null);
+  const task={title:"模拟作业",course:"公开课",status:"未交",due:12345};
+  const good=await update(2000,[task]);
+  fs.renameSync(file,file+".hold");
+  for(const at of [3000,4000]){
+    const absent=await update(at);
+    assert.equal(absent.status,"stale");
+    assert.equal(absent.updatedAt,2000);
+    assert.deepEqual(absent.data,good.data);
+    assert.match(absent.error,/历史/);
+  }
+  fs.renameSync(file+".hold",file);
+  assert.equal((await update(5000)).status,"ready");
+  const cleared=await update(6000,[]);
+  assert.equal(cleared.data.pending,0);
+  assert.deepEqual(cleared.data.titles,[]);
+  fs.renameSync(file,file+".hold");
+  const noFile=await update(7000);
+  assert.equal(noFile.updatedAt,6000);
+  assert.equal(noFile.data.pending,0);
+  catalog.sync([]);
+  assert.equal((await update(8000)).data,null);
+});
+
+test("作业快照缺失时只取同一摘要的有效历史，兼容旧版未同步采样",t=>{
+  const hw=plugin("homework");
+  const business=createBusiness({root:temporary(t),sandbox:true,enabled:()=>true,trusted:()=>true,changed(){}});
+  const data={widgets:{board:{at:1,rows:[{title:"模拟作业",group:"未交"}]}}};
+  const absent={widgets:{board:{message:"尚未同步"},pending:{value:"—"}}};
+  const input={digest:hw.digest,time:3000,data:absent};
+  const catalog=createCatalog(id=>business.read(id,()=>input),business.handlers);
+  const snap=()=>{
+    catalog.sync([hw]);
+    return catalog.snapshot({grants:catalog.authorize(catalog.status().plugins)}).plugins[0];
+  };
+  input.lastSuccess={digest:"other",time:2500,data};
+  assert.equal(snap().data,null);
+  input.lastSuccess={digest:hw.digest,time:2000,data};
+  const row=snap();
+  assert.equal(row.status,"stale");
+  assert.equal(row.updatedAt,2000);
+  assert.equal(row.data.pending,1);
+  input.lastSuccess={digest:hw.digest,time:2800,data:absent};
+  assert.equal(snap().updatedAt,2000);
+  catalog.sync([]);
+  input.digest="new";
+  catalog.sync([{...hw,digest:"new"}]);
+  const after=catalog.snapshot({grants:catalog.authorize(catalog.status().plugins)}).plugins[0];
+  assert.equal(after.data,null);
+  assert.equal(after.updatedAt,null);
+});

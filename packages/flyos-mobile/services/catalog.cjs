@@ -2,12 +2,15 @@ const { readMobile, projectData } = require("./manifest.cjs");
 
 // Only the host can register concrete, trusted business adapters. A manifest
 // cannot turn a URL, a Python file or an Electron IPC method into an action.
-function createCatalog(sampleFor, handlers) {
+function createCatalog(sampleFor, handlers, cover) {
   let entries = new Map();
   let issues = [];
 
   function actionsFor({ id, mobile }) {
-    return mobile.actions.filter(action => typeof handlers.get(id + ":" + action) === "function");
+    return mobile.actions.filter(action => {
+      const handler = handlers.get(id + ":" + action);
+      return typeof handler === "function" && (!handler.available || handler.available());
+    });
   }
 
   function sync(enabledPlugins) {
@@ -59,7 +62,8 @@ function createCatalog(sampleFor, handlers) {
       return { data: null, updatedAt: null, status: "waiting" };
     const history = { data: previous?.data ?? null, updatedAt: previous?.updatedAt ?? null };
     // A desktop read can succeed without containing any usable mobile fields.
-    let failed = !!(sample.refreshFailed || sample.data?.error);
+    const missing=sample.missingSnapshot===true;
+    let failed = !!(missing || sample.refreshFailed || sample.data?.error);
     // The phone may have missed the latest desktop update. Only advance
     // history to a newer, valid projection from this authorization.
     const prior = sample.lastSuccess;
@@ -76,6 +80,8 @@ function createCatalog(sampleFor, handlers) {
       }
     }
     if (sample.refreshing) return { ...history, status: "refreshing" };
+    if (missing && !history.data && !sample.refreshFailed)
+      return {data:null,updatedAt:null,status:"waiting",error:"等待电脑同步"};
     if (failed) return history.data
       ? { ...history, status: "stale", error: "刷新失败，当前为历史数据" }
       : { ...history, status: "error", error: "数据暂不可用" };
@@ -101,7 +107,10 @@ function createCatalog(sampleFor, handlers) {
         ...entry.reading,
       });
     }
-    return { device: { id: device.id, name: device.name }, plugins };
+    const art = cover?.();
+    const unavailable = device.grants.length - plugins.length;
+    return { device: { id: device.id, name: device.name }, plugins,
+      ...(art ? { cover: art.url } : {}), ...(unavailable ? { unavailable } : {}) };
   }
 
   return {

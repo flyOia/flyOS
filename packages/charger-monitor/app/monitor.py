@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import argparse
+import queue_state
 import hashlib
 import json
 import math
@@ -39,8 +40,9 @@ except Exception:
     pass
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_CFG = os.path.join(os.path.dirname(HERE), "..", "..", "data", "plugins", "charger-monitor", "config.json")
-STATE_FILE = os.path.join(os.path.dirname(HERE), "..", "..", "data", "plugins", "charger-monitor", "state.json")
+DATA_DIR = os.environ.get("FLYOS_CHARGER_DATA") or os.path.join(os.path.dirname(HERE), "..", "..", "data", "plugins", "charger-monitor")
+DEFAULT_CFG = os.path.join(DATA_DIR, "config.json")
+STATE_FILE = os.path.join(DATA_DIR, "state.json")
 CFG_PATH = DEFAULT_CFG
 
 DEFAULT_UA = (
@@ -432,6 +434,7 @@ def collect(cfg):
         if not ok2:
             s["error"] = str(p2)[:120]
             continue
+        s["stage2_checked"] = True
         s["children"] = parse_items(cfg, p2, pspec2)
         apply_blocked(s["children"], cfg)
         if s["children"]:
@@ -493,8 +496,11 @@ def matches(rule, site, sub):
 def evaluate(cfg, sites, force=False):
     """返回 {site_name: [hit, ...]}，按站点聚合。"""
     hits = {}
+    selected = cfg.get("armed_stations") if cfg.get("armed") else None
     for site, sub in iter_candidates(sites):
         for rule in cfg.get("watch", []):
+            if selected is not None and queue_state.watch_key(rule) not in selected:
+                continue
             if matches(rule, site, sub):
                 hits.setdefault(site["name"], []).append(
                     {"site": site, "sub": sub, "idle": to_int((sub or site).get("idle", 0))}
@@ -561,7 +567,17 @@ def notify_flyos(title, body):
     """Atomically enqueue a plain-text notice even if the dashboard is offline."""
     from pathlib import Path
     import uuid
-    folder = Path(os.environ["APPDATA"]) / "flyOS" / "inbox"
+    target = os.getenv("FLYOS_CHARGER_INBOX")
+    if target:
+        folder = Path(target)
+        if not folder.is_absolute():
+            raise ValueError("通知目录必须为绝对路径")
+    else:
+        # Standalone command-line use outside the host.
+        profile = os.getenv("FLYOS_PROFILE_DIR")
+        if profile and not Path(profile).is_absolute():
+            raise ValueError("个人目录必须为绝对路径")
+        folder = (Path(profile) / "data" / "system" if profile else Path(os.environ["APPDATA"]) / "flyOS") / "inbox"
     folder.mkdir(parents=True, exist_ok=True)
     temp = folder / (uuid.uuid4().hex + ".tmp")
     # Raw authentication failures may include sensitive response data.
@@ -595,7 +611,7 @@ def notify_all(cfg, title, body):
     outcome={"flyos":False,"bark":None}
     if "登录态" in title:
         body="请打开充电站监控检查登录状态。"
-    if os.environ.get("APPDATA"):
+    if any(os.getenv(k) for k in ("FLYOS_CHARGER_INBOX", "FLYOS_PROFILE_DIR", "APPDATA")):
         try:
             notify_flyos(title, body)
             outcome["flyos"]=True
@@ -981,9 +997,10 @@ def read_config():
 def run_round(cfg, state, force=False, verbose=False, refresh=None):
     started = begin_auth_check()
     ok, payload, sites = collect(cfg)
+    original = cfg
     if refresh:
         current = refresh()
-        if current != cfg:
+        if any(cfg.get(k) != current.get(k) for k in ("stage2", "endpoint")):
             return load_state(), {}
         cfg = current
     if not ok or auth_failed(payload):
@@ -1010,6 +1027,10 @@ def run_round(cfg, state, force=False, verbose=False, refresh=None):
     fresh_auth, _ = record_auth(started, accepted, rejected)
     if not fresh_auth or rejected or any(access_status().values()):
         return load_state(), {}
+    # Keep scoped denials, but never apply an earlier observation to a
+    # replacement queue, even if it started in the same second.
+    if cfg != original or (refresh and refresh() != original):
+        return load_state(), {}
     record_history(cfg, sites)
     hits = evaluate(cfg, sites)
 
@@ -1021,9 +1042,8 @@ def run_round(cfg, state, force=False, verbose=False, refresh=None):
             log("  目标电站暂时没有空位")
         return load_state(), hits
 
-    # A stop and restart can have the same armed_since timestamp.
-    if refresh and refresh() != cfg:
-        return state, {}
+    if refresh and refresh() != original:
+        return load_state(), {}
     fresh = reserve_notifications(cfg, hits, force)
     for real in fresh.values():
         if any(access_status().values()) or (refresh and refresh() != cfg):

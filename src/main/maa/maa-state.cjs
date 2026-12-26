@@ -3,6 +3,52 @@
 const fs=require("node:fs"), path=require("node:path"), crypto=require("node:crypto");
 const {parse,MissingJSONInput}=require("../strict-json.cjs");
 const cache=require("./maa-cache.cjs");
+// Persist only the user's selection. File patterns and validators belong to
+// the host. A custom selection cannot acquire newly added rules on upgrade.
+const rules = [
+  ["announcement", "公告", "app/cache/announcement.md · 64 KiB 以内的 UTF-8 公告及已核对的链接"],
+  ["summary", "版本摘要", "app/cache/version/summary.json · 8 KiB 以内，逐渠道核对版本和官方地址"],
+  ["frame", "干员识别截图", "app/debug/oper/ 下时间戳命名的原始 PNG，校验大小和图像完整性"],
+  ["daily", "作战日报", "app/data/DailyReport/ 下按日期命名的日报，核对会话和计数"],
+  ["stats", "统计和缓存元数据", "仓库、干员、成就、ETag 和修改时间，逐项核对结构"],
+  ["config", "界面状态", "仅允许窗口、公告开关和商城访问日期等已知字段变化"],
+  ["log", "运行日志", "仅限 app/debug/ 下的 asst、gui、pending-update-applier 日志及轮转文件"],
+].map(([id,title,detail])=>Object.freeze({id,title,detail}));
+Object.freeze(rules);
+function selection(input={mode:"smart"}) {
+  const invalid=()=>{throw Error("MAA 运行文件规则无效，请重新检查")};
+  if(!obj(input)||!["strict","smart","custom"].includes(input.mode))invalid();
+  if(Object.hasOwn(input,"resources")&&(typeof input.resources!=="boolean"||
+      input.mode==="strict"&&input.resources))invalid();
+  const options=input.resources?{resources:true}:{};
+  const size=Object.keys(input).length-Number(Object.hasOwn(input,"resources"));
+  if(input.mode!=="custom"){
+    if(size!==1)invalid();
+    return {mode:input.mode,...options};
+  }
+  const ids=input.rules;
+  if(size!==2||!Array.isArray(ids)||ids.length>rules.length)invalid();
+  const sorted=rules.filter(r=>ids.includes(r.id)).map(r=>r.id);
+  if(sorted.length!==ids.length)invalid();
+  return {mode:"custom",rules:sorted,...options};
+}
+// Only the host can supply the reference digests saved at approval. They
+// are never taken from renderer requests, plugin manifests or MAA itself.
+function publicChoice(value){
+  if(!value||!Object.hasOwn(value,"pins"))return selection(value);
+  const {pins,...choice}=value;
+  if(!choice.resources||!obj(pins)||Object.keys(pins).length>4096||
+      !Object.entries(pins).every(([name,digest])=>require("./maa-items.cjs").eligible(name)&&
+        typeof digest==="string"&&/^[a-f0-9]{64}$/.test(digest)))
+    throw Error("MAA 运行文件规则无效，请重新检查");
+  return selection(choice);
+}
+function checkingResource(name,online=false){
+  return Object.assign(new RuntimeWrite(name+" · 等待官方物品资源核验"),{relative:name,online});
+}
+function allows(choice,type) {
+  return choice?.mode==="custom" ? choice.rules.includes(type) : choice?.mode!=="strict";
+}
 const fail=()=>{throw Error('invalid')};
 function check(ok){if(!ok)fail()}
 const obj=x=>x!==null && typeof x==="object" && !Array.isArray(x);
@@ -32,7 +78,11 @@ function project(bytes,modern){
    for(const t of q){
      check(obj(t));
      if(t.$type==="MallTask"&&t.TaskType==="Mall"){
-       mask(t,"VisitFriendsLastTime",v=>text(v,/^20\d\d\/\d\d\/\d\d 00:00:00$/)&&day(v.slice(0,10).replaceAll('/','-')));
+       // MAA 6.23.5 MallTask uses DateTime.MinValue before the first visit.
+       // Only this field on this exact task type may be absent or initialized.
+       mask(t,"VisitFriendsLastTime",v=>v==="0001/01/01 00:00:00"||
+         text(v,/^20\d\d\/\d\d\/\d\d 00:00:00$/)&&day(v.slice(0,10).replaceAll('/','-')));
+       t.VisitFriendsLastTime=undefined;
      }
    }
    for(const k of ["DoNotShow","DoNotShowAgain"])mask(root.AnnouncementInfo,k,v=>typeof v==="boolean");
@@ -188,5 +238,5 @@ function validate(f,k,type,st){
    throw Error(message);
  }
 }
-module.exports={parse,reportSessions,kind,validate,project,metadata,isRuntimePending:err=>err instanceof RuntimeWrite,
+module.exports={rules,selection,publicChoice,checkingResource,incomplete,allows,parse,reportSessions,kind,validate,project,metadata,isRuntimePending:err=>err instanceof RuntimeWrite,
  isConfigPending:err=>err instanceof ConfigWrite};

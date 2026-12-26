@@ -1,10 +1,11 @@
 "use strict";
 
-const fs = require("node:fs"), path = require("node:path");
+const {reportFile} = require("./maa-report-file.cjs");
 const {randomBytes} = require("node:crypto");
 const {setTimeout:delay} = require("node:timers/promises");
-const {parse} = require("./maa-state.cjs");
 const transient = new Set(["EBUSY","EPERM","EACCES","EINTR","EAGAIN","EMFILE","ENFILE","ETXTBSY"]);
+const staged = "等待登记战报";
+const registered = "等待战报回执";
 const unknown = "战报未确认送达";
 const cancelled = "未自动推送";
 const unregistered = "战报登记失败，等待重试";
@@ -35,8 +36,7 @@ function validate(s) {
 }
 
 function createReportStore(home) {
-  const file = path.join(home,"reports.json");
-  const storage=require("./maa-report-file.cjs").reportFile(home);
+  const file = reportFile(home);
   let policy, results = new Map();
   const registering = new Map(), sending = new Set(), completed = new Map();
 
@@ -48,7 +48,7 @@ function createReportStore(home) {
   function load() {
     for (let attempt=0;;attempt++) {
       try {
-        return remember(validate(storage.load()));
+        return remember(validate(file.load()));
       } catch (error) {
         if (!attempt && transient.has(error.code)) continue;
         throw Object.assign(Error("MAA 战报记录暂不可读，已保留原文件，请检查后重试"),{code:error.code});
@@ -56,8 +56,7 @@ function createReportStore(home) {
     }
   }
   function save(patch,current=load()) {
-    const next = storage.save(patch,current);
-    remember(next);
+    remember(file.save(patch,current));
   }
   // The policy is a comparison value only. A fresh successful read is
   // required to register or claim anything. It cannot grant permission.
@@ -68,8 +67,9 @@ function createReportStore(home) {
   }
   capture();
   function eligible(state, ticket, row) {
+    const now=Date.now();
     return ticket?.auto === true && state.auto && state.autoCycle === ticket.cycle &&
-      Number.isFinite(row.ended) && row.ended <= Date.now() && Date.now()-row.ended < 86400000;
+      Number.isFinite(row.ended) && row.ended<=now && now-row.ended < 86400000;
   }
   function outcomes(s,id,status) {
     return [[id,status],...(s.roundResults||[]).filter(pair=>pair[0]!==id)].slice(0,3000);
@@ -93,6 +93,25 @@ function createReportStore(home) {
     }
     save(next,s);
   }
+  // Legacy logs may already be rotated. Retire expired intents without
+  // needing a matching log, and before a full list can block registration.
+  function retireExpiredDaily() {
+    const state=load();
+    const now=Date.now();
+    const expired=new Set((state.pendingRounds||[]).filter(row=>row.id.startsWith("daily:")&&
+      Number.isFinite(row.ended)&&now-row.ended>=86400000).map(row=>row.id));
+    if(!expired.size)return;
+    const ids=new Set(state.roundIds||[]);
+    const results=new Map(state.roundResults||[]);
+    for(const id of expired){
+      if(!ids.has(id)&&!results.has(id))results.set(id,cancelled);
+      ids.add(id);
+    }
+    save({pendingRounds:state.pendingRounds.filter(row=>!expired.has(row.id)),
+      roundIds:[...new Set([...expired,...ids])].slice(0,3000),
+      roundResults:[...[...results].filter(([id])=>expired.has(id)),
+        ...[...results].filter(([id])=>!expired.has(id))].slice(0,3000)},state);
+  }
   function close(s,id,status) {
     save({roundIds:[id,...(s.roundIds||[])].slice(0,3000),
       pendingRounds:(s.pendingRounds||[]).filter(row=>row.id!==id),
@@ -102,17 +121,17 @@ function createReportStore(home) {
   function receipt(id) {
     // A crash after the durable claim is ambiguous. While this process is
     // still awaiting the actual response, do not publish that fallback.
-    if (sending.has(id)) return "等待战报回执";
+    if (sending.has(id)) return undefined;
     return completed.get(id) ?? results.get(id);
   }
-  // A separate success record may repair an existing claim, never authorize a send.
+  // Only repair an existing claim. A queue receipt cannot authorize a send.
   function restoreReceipt(id,status) {
     if (!sending.has(id) && results.get(id) === unknown &&
         typeof status === "string" && /^(Bark 已接收|已发纯文字|图片已被读取)/.test(status))
       completed.set(id,status);
   }
   function restore(row,ticket) {
-    // A worker checkpoint can outlive a failed registration. Restore only the
+    // A queue receipt can outlive a failed registration. Restore only the
     // unsent intent. Decisions and writes still go through register().
     if (!registering.has(row.id) && (ticket?.auto === true || ticket?.unverified === true) &&
         (ticket.cycle === undefined || typeof ticket.cycle === "string") && Number.isFinite(row.ended))
@@ -163,7 +182,7 @@ function createReportStore(home) {
     } catch { /* Keep the final receipt in memory. Never call POST again. */ }
     return status;
   }
-  return {load,save,capture,eligible,setAutomatic,register,restore,restoreReceipt,flush,close,claim,finish,receipt};
+  return {load,save,capture,eligible,retireExpiredDaily,setAutomatic,register,restore,restoreReceipt,flush,close,claim,finish,receipt};
 }
 
-module.exports={createReportStore,unknown,cancelled,unregistered};
+module.exports={createReportStore,unknown,cancelled,unregistered,staged,registered};

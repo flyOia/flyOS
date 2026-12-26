@@ -26,7 +26,7 @@ function sources(cfg,plugins,samples,time){
     const d=manual?{value:cfg.value===""?null:Number(cfg.value),reset:Date.parse(cfg.until)}:raw?.widgets?.weekly??raw;
     if(id==="deepseek"&&!manual){
       const b=samples.wallet;
-      const error=b?.error||(!Number.isFinite(b?.balance)?"读取余额中":"");
+      const error=!p?.active?"请启用 DeepSeek":b?.error||(!Number.isFinite(b?.balance)?"等待余额采样":"");
       const currency=b?.currency==="USD"?"$":"¥";
       const detail=error?"":[Number.isFinite(b.bonus)?"赠金 "+currency+b.bonus.toFixed(2):"",
         new Date(b.time).toLocaleTimeString("zh-CN")+" 更新",!b.history?.length?"暂无法记录曲线":""].filter(Boolean).join(" · ");
@@ -42,6 +42,20 @@ function sources(cfg,plugins,samples,time){
       history:!notice&&Array.isArray(d?.history)?d.history.filter(a=>Array.isArray(a)&&Number.isFinite(a[0])&&Number.isFinite(a[1])).slice(-2000):[]};
   });
 }
+// The desktop page owns display preferences and wallet reads. Project only
+// selected numeric totals, even while the dashboard itself is unmounted.
+export function useMobileQuota(cfg,plugins,samples,now:Date){
+  const active=plugins.some(p=>p.aiQuota&&p.active);
+  const selected=active ? sources(cfg,plugins,samples,now.getTime())
+    .filter(r=>!cfg.hidden.includes(r.id)&&(r.manual||plugins.some(p=>p.id===r.id&&p.active)))
+    .map(r=>({id:r.id,manual:!!r.manual,value:r.value,unit:r.currency||"%",
+      failed:r.notice==="读取失败"||!!(r.currency&&samples.wallet?.error)})) : [];
+  const payload=JSON.stringify(selected);
+  React.useEffect(()=>{
+    void (window as any).fly.call("mobileQuota",JSON.parse(payload)).catch(()=>{});
+  },[payload]);
+}
+
 export function QuotaPanel({cfg,plugins,samples,modal,now}){
   const p=plugins.find(p=>p.aiQuota&&p.active);
   const time=now.getTime();
@@ -91,7 +105,7 @@ export function QuotaSettings({cfg,plugins,samples,save,modal}){
         {draft.manual?<div className="aiManual">
           <label>剩余百分比<input aria-label="剩余百分比" type="number" min="0" max="100" step="any" value={draft.value} onChange={e=>patch({value:e.target.value})}/></label>
           <label>重置时间<input aria-label="重置时间" type="datetime-local" value={draft.until} onChange={e=>patch({until:e.target.value})}/></label>
-        </div>:<small>使用本机已登录的 Harness 账户，无需填写 API Key。</small>}
+        </div>:<small>启用 DeepSeek 后，首页或手机看板会使用本机已登录的 Harness 账户查询余额。取消勾选此来源可停用 AI 额度中的查询。</small>}
       </>}
       <h3>显示与刷新</h3>
       {toggle("显示剩余额度曲线","chart")}
@@ -102,7 +116,7 @@ export function QuotaSettings({cfg,plugins,samples,save,modal}){
       <label className="aiLine">自动刷新间隔<select value={draft.interval} onChange={e=>patch({interval:+e.target.value})}>
         {[30,60,90,180,300,600].map(n=><option key={n} value={n}>{n<120?n+" 秒":n/60+" 分钟"}</option>)}
       </select></label>
-      <small>DeepSeek 从 Harness 读取充值余额，赠金单列。折线保留近 7 天的本机采样。刷新不会调用模型。</small>
+      <small>低额度阈值适用于百分比。Harness 余额和赠金单独显示，保留近 7 天的本机余额记录。</small>
     </div>
     {invalid&&<small role="alert">{invalid}</small>}
     <button className="primary" disabled={!!invalid} onClick={()=>save(draft)}><Check/>保存设置</button>

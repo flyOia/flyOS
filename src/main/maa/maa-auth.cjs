@@ -10,7 +10,8 @@ function reason(a,approved,baseline){
  for(const k of new Set([...Object.keys(prior),...Object.keys(now)])){
    if(prior[k]===now[k])continue;
    const type=!Object.hasOwn(now,k)?'已删除':!Object.hasOwn(prior,k)?'已新增':k.startsWith("app/config/")?'受保护配置变化':'文件内容变化';
-   changes.push(display(k)+' · '+type);
+   const resource=a.maaPolicy?.resources&&require("./maa-items.cjs").eligible(k);
+   changes.push(display(k)+' · '+type+(resource?"（无法核实官方资源）":""));
    if(changes.length===4)break;
  }
  return 'MAA · '+(changes.join('，')||'校验策略变化')+'，请复核后重新启用';
@@ -18,7 +19,8 @@ function reason(a,approved,baseline){
 function describe(err){
  // Never forward raw parser messages, tokens, file contents or system command lines.
  const msg=String(err.message||'');
- const safe=msg.match(/^([^\r\n]+?) · (授权未确认|公告格式、大小或链接未通过校验|版本摘要结构、版本号或官方详情地址未通过校验|运行文件属性暂不可读|调试 PNG 无效、超限或写入中|JSON 不完整、含歧义或状态结构不符|路径或链接错误|不允许链接文件|非普通文件或多重硬链接|读取失败或写入中|ID 或 JSON 存在歧义|非法运行例外|必须为完整应用|JSON 无效)$/);
+ const safe=msg.match(/^([^\r\n]+?) · (公告格式、大小或链接未通过校验|版本摘要结构、版本号或官方详情地址未通过校验|等待官方物品资源核验|运行文件属性暂不可读|调试 PNG 无效、超限或写入中|JSON 不完整、含歧义或状态结构不符|路径或链接错误|不允许链接文件|非普通文件或多重硬链接|读取失败或写入中|ID 或 JSON 存在歧义|非法运行例外|必须为完整应用|JSON 无效)$/);
+ if(msg==="MAA 运行文件规则无效，请重新检查")return "maa-authorized-files.json · 运行文件规则无效，请核对原件后重启";
  if(safe)return display(safe[1])+' · '+safe[2];
  if(err.path)return display(path.basename(err.path))+' · 无法读取或正在写入';
  if(msg==='日报路径或日期无效')return 'app/data/DailyReport · 日期或路径无效';
@@ -45,12 +47,13 @@ function review(read, {grant, baseline, wait, busy, version, paused = false, now
       if (left > 0) {
         return {wait, retry:Math.min(300,left), plugin:{
           ...blocked, version:version || "复核中", runtimePending:true, invalid:!!knownConfig,
+          verifyingItems:!!(matching&&error.online),
         }};
       }
     } else {
       wait = null;
     }
-    const problem = data && grant && !matching && !paused
+    const problem = data && error.parts && grant && !matching && !paused
       ? reason({digest:error.protectedDigest,parts:error.parts},grant,baseline)
       : "MAA · " + describe(error);
     return {wait, plugin:{...blocked, version:"未通过校验", invalid:true, problem}};
@@ -62,7 +65,7 @@ function unchanged(plugin,event){
  try{
    const k=rel(event);
    const type=policy.kind(k);
-   if(!type)return false;
+   if(!type||!policy.allows(plugin.maaPolicy,type))return false;
    // The first frame or daily report is necessarily absent at approval.
    // Always re-scan unknown configuration files and deleted paths.
    if(type==="config"&&!Object.hasOwn(plugin.parts,k))return false;
@@ -79,13 +82,159 @@ function unchanged(plugin,event){
    return sig?sig.toString('hex')===plugin.parts[k]:true;
  }catch{return false}
 }
-module.exports={waitLimit,review,reason,describe,unchanged};
+// enabled.json is the only grant authority. The adjacent undo copy is
+// diagnostic data, never a source of permission to run a plugin.
+function discard(file){
+ try{fs.unlinkSync(file)}catch{ /* Stale staging files are harmless. */ }
+}
+function restorePrevious(file,previous){
+ if(previous===null){
+   if(fs.existsSync(file))fs.unlinkSync(file);
+   discard(file+".previous");
+ }else fs.renameSync(file+".previous",file);
+}
+// Only a confirmed missing file is an empty pre-authorization baseline.
+// An unreadable baseline must never be serialized as a deletion undo.
+function readBaseline(file){
+ try{
+   const st=fs.lstatSync(file,{throwIfNoEntry:false});
+   if(!st)return null;
+   if(!st.isFile()||st.nlink!==1)return undefined;
+   const value=JSON.parse(fs.readFileSync(file,"utf8"));
+   if(typeof value?.digest==="string"&&value.parts&&typeof value.parts==="object"&&!Array.isArray(value.parts))return value;
+ }catch{}
+ return undefined;
+}
+function recoverBaseline(file,grant,current){
+ if(current===undefined)current=readBaseline(file)??undefined;
+ const undo=file+".previous";
+ if(!fs.existsSync(undo))return current;
+ try{
+   const st=fs.lstatSync(undo);
+   if(!st.isFile()||st.nlink!==1)return current;
+   let disk;
+   try{disk=JSON.parse(fs.readFileSync(file,"utf8"))}catch{ /* The matching undo may still be readable. */ }
+   if(grant&&disk?.digest===grant){
+     // Either the first rename never happened or the grant was committed.
+     discard(undo);
+     return disk;
+   }
+   const previous=JSON.parse(fs.readFileSync(undo,"utf8"));
+   if(previous!==null&&(!previous?.parts||typeof previous.digest!=="string"))return current;
+   if(grant&&previous?.digest!==grant)return current;
+   // A locked destination can be repaired on a later scan. In the meantime
+   // use the old, matching baseline for diagnostics.
+   try{restorePrevious(file,previous)}catch{}
+   return previous;
+ }catch{return current}
+}
 
-// A diagnostic baseline alone cannot authorize execution.
-module.exports.checkGrant = (file, expected) => {
-  try {
-    const st = fs.lstatSync(file);
-    if (st.isFile() && st.nlink === 1 && policy.parse(fs.readFileSync(file)).root.maa === expected) return;
-  } catch { /* An unreadable grant cannot authorize execution. */ }
-  throw Error("enabled.json · 授权未确认");
-};
+function saveApproval(file,permissions,previous,candidate,grants){
+ if(previous===undefined){
+   previous=readBaseline(file);
+   if(!previous)throw Error("MAA 授权基线暂不可读，请检查原文件后重试");
+ }
+ const undo=file+".previous",staged=[];
+ if(!candidate?.digest||candidate.digest!==grants.maa||!candidate.parts)
+   throw Error("MAA 授权摘要与文件基线不一致");
+ const stage=(target,value)=>{
+   const tmp=target+".tmp";
+   const st=fs.lstatSync(tmp,{throwIfNoEntry:false});
+   if(st&&(!st.isFile()||st.nlink!==1))throw Error("MAA 授权临时文件不可用");
+   staged.push(tmp);
+   fs.writeFileSync(tmp,JSON.stringify(value),{mode:0o600,flush:true});
+ };
+ // An update can roll back to an already intact grant after a failed
+ // pre-write. Do not depend on the same unavailable staging file twice.
+ if(previous?.digest===candidate.digest&&fs.existsSync(file)&&fs.existsSync(permissions)&&
+    JSON.parse(fs.readFileSync(permissions,"utf8")).maa===candidate.digest&&
+    JSON.stringify(JSON.parse(fs.readFileSync(file,"utf8")))===JSON.stringify(candidate))return;
+ let prepared=false;
+ try{
+   stage(file,candidate);
+   stage(permissions,grants);
+   stage(undo,previous);
+   fs.renameSync(undo+".tmp",undo);
+   prepared=true;
+   fs.renameSync(file+".tmp",file);
+   fs.renameSync(permissions+".tmp",permissions);
+ }catch(error){
+   if(prepared){
+     if(fs.existsSync(file+".tmp")){
+       // A previous attempt might still be waiting to restore a locked
+       // baseline. Keep its matching undo until recovery verifies the pair.
+       recoverBaseline(file,previous?.digest,previous);
+     }else if(fs.existsSync(permissions+".tmp")){
+       try{restorePrevious(file,previous)}catch{ /* Keep undo for recovery. */ }
+     }else if(fs.readFileSync(permissions,"utf8")===JSON.stringify(grants)&&
+             fs.readFileSync(file,"utf8")===JSON.stringify(candidate)){
+       // A lost reply after the replace must not undo a committed pair.
+       discard(undo);
+       return;
+     }
+   }
+   throw error;
+ }finally{
+   for(const tmp of staged)discard(tmp);
+ }
+ discard(undo);
+}
+module.exports={waitLimit,review,reason,describe,unchanged,isRuntimePending:policy.isRuntimePending,
+ isConfigPending:policy.isConfigPending,readBaseline,recoverBaseline,saveApproval};
+
+// Keep evidence separate from the approval baseline. Re-approving a plugin
+// replaces that baseline, but must not erase the reason for the last failure.
+function audit(home) {
+  const file=path.join(home,"maa-authorization-history.json");
+  let entries,seenFile=false;
+  function refresh(){
+    try{
+      const st=fs.lstatSync(file,{throwIfNoEntry:false});
+      if(!st&&!seenFile)return entries=[];
+      if(!st?.isFile()||st.nlink!==1)return;
+      seenFile=true;
+      const old=JSON.parse(fs.readFileSync(file,"utf8"));
+      if(Array.isArray(old))return entries=old.slice(0,80);
+    }catch{}
+  }
+  refresh();
+  let last="";
+  function observe(a,approved,baseline,busy,at=Date.now()) {
+    if(!approved||!a?.problem){last="";return}
+    const diff=[];
+    if(!a.invalid&&baseline?.digest===approved&&baseline.parts&&a.parts){
+      for(const k of new Set([...Object.keys(baseline.parts),...Object.keys(a.parts)])){
+        if(baseline.parts[k]===a.parts[k])continue;
+        const change=!Object.hasOwn(a.parts,k)?"删除":!Object.hasOwn(baseline.parts,k)?"新增":"修改";
+        diff.push({file:display(k),change,rule:k.startsWith("app/config/")?"受保护配置":"受保护文件"});
+        if(diff.length===32)break;
+      }
+    }
+    const reason=display(a.problem), signature=JSON.stringify([reason,diff]);
+    if(last===signature)return;
+    if(!diff.length){
+      const parts=reason.replace(/^MAA · /,"").split(" · ");
+      diff.push({file:parts.length>1?parts[0]:"MAA",change:"校验失败",rule:parts.at(-1)});
+    }
+    const prior=refresh();
+    if(!prior)return;
+    const next=[{at,busy:!!busy,reason,diff},...prior].slice(0,80);
+    try{
+      fs.writeFileSync(file+".tmp",JSON.stringify(next),{mode:0o600});
+      fs.renameSync(file+".tmp",file);
+      seenFile=true;entries=next;last=signature;
+    }catch{ /* Recording a failure cannot change an authorization decision. */ }
+  }
+  function history(){
+    // A damaged historical entry must not break either settings or diagnosis.
+    // Keep the original array on disk, expose only the expected display fields.
+    return (entries??refresh()??[]).filter(e=>Number.isFinite(e?.at)&&typeof e.reason==="string"&&
+      Array.isArray(e.diff)&&e.diff.every(d=>typeof d?.file==="string"&&
+        typeof d.change==="string"&&typeof d.rule==="string"))
+      .map(e=>({at:e.at,busy:!!e.busy,reason:display(e.reason),diff:e.diff.slice(0,32).map(d=>({
+        file:display(d.file),change:display(d.change),rule:display(d.rule)
+      }))}));
+  }
+  return {observe,history};
+}
+module.exports.audit=audit;
