@@ -29,6 +29,7 @@ function temporary(t) {
 test("安装器复制移动插件并保留完整摘要，重复安装不会覆盖现有插件", t => {
   const stage = temporary(t);
   for (const name of ["scripts/local-plugin.cjs", "src/main/plugins.cjs", "src/main/maa/maa-state.cjs",
+    "src/main/maa/maa-cache.cjs", "src/main/strict-json.cjs",
     "packages/flyos-mobile"]) {
     fs.cpSync(path.join(root, name), path.join(stage, name), { recursive: true });
   }

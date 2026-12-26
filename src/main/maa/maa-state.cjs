@@ -1,7 +1,8 @@
 "use strict";
 // Only the built-in MAA adapter uses this policy. Nothing in a plugin can add rules.
 const fs=require("node:fs"), path=require("node:path"), crypto=require("node:crypto");
-const {TextDecoder}=require("node:util");
+const {parse,MissingJSONInput}=require("../strict-json.cjs");
+const cache=require("./maa-cache.cjs");
 const fail=()=>{throw Error('invalid')};
 function check(ok){if(!ok)fail()}
 const obj=x=>x!==null && typeof x==="object" && !Array.isArray(x);
@@ -18,44 +19,6 @@ function day(s){
 }
 function instant(v){
  return text(v,/^20\d\d-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,7})?(?:Z|[+-](?:0\d|1[0-4]):[0-5]\d)$/)&&day(v.slice(0,10))&&Number.isFinite(Date.parse(v));
-}
-// Strict lexical pass, including escaped duplicate keys. Keep numeric lexemes in the
-// protected projection so that lossy JS number conversion cannot hide edits.
-function parse(bytes){
- const s=new TextDecoder("utf-8",{fatal:true}).decode(bytes);
- const token=/[ \r\n\t]*("(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|[\[\]{}:,])/y;
- let i=0,count=0;
- function take(){
-   token.lastIndex=i;const m=token.exec(s);if(!m)fail();i=token.lastIndex;return m[1];
- }
- function string(t){check(t.startsWith('"'));const v=JSON.parse(t);check(!/[\uD800-\uDFFF]/u.test(v));return v}
- const values=Object.create(null);
- function value(t,depth,loc){
-   check(depth<=64&&++count<=250000);
-   if(t==="{"){
-     const seen=new Set(),o=Object.create(null);
-     let k=take();if(k==="}")return o;
-     for(;;){
-       const key=string(k), fold=key.normalize("NFC").toLowerCase();
-       check(key.length<=1024&&!seen.has(fold)&&!key.includes("\0")&&take()===":");
-       seen.add(fold);o[key]=value(take(),depth+1,loc.concat(key));
-       const end=take();if(end==="}")return o;check(end===",");k=take();
-     }
-   }
-   if(t==="["){
-     const a=[];let item=take();if(item==="]")return a;
-     for(;;){a.push(value(item,depth+1,loc.concat(a.length)));const end=take();if(end==="]")return a;check(end===",");item=take()}
-   }
-   if(t[0]==='"')return string(t);
-   const v=JSON.parse(t);
-   if(typeof v==="number"){
-     check(Number.isFinite(v)&&(!Number.isInteger(v)||Number.isSafeInteger(v)));
-     values[JSON.stringify(loc)]=t;
-   }
-   return v;
- }
- const root=value(take(),0,[]);check(/^[ \r\n\t]*$/.test(s.slice(i))&&obj(root));
- return {root,values};
 }
 function project(bytes,modern){
  const {root,values}=parse(bytes);
@@ -146,6 +109,8 @@ function stats(k,x){
 }
 const data=new Set(["app/data/Achievement.json","app/data/DepotData.json","app/data/OperBoxData.json","app/cache/etag.json","app/cache/last_modified.json"]);
 function kind(k){
+ if(k==="app/cache/announcement.md")return "announcement";
+ if(k==="app/cache/version/summary.json")return "summary";
  const frame=/^app\/debug\/oper\/(20\d\d)\.(\d\d)\.(\d\d)-(?:[01]\d|2[0-3])\.[0-5]\d\.[0-5]\d\.\d{3}_raw\.png$/.exec(k);
  if(frame&&day(frame.slice(1,4).join("-")))return "frame";
  if(/^app\/config\/gui(?:\.new)?\.json(?:\.bak)?$/.test(k))return "config";
@@ -161,7 +126,7 @@ function kind(k){
 // The loader still verifies every protected file before permitting a wait.
 class RuntimeWrite extends Error {}
 const transientIO = new Set(["EBUSY","EACCES","EPERM","EAGAIN","EINTR","ENOENT"]);
-const runtimeData = type => ["frame","stats","daily","log"].includes(type);
+const runtimeData = type => ["frame","stats","daily","log","announcement","summary"].includes(type);
 function metadata(file, k) {
   try { return fs.lstatSync(file,{bigint:true}); }
   catch (err) {
@@ -194,13 +159,16 @@ function incomplete(type,raw){
 function validate(f,k,type,st){
  if(type==="log")return null;
  const runtime=runtimeData(type);
+ const limit=type==="announcement"?65536:type==="summary"?8192:8388608;
  let raw,changed=false;
  try{
-   check(st.size<=8388608);
+   check(st.size<=limit);
    raw=fs.readFileSync(f);
-   check(raw.length>0&&raw.length<=8388608);
+   check(raw.length>0&&raw.length<=limit);
    let result;
    if(type==="frame")require("./maa-png.cjs").validateFrame(raw);
+   else if(type==="announcement")cache.announcement(raw);
+   else if(type==="summary")cache.summary(raw);
    else if(type==="config")result=crypto.createHash("sha256").update(project(raw,k.includes("gui.new."))).digest();
    else {const {root}=parse(raw);if(type==="daily")daily(root);else stats(k,root)}
    const after=metadata(f,k);
@@ -210,10 +178,12 @@ function validate(f,k,type,st){
    return result||null;
  }catch(err){
    if(err instanceof RuntimeWrite)throw err;
-   const message=k+(type==="frame"?" · 调试 PNG 无效、超限或写入中":" · JSON 不完整、含歧义或状态结构不符");
-   if(type==="config"&&(changed||raw?.length===0||err.code==="EBUSY"))
+   const message=k+(type==="announcement"?" · 公告格式、大小或链接未通过校验":
+     type==="summary"?" · 版本摘要结构、版本号或官方详情地址未通过校验":
+     type==="frame"?" · 调试 PNG 无效、超限或写入中":" · JSON 不完整、含歧义或状态结构不符");
+   if(type==="config"&&(changed||err instanceof MissingJSONInput||raw?.length===0||err.code==="EBUSY"))
      throw Object.assign(new ConfigWrite(message),{relative:k});
-   if(runtime&&(changed||raw?.length===0||transientIO.has(err.code)||
+   if(runtime&&(changed||err instanceof MissingJSONInput||err instanceof cache.PartialNotice||raw?.length===0||transientIO.has(err.code)||
        raw&&raw.length<=8388608&&incomplete(type,raw)))throw Object.assign(new RuntimeWrite(message),{relative:k});
    throw Error(message);
  }

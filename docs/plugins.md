@@ -29,6 +29,8 @@ npm start
 
 ### MAA 运行文件复核
 
+宿主单独检查 [WPF 公告](https://api.maa.plus/MaaAssistantArknights/api/announcements/wpf.md) 对应的 `app/cache/announcement.md` 和 [版本摘要](https://api.maa.plus/MaaAssistantArknights/api/version/summary.json) 对应的 `app/cache/version/summary.json`。公告限制为 64 KiB 的 UTF-8 标题和正文，只允许已核对的链接及表格。摘要限制为 8 KiB，三个渠道的版本、详情地址和可选镜像必须一致。未经识别的链接、格式和其他文件继续拦截。旧版已经计入这两份缓存的授权可能需复核一次。运行 `node --test tests/maa-cache.test.cjs` 验证。
+
 仅 MAA 在 `app/debug/oper/` 生成、按 `YYYY.MM.DD-HH.mm.ss.fff_raw.png` 命名且通过图片校验的干员识别截图可作为运行数据。脚本、依赖、未知路径和敏感配置仍参与完整性校验。旧授权若已包含这些截图，升级后可能需要核对一次原安装。
 
 已知运行文件正在写入或属性暂时不可读时，电脑显示「复核中」。定时任务首次下发前最多等待约 3.2 秒，期间不允许手动下发。MAA 领取启动指令前还会核对原授权。撤权、受保护文件变化或超时都会停止这一请求，恢复后不会自动重发已下达的指令。
