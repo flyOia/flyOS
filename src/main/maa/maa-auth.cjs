@@ -18,7 +18,7 @@ function reason(a,approved,baseline){
 function describe(err){
  // Never forward raw parser messages, tokens, file contents or system command lines.
  const msg=String(err.message||'');
- const safe=msg.match(/^([^\r\n]+?) · (授权未确认|运行文件属性暂不可读|调试 PNG 无效、超限或写入中|JSON 不完整、含歧义或状态结构不符|路径或链接错误|不允许链接文件|非普通文件或多重硬链接|读取失败或写入中|ID 或 JSON 存在歧义|非法运行例外|必须为完整应用|JSON 无效)$/);
+ const safe=msg.match(/^([^\r\n]+?) · (授权未确认|公告格式、大小或链接未通过校验|版本摘要结构、版本号或官方详情地址未通过校验|运行文件属性暂不可读|调试 PNG 无效、超限或写入中|JSON 不完整、含歧义或状态结构不符|路径或链接错误|不允许链接文件|非普通文件或多重硬链接|读取失败或写入中|ID 或 JSON 存在歧义|非法运行例外|必须为完整应用|JSON 无效)$/);
  if(safe)return display(safe[1])+' · '+safe[2];
  if(err.path)return display(path.basename(err.path))+' · 无法读取或正在写入';
  if(msg==='日报路径或日期无效')return 'app/data/DailyReport · 日期或路径无效';
