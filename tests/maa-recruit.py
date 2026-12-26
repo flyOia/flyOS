@@ -197,3 +197,40 @@ with tempfile.TemporaryDirectory() as root:
             send(action("RecruitConfirm"),slot(3))
             detect(6)
             assert [(v["slot"],v["stars"]) for v in tracker.result()["pending"]] == [(2,5),(3,6)]
+
+    # A later visit may have a location and result but no detection header.
+    # Preserve other slots and never carry the old six-star offer into it.
+    for mode in ("lower", "ordinary", "empty", "bad-tags", "bad-result", "same-group"):
+        tracker = recruit.Recruitment(42, app, None, lambda: False)
+        tracker.begin()
+        send(slot(2))
+        detect(6)
+        send(slot(4))
+        detect(5)
+        send(slot(2))
+        if mode == "lower":
+            detect(5, detected=False)
+        elif mode == "same-group":
+            send(result(5), result(6), result(5))
+        else:
+            tags = ["治疗", "防护", "输出", "支援", "近战位"]
+            rows = [{"level":3, "tags":["治疗"], "opers":[{"level":3}]}]
+            if mode == "empty":
+                rows = []
+            if mode == "bad-result":
+                rows = None
+            if mode == "bad-tags":
+                tags[-1] = " "
+            send(event(what="RecruitResult", details={"tags":tags, "result":rows}))
+        view = tracker.result()
+        expected = {"lower":[(2,5)], "same-group":[(2,6)]}.get(mode, []) + [(4,5)]
+        assert [(r["slot"], r["stars"]) for r in view["pending"]] == expected, (mode, view)
+        assert view["uncertain"] == mode.startswith("bad-"), mode
+        if mode == "lower":
+            assert "高级资深干员" not in view["pending"][0]["observed"]
+
+    # A malformed combination must not invalidate the entire report in the host.
+    chosen = recruit.highest({"tags":["防护", "近战位"], "result":[
+        {"level":6, "tags":["防护", "防护"]}, {"level":5, "tags":["近战位"]}]})
+    assert chosen["stars"] == 5 and chosen["tags"] == ["近战位"]
+    assert not recruit.highest({"tags":[" ", "防护"], "result":[{"level":5, "tags":["防护"]}]})

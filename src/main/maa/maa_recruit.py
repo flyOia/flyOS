@@ -15,13 +15,16 @@ NAME = re.compile(r"[\w ·.「」'’\-]{1,32}")
 TAG = re.compile(r"[\w ·\-]{1,24}")
 
 
+def valid_tags(tags):
+    return (isinstance(tags, list) and 1 <= len(tags) <= 5 and
+            all(isinstance(tag, str) and tag.strip() and TAG.fullmatch(tag) for tag in tags))
+
+
 def highest(details):
     """A combination's level is its guarantee, not the rarest possible pick."""
     tags = details.get("tags")
     combinations = details.get("result")
-    if not isinstance(tags, list) or not 1 <= len(tags) <= 5 or not isinstance(combinations, list):
-        return None
-    if not all(isinstance(v, str) and TAG.fullmatch(v) for v in tags):
+    if not valid_tags(tags) or not isinstance(combinations, list):
         return None
     best = None
     for row in combinations[:64]:
@@ -30,7 +33,8 @@ def highest(details):
         level, chosen = row.get("level"), row.get("tags")
         if type(level) is not int or level not in (5, 6):
             continue
-        if not isinstance(chosen, list) or not 1 <= len(chosen) <= 3 or not all(v in tags for v in chosen):
+        if (not isinstance(chosen, list) or not 1 <= len(chosen) <= 3 or
+                not all(v in tags for v in chosen) or len(set(chosen)) != len(chosen)):
             continue
         opers = row.get("opers")
         if opers is not None:
@@ -236,9 +240,12 @@ class Recruitment:
             if event != "SubTaskExtraInfo" or what not in ("RecruitTagsDetected", "RecruitResult"):
                 return
             self.current = None
+            # A new slot marker can be followed directly by RecruitResult.
+            # Discard the previous visit once, before comparing this group's offers.
+            if self.slot is not None and self.slot_tags is None:
+                self.pending.pop(self.slot, None)
             tags = info.get("tags")
-            if (self.slot is None or not isinstance(tags, list) or not 1 <= len(tags) <= 5 or
-                    not all(isinstance(tag, str) and TAG.fullmatch(tag) for tag in tags)):
+            if self.slot is None or not valid_tags(tags):
                 self.slot = self.slot_tags = None
                 self.uncertain = True
                 return
@@ -251,7 +258,9 @@ class Recruitment:
                 return
             self.slot_tags = signature
             if what == "RecruitTagsDetected":
-                self.pending.pop(self.slot, None)
+                return
+            if not isinstance(info.get("result"), list):
+                self.uncertain = True
                 return
             best = highest(info)
             if best and best["stars"] >= self.pending.get(self.slot, {}).get("stars", 0):
