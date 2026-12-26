@@ -74,6 +74,8 @@
               d="M26 23q5 0 7 4 2-6 8-6m7-9q4 0 6 3 1-4 5-4" />
           </svg>
         </div>
+        <img id="cover" width="1000" height="400" alt="" hidden referrerpolicy="no-referrer" />
+        <p id="unavailable" role="status" hidden></p>
         <div id="cards"></div>
         <section id="empty" class="surface" hidden>
           <svg class="icon" aria-hidden="true"><use href="#stack" /></svg>
@@ -97,10 +99,16 @@
         <div class="row">
           <a><span class="label"></span><svg class="icon" aria-hidden="true"><use href="#arrow" /></svg></a>
           <button class="refresh"><svg class="icon" aria-hidden="true"><use href="#reload" /></svg></button>
+          <button class="more" aria-haspopup="dialog" hidden>⋯</button>
         </div>
         <small></small>
       </article>
     </template>
+    <dialog id="shortcuts" aria-labelledby="shortcutTitle">
+      <h2 id="shortcutTitle"></h2>
+      <div id="choices"></div>
+      <button id="dismiss">取消</button>
+    </dialog>
     <dialog id="confirm" aria-labelledby="question">
       <h2 id="question"></h2>
       <pre id="params"></pre>

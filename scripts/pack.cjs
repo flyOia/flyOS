@@ -24,6 +24,12 @@ fs.mkdirSync(app, { recursive: true });
 // Package only runtime files. Keep development plugins and credentials outside the bundle.
 const files = [
   "package.json",
+  "src/main/business.cjs",
+  "src/main/charger.cjs",
+  "src/main/devkit/versions.cjs",
+  "packages/flyos-mobile/ui/card.js",
+  "packages/flyos-mobile/ui/card.css",
+
   "src/main/maa/maa-plan.cjs",
   "src/main/maa/maa-runner.cjs",
   "src/main/maa/maa_core.py",

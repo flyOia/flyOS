@@ -27,13 +27,15 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse, urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.environ.get("FLYOS_CHARGER_DATA") or os.path.join(os.path.dirname(HERE), "..", "..", "data", "plugins", "charger-monitor")
 sys.path.insert(0, HERE)
 
 import monitor  # noqa: E402
 import history  # noqa: E402
 import blocked  # noqa: E402
+import queue_state  # noqa: E402
 
-CFG_PATH = os.path.join(os.path.dirname(HERE), "..", "..", "data", "plugins", "charger-monitor", "config.json")
+CFG_PATH = os.path.join(DATA_DIR, "config.json")
 WEB_DIR = os.path.join(HERE, "web")
 PORT = 8777
 
@@ -78,18 +80,22 @@ def mutate_cfg(fn):
         return cfg, result
 
 
+def on_change():
+    pass
+
+
 def set_armed(data):
-    want = data.get("armed")
-    if type(want) is not bool:
-        raise ValueError("排队请求无效")
     with _lock:
         cfg = load_cfg()
-        if want:
+        result = queue_state.update(cfg, data)
+        if result["armed"]:
             require_access(cfg)
-        if want != bool(cfg.get("armed")):
-            cfg.update(queue_revision=cfg.get("queue_revision",0)+1, armed=want, armed_since=int(time.time()) if want else 0)
-            save_cfg(cfg)
-    return dict(ok=True, armed=want, since=int(cfg.get("armed_since") or 0))
+            if not cfg.get("stage2", {}).get("enabled") and any(
+                    cfg["watch"][i].get("target") == "sub" for i in result["selected"]):
+                raise ValueError("请在配置中启用二级站点监控")
+        save_cfg(cfg)
+    on_change()
+    return dict(ok=True, **result)
 
 
 def bark_status(cfg):
@@ -117,7 +123,7 @@ def token_configured(cfg):
 
 def access_status(cfg):
     status = monitor.access_status()
-    if cfg.get("stage2", {}).get("enabled") and not token_configured(cfg):
+    if not token_configured(cfg):
         status["loginRequired"] = True
     return status
 
@@ -151,7 +157,9 @@ def record_auth(cfg, started, *, accepted=(), rejected=()):
             _sites_cache.update(ts=0.0, data=[])
             _dev_cache.clear()
             _port_cache.clear()
-        fresh, _ = monitor.record_auth(started, accepted, rejected)
+        fresh, changed = monitor.record_auth(started, accepted, rejected)
+    if changed:
+        on_change()
     return fresh
 
 
@@ -292,7 +300,13 @@ class Handler(SimpleHTTPRequestHandler):
         except Exception:
             return {}
 
+    def _local(self):
+        expected = f"127.0.0.1:{PORT}"
+        return self.headers.get("Host") == expected and self.headers.get("Origin", "http://" + expected) == "http://" + expected
+
     def do_GET(self):
+        if not self._local():
+            return self._json({"error": "请从本机访问"}, 403)
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
 
@@ -362,14 +376,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(history.query(hours, keys))
 
             if u.path == "/api/armed":
-                since = int(cfg.get("armed_since") or 0)
-                return self._json({
-                    **access_status(cfg),
-                    "armed": bool(cfg.get("armed")),
-                    "since": since,
-                    "elapsed": int(time.time()) - since if since else 0,
-                    "cooldown": int(cfg.get("armed_cooldown_seconds", 90)),
-                })
+                return self._json(dict(queue_state.snapshot(cfg), **access_status(cfg)))
 
             if u.path == "/api/status":
                 status = access_status(cfg)
@@ -381,6 +388,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json({"error": f"{type(e).__name__}: {e}"}, 500)
 
     def do_POST(self):
+        if not self._local() or self.headers.get_content_type() != "application/json":
+            return self._json({"error": "请从本机提交 JSON"}, 403)
         u = urlparse(self.path)
         data = self._body()
         try:
@@ -392,11 +401,10 @@ class Handler(SimpleHTTPRequestHandler):
                     return self._json({"error": "watch 必须是数组"}, 400)
 
                 def _set_watch(c):
-                    if c.get("watch") != watch:
-                        c["queue_revision"] = c.get("queue_revision", 0) + 1
-                    c["watch"] = watch
+                    queue_state.set_watch(c, watch)
 
                 mutate_cfg(_set_watch)
+                on_change()
                 _dev_cache.clear()
                 return self._json({"ok": True, "count": len(watch)})
 

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>FlClash 用量</title>
+{{fly:ui}}
+<body><main id="content" class="stack">
+  <div><div class="row"><b id="usage"></b><strong id="percent"></strong></div><div id="meter"></div></div>
+  <div class="row"><span id="connections" class="badge"></span><small id="mode"></small></div>
+  <small id="flow" data-detail></small>
+</main>
+<script>
+const { $ } = fly;
+const gib = bytes => bytes == null ? "—" : (bytes / 2 ** 30).toFixed(2);
+fly.mount(data => {
+  $("usage").textContent = data.total ? gib(data.used) + " / " + gib(data.total) + " GiB" : "暂无订阅用量";
+  $("percent").textContent = data.percent == null ? "—" : data.percent + "% 已用";
+  $("meter").replaceChildren();
+  fly.meter($("meter"), data.percent, "订阅已用");
+  $("mode").textContent = ({ rule:"规则模式", global:"全局模式", direct:"直连模式" })[data.mode] || "";
+  $("connections").textContent = data.connections == null ? "未读取到内核连接" : data.connections + " 个连接";
+  $("flow").textContent = "内核累计流量 · 上传 " + gib(data.up) + " GiB · 下载 " + gib(data.down) + " GiB";
+});
+</script></body></html>

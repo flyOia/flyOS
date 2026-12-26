@@ -1,0 +1,28 @@
+{
+  "apiVersion": 1,
+  "widget": "index.html",
+  "page": "index.html",
+  "fields": [
+    "armed",
+    "since",
+    "revision",
+    "selected",
+    "names",
+    "now",
+    "hourly",
+    "idle",
+    "total",
+    "measured",
+    "waitLow",
+    "waitHigh",
+    "confidence",
+    "days",
+    "loginRequired",
+    "stateUnavailable",
+    "failed",
+    "sandbox"
+  ],
+  "actions": [
+    "reserve"
+  ]
+}

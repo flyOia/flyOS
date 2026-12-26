@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>DDNS 状态</title>
+{{fly:ui}}
+<body><main id="content">
+  <div class="row"><big id="state"></big><span id="summary" class="badge"></span></div>
+  <p id="time" class="muted gap"></p>
+</main>
+<script>
+const { $ } = fly;
+fly.mount(data => {
+  $("state").textContent = data.sync;
+  $("state").className = data.sync === "已同步" ? "" : "warn";
+  $("summary").textContent = data.records == null ? "子域名暂无数据"
+    : data.records + " 条记录 · " + (data.issues ?? "—") + " 条异常";
+  $("time").textContent = "最近成功检查 · " + fly.date(data.lastSuccess * 1000);
+});
+</script></body></html>

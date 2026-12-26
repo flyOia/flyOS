@@ -37,10 +37,10 @@
     },
     "actions": {
       "type": "array",
-      "description": "仅 maa 可声明 setStage，仅 charger-monitor 可声明 reserve",
+      "description": "仅 maa 可声明 setStage 和 launch，仅 charger-monitor 可声明 reserve",
       "uniqueItems": true,
-      "maxItems": 1,
-      "items": { "enum": ["setStage", "reserve"] }
+      "maxItems": 2,
+      "items": { "enum": ["setStage", "launch", "reserve"] }
     }
   }
 }

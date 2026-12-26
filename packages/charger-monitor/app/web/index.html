@@ -291,7 +291,7 @@ details{border-block:1px solid var(--line);padding:0}
   <span id="queueLabel">同步排队状态…</span>
  </button>
 </header>
-<div id="queueBanner" style="display:none">排队中 · 有空位会立刻通知你 · 已等 <span id="queueMinutes">0</span> 分钟</div>
+<div id="queueBanner" style="display:none">排队中 · <span id="queueScope"></span> · 有空位时提醒，不锁定充电口 · 已等 <span id="queueMinutes">0</span> 分钟</div>
 <section class="panel" aria-label="站点与监控">
  <div class="bar">
   <label class="field site">
@@ -406,7 +406,10 @@ function renderQueue(){
   queueButton.setAttribute('aria-pressed', String(active));
   queueButton.title = active ? '点击结束排队' : queueState ? '开始排队' : '重新同步排队状态';
   $('#queueBanner').style.display = active ? 'block' : 'none';
-  if (active) updateQueueTime();
+  if (active) {
+    $('#queueScope').textContent = (queueState.selected || []).map(i=>STATE.watch[i]?.match || ('站点 '+(i+1))).join('、');
+    updateQueueTime();
+  }
   else $('#queueLabel').textContent = queueState?.stateUnavailable ? '状态暂不可读' :
     queueState?.loginRequired ? '请更新授权' : queueState ? '开始排队' : '重试同步排队状态';
 }
@@ -450,7 +453,7 @@ queueButton.onclick = async () => {
   try {
     const result = await api('/api/armed', {
       method:'POST', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({armed})
+      body:JSON.stringify({armed, revision:previous.revision, stations:armed ? STATE.watch.map((_,i)=>i) : undefined})
     });
     if (!result.ok || result.armed !== armed) throw new Error(result.error || '服务未确认切换');
     queueState = result;
@@ -928,7 +931,7 @@ $('#testBtn').onclick = async () => {
   const button=$('#testBtn');
   button.disabled=true;
   try {
-    const result=await api('/api/test',{method:'POST'});
+    const result=await api('/api/test',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
     if(!('bark' in result))return toast('已提交测试，旧服务未提供 Bark 回执');
     toast((result.flyos?'flyOS 已入队':'flyOS 写入失败')+' · '+(result.bark===null?'Bark 未开启':result.bark?'Bark 已接收':'Bark 发送失败'),!result.flyos||result.bark===false);
   }catch(e){toast(e.message,true)}finally{button.disabled=false}
@@ -1033,8 +1036,10 @@ function drawBoard(payload, hours){
 
   legend.innerHTML = series.map((s, i) => {
     const color = LINE_COLORS[i % LINE_COLORS.length];
+    const f = s.last === 0 && s.forecast;
+    const estimate = f ? ' · 预计等候 '+f.low+'–'+f.high+' 分钟 · 可信度'+f.confidence+'（'+f.days+' 天）' : '';
     return `<span class="lg"><i style="background:${color}"></i>${escapeHtml(s.name)}
-      <b>${s.last}</b><small>均 ${s.avg} · 峰 ${s.max} · ${sampled[i].length} 点</small></span>`;
+      <b>${s.last}</b><small>均 ${s.avg} · 峰 ${s.max} · ${sampled[i].length} 点${escapeHtml(estimate)}</small></span>`;
   }).join('');
 
   $('#boardNote').textContent = '共 ' + series.reduce((a, s) => a + s.points.length, 0) + ' 个采样';
@@ -1072,6 +1077,7 @@ document.querySelectorAll('.ranges button').forEach(b => {
 
 syncQueue();
 setInterval(updateQueueTime, 1000);
+setInterval(syncQueue, 5000);
 loadSites();
 timer = setInterval(tick, 5000);
 setInterval(loadBoard, 30000);

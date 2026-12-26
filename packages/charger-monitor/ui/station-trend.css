@@ -45,3 +45,11 @@
   .powerGrid small{grid-row:1;grid-column:2;text-align:center;font-size:10px}
   .powerGrid b{grid-row:1;grid-column:3;font-size:12px}
 }
+
+.stationQueue,.stationWatch{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.stationQueue{font-size:13px;padding:4px 8px;border-block:1px solid #e9ebe4}
+.stationWatch{max-height:70px;overflow:auto;flex:1 1 180px}
+.stationWatch label{display:inline-flex;align-items:center;gap:4px}
+.stationWatch input{accent-color:#526e50;width:15px;height:15px}
+.stationQueue button{background:#526e50;color:white;border-radius:8px;padding:7px 12px}
+.stationQueue small,.stationForecast{font-size:12px;color:#566450}

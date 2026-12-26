@@ -1,0 +1,31 @@
+{
+  "apiVersion": 1,
+  "widget": "index.html",
+  "page": "index.html",
+  "fields": [
+    "current",
+    "progress",
+    "started",
+    "waitingCount",
+    "waiting",
+    "previous",
+    "results",
+    "origins",
+    "closed",
+    "ended",
+    "stages",
+    "materialIds",
+    "materials",
+    "sandbox",
+    "closing",
+    "opening",
+    "draining",
+    "storagePaused",
+    "saving",
+    "blocked"
+  ],
+  "actions": [
+    "setStage",
+    "launch"
+  ]
+}

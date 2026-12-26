@@ -2,12 +2,15 @@ const { readMobile, projectData } = require("./manifest.cjs");
 
 // Only the host can register concrete, trusted business adapters. A manifest
 // cannot turn a URL, a Python file or an Electron IPC method into an action.
-function createCatalog(sampleFor, handlers) {
+function createCatalog(sampleFor, handlers, cover) {
   let entries = new Map();
   let issues = [];
 
   function actionsFor({ id, mobile }) {
-    return mobile.actions.filter(action => typeof handlers.get(id + ":" + action) === "function");
+    return mobile.actions.filter(action => {
+      const handler = handlers.get(id + ":" + action);
+      return typeof handler === "function" && (!handler.available || handler.available());
+    });
   }
 
   function sync(enabledPlugins) {
@@ -101,7 +104,10 @@ function createCatalog(sampleFor, handlers) {
         ...entry.reading,
       });
     }
-    return { device: { id: device.id, name: device.name }, plugins };
+    const art = cover?.();
+    const unavailable = device.grants.length - plugins.length;
+    return { device: { id: device.id, name: device.name }, plugins,
+      ...(art ? { cover: art.url } : {}), ...(unavailable ? { unavailable } : {}) };
   }
 
   return {

@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>明日方舟任务队列</title>
+{{fly:ui}}
+<style>
+#tasks label { background:var(--paper); border-radius:9px; padding:3px 8px }
+#tasks label:has(:checked) { background:var(--leaf); color:var(--moss) }
+#fight .row { gap:6px; flex-wrap:wrap }
+#fight .row label { flex:1; min-width:100px }
+#fight .row input[type=number], #series { width:88px }
+#stage, #material { width:100% }
+#start b { font-size:13px }
+#current { padding:11px 13px; border-left:3px solid #75926c }
+#launch { grid-template-columns:1fr 1.25fr }
+ol { padding-left:20px; margin-bottom:0 }
+</style>
+<body><main id="content">
+  <section>
+    <div class="row"><h2 id="status"></h2><span class="badge" id="pending"></span></div>
+    <div class="tint gap" id="current"><b id="name"></b><p class="muted" id="step"></p></div>
+    <div class="row gap" data-widget><small id="latest"></small><button id="open">队列与历史</button></div>
+    <ol id="waiting" data-detail></ol>
+  </section>
+  <section data-detail class="stack">
+    <h2>单独启动</h2>
+    <div id="launch" class="split"><button id="maa">MAA</button><button id="vm">MuMu 12</button></div>
+    <small id="launchNote"></small>
+  </section>
+  <section data-detail class="stack" id="start">
+    <h2>新一轮任务</h2>
+    <div id="tasks" class="split"></div>
+    <small>自选基建使用自动换班，公开招募最多 4 次。信用购物包含访问好友。</small>
+    <div id="fight" hidden>
+      <label for="stage">关卡指定</label>
+      <select id="stage"></select>
+      <details class="gap">
+        <summary>高级选项</summary>
+        <div id="counts" class="gap"></div>
+        <div class="row">
+          <label><input type="checkbox" id="target">指定材料</label>
+          <input id="quantity" aria-label="指定材料数量" type="number" value="1" min="1" max="999" inputmode="numeric">
+        </div>
+        <select id="material" aria-label="选择材料"></select>
+        <div class="row"><label for="series">代理倍率</label><select id="series"></select></div>
+      </details>
+    </div>
+    <div class="tint"><b>本轮顺序</b><p id="preview"></p><p id="limits" class="muted"></p></div>
+    <button id="run" class="primary">提交到电脑队列</button>
+    <small id="note"></small>
+  </section>
+  <section data-detail>
+    <h2>执行历史</h2>
+    <div id="history" class="gap"></div>
+  </section>
+</main>
+<script>
+const { $, node } = fly;
+const tasks = { Fight:"刷理智", Infrast:"基建换班", Recruit:"公开招募", Mall:"信用购物", Award:"领取奖励" };
+const counts = { medicine:"使用药剂", stone:"使用源石", times:"指定次数" };
+for (const [key, name] of Object.entries(tasks)) {
+  const label = node($("tasks"), "label");
+  const check = node(label, "input"); check.type = "checkbox"; check.id = key;
+  node(label, "span", name);
+}
+for (const [key, name] of Object.entries(counts)) {
+  const row = node($("counts"), "div", null, "row"), label = node(row,"label");
+  const check = node(label, "input"); check.type = "checkbox"; check.id = key;
+  node(label, "span", name);
+  const input = node(row, "input");
+  Object.assign(input, { type:"number", min:1, max:999, value:1, id:key + "Count", inputMode:"numeric" });
+  input.setAttribute("aria-label", name + "上限");
+}
+for (let i = 0; i <= 10; i++) node($("series"), "option", i ? i + " 倍" : "自动").value = i;
+$("series").value = "1";
+$("open").onclick = fly.open;
+for (const launch of ["maa", "vm"]) $(launch).onclick = () => fly.action("launch", { launch });
+let snapshot;
+function options(select, ids, titles, placeholder) {
+  const key = JSON.stringify([ids, titles]);
+  if (key === select.version) return;
+  select.version = key;
+  const selected = select.value;
+  select.replaceChildren();
+  node(select, "option", placeholder).value = "";
+  ids.forEach((id, i) => { node(select, "option", titles[i]).value = id; });
+  if (ids.includes(selected)) select.value = selected;
+}
+function preview() {
+  const list = Object.keys(tasks).filter(key => $(key).checked);
+  const payload = { tasks:list };
+  $("fight").hidden = !list.includes("Fight");
+  let valid = list.length > 0, limits = "";
+  if (list.includes("Fight")) {
+    const fight = payload.fight = { stage:$("stage").value, series:Number($("series").value) };
+    valid = valid && !!fight.stage;
+    for (const key of Object.keys(counts)) {
+      const input = $(key + "Count");
+      input.disabled = !$(key).checked;
+      if (!input.disabled) {
+        fight[key] = input.valueAsNumber;
+        valid = valid && input.validity.valid && Number.isInteger(fight[key]);
+      }
+    }
+    $("quantity").disabled = $("material").disabled = !$("target").checked;
+    if ($("target").checked) {
+      fight.material = { id:$("material").value, count:$("quantity").valueAsNumber };
+      valid = valid && !!fight.material.id && $("quantity").validity.valid && Number.isInteger(fight.material.count);
+    }
+    if (fight.times && fight.times < fight.series) valid = false;
+    limits = "药剂最多 " + (fight.medicine || 0) + " · 源石最多 " + (fight.stone || 0)
+      + (fight.times ? " · 最多 " + fight.times + " 次" : " · 不限次数")
+      + " · " + $("series").selectedOptions[0].textContent
+      + (fight.material ? " · " + $("material").selectedOptions[0].textContent + " × " + (fight.material.count || "—") : "");
+  }
+  $("limits").textContent = limits;
+  $("preview").textContent = list.length ? ["唤醒游戏", ...list.map(k => k === "Fight" ? payload.fight.stage || "未选关卡" : tasks[k])].join(" → ") : "勾选任务以预览顺序";
+  const disabled = !fly.can("setStage") || snapshot?.draining || snapshot?.closing || snapshot?.blocked || snapshot?.opening;
+  $("run").disabled = disabled || !valid;
+  $("note").textContent = snapshot?.saving ? "电脑正在核对队列记录" :
+    snapshot?.storagePaused ? "请在电脑的双端队列中检查存储并恢复" : disabled ? snapshot?.blocked ? "电脑无法确认 MAA 配置或开放关卡" : "请检查电脑授权和队列状态"
+    : !valid ? "请选择任务和关卡。数量为 1–999，倍率不能高于指定次数。" : "按提交顺序执行，最后一轮完成后将关闭模拟器。";
+  return payload;
+}
+$("start").oninput = preview;
+$("run").onclick = () => {
+  const payload = preview();
+  if (!$("run").disabled) fly.action("setStage",payload);
+};
+fly.mount((d, state) => {
+  snapshot = d;
+  $("status").textContent = (d.sandbox ? "模拟 · " : "") +
+    (d.saving ? "正在核对队列" : d.storagePaused ? "队列存储异常，已暂停" : d.opening ? "正在启动" : d.closing ? "正在关闭模拟器" : d.draining ? "完成后停用" : d.current ? "执行中" : d.blocked ? "请检查配置" : "当前空闲");
+  $("pending").textContent = d.waitingCount + " 轮等待";
+  $("current").hidden = !d.current;
+  $("name").textContent = d.current;
+  $("step").textContent = d.progress + (d.started ? " · " + fly.date(d.started) + " 开始" : "");
+  $("latest").textContent = d.results.length ? "上轮 · " + d.results[0] : "暂无运行记录";
+  if (!state.detail) return;
+  $("waiting").replaceChildren();
+  for (const title of d.waiting) node($("waiting"), "li", title);
+  $("maa").disabled = $("vm").disabled = !fly.can("launch") || d.storagePaused || d.saving || d.draining || d.closing || d.opening || !!d.current || !!d.waitingCount;
+  $("launchNote").textContent = $("maa").disabled ? "请检查启动权限和队列状态" : "单独启动不会自动关闭模拟器";
+  options($("stage"),d.stages,d.stages,d.stages.length ? "请选择关卡" : "未确认可用关卡");
+  options($("material"),d.materialIds,d.materials,"请选择材料");
+  preview();
+  const history = $("history");
+  history.replaceChildren();
+  if (!d.previous.length) node(history, "small", "暂无已结束的任务");
+  d.previous.forEach((title, i) => {
+    const row = node(history, "article");
+    node(row, "small", fly.date(d.ended[i]) + " · " + d.origins[i]);
+    node(row, "h3", title);
+    node(row, "p", d.results[i], d.results[i] === "成功" ? "muted" : "warn");
+    if (d.closed[i] !== null) node(row, "small", d.closed[i] ? "模拟器已关闭" : "模拟器关闭失败，请检查 MuMu", d.closed[i] ? "" : "warn");
+  });
+});
+</script></body></html>

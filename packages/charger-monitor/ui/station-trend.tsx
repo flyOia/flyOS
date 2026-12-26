@@ -85,6 +85,37 @@ function Power({device}:{device:string}){
   </div>
 }
 
+function StationQueue({data:d}){
+  const [selected,select]=useState<number[]>(()=>d.armed ? d.selected : d.items.map((_,i)=>i));
+  const [pending,setPending]=useState(false);
+  const [message,setMessage]=useState("");
+  async function reserve(){
+    if (pending || !d.revision || (!d.armed && (d.loginRequired || d.stateUnavailable))) return;
+    const stations=d.armed ? undefined : selected;
+    setPending(true);
+    try {
+      await (window as any).fly.call("chargerReserve",{armed:!d.armed,revision:d.revision,stations});
+      setMessage("电脑已更新，正在同步排队状态");
+    } catch {
+      setMessage("未能确认，请刷新站点并检查监控配置。");
+      setPending(false);
+    }
+  }
+  return <div className="stationQueue">
+    <div className="stationWatch" aria-label="排队范围">
+      {d.items.map((item,i)=><label key={i}>
+        <input type="checkbox" checked={selected.includes(i)} disabled={d.armed||pending}
+          onChange={e=>select(e.target.checked ? [...selected,i] : selected.filter(n=>n!==i))}/>
+        {item.label}
+      </label>)}
+    </div>
+    <button disabled={pending||(!d.armed&&(!selected.length||d.loginRequired||d.stateUnavailable))} onClick={reserve}>
+      {d.armed?"结束排队":"开始排队"}
+    </button>
+    <small role="status">{d.stateUnavailable?"排队状态文件暂不可读，已暂停新排队和提醒":d.loginRequired?"站点授权失效，请更新令牌并等待重新验证":message|| (d.sandbox?"模拟排队不会发送通知":"空位提醒不会锁定充电口")}</small>
+  </div>
+}
+
 export default function StationTrend({data:d}){
   const [hours,setHours]=useState(()=>{const h=Number(localStorage.getItem("flyos.station.hours"));return ranges.includes(h)?h:6});
   const [expanded,expand]=useState("");
@@ -113,6 +144,10 @@ export default function StationTrend({data:d}){
           </button>
         })}
       </div>
+      {d.revision && <StationQueue key={d.revision} data={d}/>}
+      {current.forecast && current.idle===0 && <small className="stationForecast">
+        同时段预计等候 {current.forecast.low}–{current.forecast.high} 分钟 · 可信度{current.forecast.confidence} · 样本 {current.forecast.days} 天
+      </small>}
       {opened&&<Power key={expanded} device={expanded}/>}
       <Plot key={current.label+hours} groups={current.trend||[]} end={d.now||Math.floor(Date.now()/1000)} hours={hours}/>
     </>}
