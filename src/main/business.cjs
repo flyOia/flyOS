@@ -99,6 +99,14 @@ function projection(id, data) {
   return data;
 }
 
+// An older homework provider returns only a desktop message when there is
+// no snapshot. An explicit rows: [] is a successful, empty synchronization.
+function missingSnapshot(id,data) {
+  const board=id==="homework" && data?.widgets?.board;
+  return !!board && !Object.hasOwn(board,"rows") &&
+    (board.snapshotMissing===true || typeof board.message==="string");
+}
+
 function createBusiness({ root, inbox, sandbox = false, enabled, trusted, queue, changed, refresh }) {
   const charger = createCharger({ root, inbox, sandbox, trusted, refresh });
   let selected, selectedAt;
@@ -161,6 +169,7 @@ function createBusiness({ root, inbox, sandbox = false, enabled, trusted, queue,
     function project(entry) {
       if (!entry?.data) return entry;
       if(normalizeSample(id,entry.data)?.error)return {...entry,data:{error:true}};
+      if(missingSnapshot(id,entry.data))return {...entry,data:null,missingSnapshot:true};
       try { return { ...entry, data: projection(id,entry.data) }; }
       catch { return { ...entry, data: { error:true } }; }
     }
@@ -191,7 +200,7 @@ function createBusiness({ root, inbox, sandbox = false, enabled, trusted, queue,
   ]);
 
   return {
-    sandbox, handlers, read, sample, quota, sync: charger.sync, activateCharger: charger.activate, close: charger.pause,
+    sandbox, handlers, read, sample, missingSnapshot, quota, sync: charger.sync, activateCharger: charger.activate, close: charger.pause,
     pause: async id => { if (id === CHARGER) await charger.pause(); },
     openCharger: charger.open, reserve: charger.reserve, power: charger.power,
     refreshSources(id) {

@@ -1,5 +1,5 @@
 const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),https=require('node:https')
-const {randomBytes}=require('node:crypto')
+const {randomBytes,createHash}=require('node:crypto')
 const {parse}=require('./maa-state.cjs')
 const {spawn}=require('node:child_process')
 const {createReportStore,unknown,cancelled,unregistered}=require('./maa-report-store.cjs')
@@ -27,9 +27,11 @@ async function privateNetwork(){
  const output=await ps("$idx=@(Get-NetConnectionProfile | Where-Object {$_.NetworkCategory -eq 'Private' -and $_.IPv4Connectivity -ne 'Disconnected'} | ForEach-Object {$_.InterfaceIndex});Get-NetIPAddress -AddressFamily IPv4 | Where-Object {$idx -contains $_.InterfaceIndex -and $_.AddressState -eq 'Preferred' -and !$_.SkipAsSource} | ForEach-Object {Write-Output ($_.IPAddress+'/'+$_.PrefixLength)}")
  return output.toString().trim().split(/\s+/).map(x=>x.split('/')).filter(([ip,len])=>/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip)&&+len>=8&&+len<=30).map(([ip,prefix])=>({ip,prefix:+prefix}))[0]
 }
-function render(r){
- const {date,start,end,state,seconds,steps,stages,sanity,recruitment,skips,closed,closingNote,loot}=r
- return program('python',['-B','-X','utf8',path.join(__dirname,'maa-poster.py')],JSON.stringify({date,start,end,state,seconds,steps,stages,sanity,recruitment,skips,closed,closingNote,loot}))
+function posterInput({date,start,end,state,seconds,steps,stages,sanity,recruitment,skips,closed,closingNote,loot}){
+ return JSON.stringify({date,start,end,state,seconds,steps,stages,sanity,recruitment,skips,closed,closingNote,loot})
+}
+function render(r,input=posterInput(r)){
+ return program('python',['-B','-X','utf8',path.join(__dirname,'maa-poster.py')],input)
 }
 const number=addr=>addr.split('.').reduce((n,x)=>(n<<8)+Number(x),0)
 async function publish({ip,prefix},buf,lifetime=600000,onRead=()=>{},authorized=()=>true){
@@ -108,10 +110,12 @@ function service(layout,remote,deps={}){
    return {...record,loot:roundLoot(layout,record)}
  }
  const poster=async r=>{
-   const tag=r.id+r.end+r.state+(r.closingNote||"")+JSON.stringify([r.recruitment,r.loot.items.map(x=>[x.id,x.qty]),r.loot.depot,r.loot.stages,r.loot.sanity,r.loot.unconfirmed])
+   // Compare the exact render input, including names, icon bytes and receipts.
+   const input=posterInput(r)
+   const tag=createHash("sha256").update(input).digest("hex")
    if(cache?.tag!==tag){
     let bytes
-    try{bytes=await (deps.render||render)(r)}catch{throw Error("战报生成失败，请检查 Python、Pillow 与微软雅黑字体")}
+    try{bytes=await (deps.render?deps.render(r):render(r,input))}catch{throw Error("战报生成失败，请检查 Python、Pillow 与微软雅黑字体")}
     cache={tag,bytes}
    }
    return cache.bytes

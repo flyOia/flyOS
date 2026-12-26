@@ -256,7 +256,7 @@ function Reports({data,refresh,notice}){
    img("");fail("")
    if(run)api("preview",{id:run.id}).then(x=>live&&img(x)).catch(e=>live&&fail(err(e)))
    return ()=>{live=false}
- },[run?.id,run?.state,run?.closingNote,run?.closed,JSON.stringify(run?.recruitment),loot?.reportStatus,loot?.count,loot?.depot?.to])
+ },[run?.id,run?.state,run?.closingNote,run?.closed,JSON.stringify(run?.recruitment),loot?.previewRevision,loot?.reportStatus,loot?.count,loot?.depot?.to])
  async function change(op){
    setBusy(true)
    try{

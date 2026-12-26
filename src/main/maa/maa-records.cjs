@@ -151,7 +151,19 @@ function legacyRun(layout,id){
  if(matches.length!==1||!matches[0].verified)return null
  return {...matches[0],day:reportDate(matches[0])}
 }
-let itemCache,iconCache=new Map()
+// Equal-sized updates can share timestamps on Windows. Use the file
+// identity to detect a replacement during a read, never as a content key.
+let itemCache
+function resourceBytes(file,limit){
+ const before=fs.lstatSync(file,{bigint:true})
+ if(!before.isFile()||before.nlink!==1n||before.size>limit)throw Error("物品资源无效")
+ const bytes=fs.readFileSync(file)
+ const after=fs.lstatSync(file,{bigint:true})
+ if(!after.isFile()||after.nlink!==1n||BigInt(bytes.length)!==before.size||
+    ["dev","ino","size","mtimeNs","ctimeNs"].some(key=>before[key]!==after[key]))
+   throw Error("物品资源正在更新")
+ return bytes
+}
 function getItem(dir,id,images=true){
  if(!/^[a-z0-9_-]{1,96}$/i.test(id))return {id:"?",name:"未知物品"}
  const item=itemCache?.data[id]
@@ -159,20 +171,17 @@ function getItem(dir,id,images=true){
  const filename=item?.icon||id+'.png'
  if(images&&/^[a-z0-9_-]+\.png$/i.test(filename)){
    const file=path.join(dir,'resource','template','items',filename)
-   try{
-     if(!iconCache.has(file)&&fs.statSync(file).size<160000){
-       if(iconCache.size>180)iconCache.clear()
-       iconCache.set(file,fs.readFileSync(file).toString('base64'))
-     }
-     icon=iconCache.get(file)
-   }catch{}
+   try{icon=resourceBytes(file,160000).toString("base64")}catch{}
  }
  return {id,name:String(item?.name||id).slice(0,32),icon}
 }
 function loadItems(dir){
  try{
-   const f=path.join(dir,'resource','item_index.json'),key=f+fs.statSync(f).mtimeMs
-   if(itemCache?.key!==key){iconCache.clear();itemCache={key,data:JSON.parse(fs.readFileSync(f,'utf8').replace(/^\uFEFF/,''))}}
+   const bytes=resourceBytes(path.join(dir,'resource','item_index.json'),1024*1024)
+   if(!itemCache?.bytes.equals(bytes)){
+     const data=JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/,''))
+     itemCache={bytes,data}
+   }
  }catch{itemCache=null}
 }
 function readReport(dir,date){
@@ -408,6 +417,9 @@ function summary(layout,target){
    if(!loot[run.day]){
      loot[run.day]=dayLoot(dir,run.day,true,unconfirmed)
      if(dir)loot[run.day].depot=gains(days,run.day,dir)
+     // React should refresh the preview even when only a name or icon changed.
+     loot[run.day].previewRevision=require("node:crypto").createHash("sha256")
+       .update(JSON.stringify(loot[run.day])).digest("hex")
    }
  }
  return {runs,heartbeat,plans:plans(layout),loot}
