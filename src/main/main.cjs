@@ -157,6 +157,7 @@ function saveApproval(id,grant,{plugin,user=true}={}){
   else next[id]=grant;
   if(id==="maa"&&grant){
     const candidate={digest:plugin.digest,parts:plugin.parts};
+    if(plugin.maaPolicy?.mode&&plugin.maaPolicy.mode!=="smart")candidate.maaPolicy=plugin.maaPolicy;
     maaAuth.saveApproval(maaBaseline,permissions,baseline,candidate,next);
     baseline=candidate;
   }else write(permissions,next);
@@ -257,6 +258,7 @@ function send(data) {
 }
 const appCache=new Map();
 const maaAuth=require("./maa/maa-auth.cjs"),maaKey=p.join(root,"maa").toLowerCase();
+const maaState=require("./maa/maa-state.cjs");
 const maaAudit=maaAuth.audit(home);
 const maaBaseline=p.join(home,"maa-authorized-files.json");
 let baseline=maaAuth.readBaseline(maaBaseline),checkingMaa=false,maaRetry=0,maaTimer;
@@ -333,7 +335,7 @@ function maaProblem(){
 function readInstalled(dir){
   const key=p.resolve(dir).toLowerCase(),cached=appCache.get(key);
   if(cached && Date.now()-cached.at<30000)return cached.plugin;
-  const plugin=plugins.read(dir);
+  const plugin=plugins.read(dir,{maaPolicy:key===maaKey?baseline?.maaPolicy:undefined});
   if(plugin.layered)appCache.set(key,{plugin,at:Date.now()});
   else appCache.delete(key);
   return plugin;
@@ -418,7 +420,7 @@ function publishPlugins(onlyMaa) {
   }
   errors = bad;
   const token = JSON.stringify([
-    Object.values(next).map((x) => [x.id, x.digest, allowed[x.id], paused.has(x.id),x.runtimePending]),
+    Object.values(next).map((x) => [x.id, x.digest, allowed[x.id], paused.has(x.id),x.runtimePending,x.problem]),
     bad,
   ]);
   if (prev !== token) {
@@ -436,6 +438,13 @@ function widgetsFor(a) {
   if(a.id!=="charger-monitor" || !hasCharger())return a.widgets;
   return [...a.widgets,{key:"availability",name:"充电站空位",template:"list",size:"4x2"}];
 }
+function runtimeReview(a) {
+  let selection=null;
+  try{selection=maaState.selection(a.maaPolicy??baseline?.maaPolicy);}
+  catch{ /* Show the validation error without forwarding damaged preferences. */ }
+  const history=maaAudit.history().slice(0,5).map(({at,reason,busy})=>({at,reason,busy}));
+  return {selection,rules:maaState.rules,history};
+}
 function list() {
   return Object.values(registry).map((a) => ({
     id: a.id,
@@ -443,6 +452,7 @@ function list() {
     version: a.version,
     active: !!enabled(a), approvalUnavailable:!!approvalIssue, runtimePending:!!a.runtimePending, updating:switching(a.id),
     problem:(a.id==="maa"&&maaRecoveryIssue)||a.problem||"",invalid:!!a.invalid||(a.id==="maa"&&!!maaRecoveryIssue),canRevoke:a.id==="maa"&&!!allowed.maa&&!enabled(a)&&!paused.has("maa"),
+    runtimeReview:a.id==="maa"?runtimeReview(a):undefined,
     service:enabled(a)?services?.state(a):undefined,
     defaultShortcut:!!a.meta?.defaultShortcut,
     aiQuota:a.id==="ai-quota" && fixtures.compatible(pins,a),
@@ -538,19 +548,47 @@ async function tick(forceId, refreshFailed = false) {
     })();
   }
 }
-async function approve(a) {
+function ruleSummary(choice) {
+  const names={strict:"严格",smart:"智能",custom:"自定义"};
+  const selected=maaState.rules.filter(r=>maaState.allows(choice,r.id)).map(r=>r.title);
+  return "MAA · "+names[choice?.mode||"smart"]+"模式。"+
+    (selected.length?"按内置规则处理"+selected.join("、")+"。":"全部文件按原文核对，正常写入也可能要求重新授权。")+
+    "程序、脚本、入口和敏感配置始终需要核对。";
+}
+function requireIdleMaa(){
+  assertMutable("maa");
+  if(maaQueue?.busy()||maaReports?.isBusy?.()||tasks.stopping("maa")||pending.get("maa")?.manual)
+    throw Error("请等 MAA 任务、刷新和战报处理完成后再改规则");
+}
+function changeMaaPolicy(request){
+  requireIdleMaa();
+  if(!request?.mode)throw Error("请选择运行文件模式");
+  const choice=maaState.selection(request);
+  recheckMaa();
+  const current=registry.maa;
+  if(!current?.digest||current.invalid||current.runtimePending)throw Error(maaProblem());
+  if(allowed.maa&&!enabled(current))throw Error("请先复核当前 MAA 的文件变化，或撤销旧授权");
+  if(JSON.stringify(choice)===JSON.stringify(current.maaPolicy))return false;
+  const proposed=plugins.read(current.dir,{maaPolicy:choice});
+  const changed=maaState.rules.filter(r=>maaState.allows(current.maaPolicy,r.id)!==maaState.allows(choice,r.id));
+  const impact=changed.map(r=>(maaState.allows(choice,r.id)?"按规则验证 · ":"按原文核对 · ")+r.title);
+  return approve(proposed,{previous:current.digest,grant:allowed.maa,generation:maaGeneration,
+    message:[...impact,"规则变化将更新授权摘要，手机需要重新核对 MAA 共享权限。"].join("\n")});
+}
+async function approve(a,change) {
   assertMutable(a?.id);
   if(a?.runtimePending)throw Error("插件正在复核，暂时无法更改授权");
   if(!a||a.invalid)throw Error(a?.problem||"插件未通过校验");
   const options = {
     type: "question",
-    title: "启用本地插件",
+    title: change?"更改 MAA 运行文件规则":"启用本地插件",
     message: a.name + "  ·  " + a.version,
     detail: [
       a.dir,
       a.layered ? "完整应用 · "+a.all.length+" 个文件 · "+(a.size/1048576).toFixed(1)+" MiB" : "",
       a.problem,
-      a.id==="maa"?"MAA 状态策略 v2 · 仅允许校验后的任务日期、窗口、公告、统计、指定日志和干员识别调试截图变化。执行配置、资源与程序更新需要重新确认。":a.runtimeFiles?.length ? "以下可写数据不参与授权校验，请确认不含脚本或指令："+a.runtimeFiles.join("、") : "",
+      change?.message,
+      a.id==="maa"?ruleSummary(a.maaPolicy):a.runtimeFiles?.length ? "以下可写数据不参与授权校验，请确认不含脚本或指令："+a.runtimeFiles.join("、") : "",
       a.id === "flyos-mobile" ? "配置后会在本机回环地址启动手机看板，已配对设备可通过你配置的 HTTPS 入口访问已授权插件。" : "",
       a.mobileHashes?.has(p.join("mobile", "manifest.json")) ? "此插件提供手机页面。配对时可单独授权其数据和操作。" : "",
       a.provider?.type === "python"
@@ -561,7 +599,7 @@ async function approve(a) {
     ]
       .filter(Boolean)
       .join("\n\n"),
-    buttons: ["取消", "信任并启用"],
+    buttons: ["取消", change?.grant?"确认并更新授权":"信任并启用"],
     defaultId: 0,
     cancelId: 0,
   };
@@ -572,10 +610,24 @@ async function approve(a) {
   if (res.response !== 1) return false;
   assertMutable(a.id);
   if(a.id==="maa"){
-    invalidateMaa();scan();
-    if(registry.maa?.invalid||registry.maa?.digest!==a.digest)throw Error("确认期间 MAA 文件已变化，请重新检查");
+    if(change)recheckMaa();
+    else {invalidateMaa();scan();}
+    if(registry.maa?.invalid||registry.maa?.digest!==(change?.previous??a.digest))
+      throw Error("确认期间 MAA 文件已变化，请重新检查");
+    if(change){
+      requireIdleMaa();
+      if(allowed.maa!==change.grant||(change.grant&&maaGeneration!==change.generation)||
+          plugins.read(a.dir,{maaPolicy:a.maaPolicy}).digest!==a.digest)
+        throw Error("确认期间 MAA 授权或文件已变化，请重新检查");
+    }
   }
   saveApproval(a.id,a.digest,{plugin:a});
+  if(change){
+    maaGeneration++;
+    maaRemote?.revoke?.();
+    maaReports?.revoke?.();
+    invalidateMaa();
+  }
   scan();
   tick();
   return true;
@@ -1027,6 +1079,7 @@ async function action(op, arg) {
       if (f) return install(f);
       return;
     }
+    case "maaPolicy": return changeMaaPolicy(arg);
     case "revokeMaa": {
       assertMutable("maa");
       saveApproval("maa",undefined);
@@ -1122,6 +1175,7 @@ function createDeveloper(){
   }
   return require("./devkit/center.cjs").createCenter({
     layout,root,registry:()=>registry,enabled:approved,approved:id=>!!allowed[id],
+    getMaaPolicy:()=>baseline?.maaPolicy,
     canRecover:()=>approvalState==="ready",requireApprovals,approvalIssue:()=>approvalIssue,
     interval,memory:id=>memory[id],audit:maaAudit,business,
     failures:id=>id==="charger-monitor"?serviceIssue:id==="flyos-mobile"?mobileIssue:id==="maa"?(runtimeIssue||maaRecoveryIssue||maaQueue?.storageProblem?.()):"",

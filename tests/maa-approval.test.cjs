@@ -275,3 +275,122 @@ test("基线持续不可读时拒绝覆盖，恢复可读后允许重新确认",
   assert.equal(await reboot.approve(),true);
   assert.notEqual(get(h.file).digest,h.original.digest);
 });
+
+test("运行文件模式变更先展示影响，取消不写入，确认后重启并沿用",async t=>{
+  const h=host(t);
+  const current=()=>h.run('list().find(p=>p.id==="maa").runtimeReview');
+  assert.equal(current().selection.mode,"smart");
+  assert.ok(current().rules.some(r=>r.id==="announcement"));
+  const mock=h.run("dialog");
+  const before=fs.readFileSync(h.file);
+  mock.showMessageBox=async(_win,options)=>{
+    assert.match(options.detail,/严格模式/);
+    assert.match(options.detail,/按原文核对 · 公告/);
+    return {response:0};
+  };
+  assert.equal(await h.action("maaPolicy",{mode:"strict"}),false);
+  assert.deepEqual(fs.readFileSync(h.file),before);
+  checkPair(h,h.original);
+  mock.showMessageBox=async()=>({response:1});
+  const choice={mode:"custom",rules:["announcement"]};
+  assert.equal(await h.action("maaPolicy",choice),true);
+  const digest=get(h.permissions).maa;
+  assert.notEqual(digest,h.original.digest);
+  assert.deepEqual(get(h.file).maaPolicy,choice);
+  const next=h.restart();
+  const cache=h.local("app/cache");
+  fs.mkdirSync(cache,{recursive:true});
+  fs.writeFileSync(path.join(cache,"announcement.md"),"### 新公告\n私有模拟正文");
+  assert.equal(next.run("recheckMaa()"),true);
+  assert.equal(next.run("registry.maa.digest"),digest);
+  fs.writeFileSync(path.join(cache,"etag.json"),"{}");
+  assert.equal(next.run("recheckMaa()"),false);
+  assert.match(next.run("registry.maa.problem"),/etag.json/);
+  const view=next.run('list().find(p=>p.id==="maa").runtimeReview');
+  assert.match(JSON.stringify(view.history),/etag.json/);
+  assert.doesNotMatch(JSON.stringify(view),/私有模拟正文/);
+  await assert.rejects(next.action("maaPolicy",{mode:"smart"}),/请先复核/);
+});
+
+for(const mode of ["script","cache","busy","disable","disk"]){
+  test("确认规则期间状态变化或写入失败，原授权不被替换 · "+mode,async t=>{
+    const h=host(t),before=fs.readFileSync(h.file);
+    const rename=fs.renameSync;
+    const dialog=h.run("dialog");
+    dialog.showMessageBox=async()=>{
+      if(mode==="script")fs.appendFileSync(h.local("worker.py"),"# edited");
+      if(mode==="cache"){
+        fs.mkdirSync(h.local("app/cache"),{recursive:true});
+        fs.writeFileSync(h.local("app/cache/announcement.md"),"### 新公告\n测试正文");
+      }
+      if(mode==="busy")h.run("maaQueue={busy:()=>true,syncReports:()=>{}}");
+      if(mode==="disable")save(h.permissions,{hello:false,maa:false});
+      if(mode==="disk")t.mock.method(fs,"renameSync",(from,to)=>{
+        if(to===h.permissions)busy();
+        return rename(from,to);
+      });
+      return {response:1};
+    };
+    await assert.rejects(h.action("maaPolicy",{mode:"strict"}),/文件已变化|任务|已被修改|文件占用|授权或文件/);
+    assert.equal(get(h.permissions).maa,mode==="disable"?false:h.original.digest);
+    assert.deepEqual(fs.readFileSync(h.file),before);
+  });
+}
+test("停用状态切换模式需要明确同意启用，规则不可自行新增",async t=>{
+  const h=host(t);
+  await h.action("toggle","maa");
+  await assert.rejects(h.action("maaPolicy",{mode:"custom",rules:["worker.py"]}),/规则无效/);
+  h.run("dialog").showMessageBox=async(_win,options)=>{
+    assert.equal(options.buttons[1],"信任并启用");
+    return {response:1};
+  };
+  assert.equal(await h.action("maaPolicy",{mode:"strict"}),true);
+  assert.equal(h.run("enabled(registry.maa)"),true);
+  assert.equal(get(h.file).maaPolicy.mode,"strict");
+});
+test("完整更新和回退按日常版规则核验安装，不继承沙盒的默认规则",async t=>{
+  const h=host(t);
+  await h.action("maaPolicy",{mode:"strict"});
+  const original=get(h.permissions).maa;
+  const fresh=h.publish();
+  await h.action("developer",{...fresh,op:"change"});
+  assert.equal(h.run("enabled(registry.maa)"),true);
+  assert.equal(get(h.file).maaPolicy.mode,"strict");
+  assert.notEqual(get(h.permissions).maa,original);
+  const versions=await h.action("developer",{op:"versions",id:"maa"});
+  const restore=versions.backups[0];
+  await h.action("maaPolicy",{mode:"custom",rules:["frame"]});
+  await h.action("developer",{id:"maa",key:restore.key,digest:restore.digest,op:"change",rollback:true});
+  assert.deepEqual(get(h.file).maaPolicy,{mode:"custom",rules:["frame"]});
+  assert.equal(h.restart().run("recheckMaa()"),true);
+});
+
+test("空闲时调整规则不会因自身触发的战报扫描而误报忙碌",async t=>{
+  const h=host(t);
+  const report=h.run('require("./maa/maa-bark.cjs").service(layout,null,{authorized:()=>false})');
+  h.run("r=>{maaQueue={busy:()=>false};maaReports=r}")(report);
+  assert.equal(await h.action("maaPolicy",{mode:"strict"}),true);
+  assert.equal(get(h.file).maaPolicy.mode,"strict");
+  await report.resume();
+});
+
+test("规则记录损坏时阻断旧授权，不把非法选项和历史原件传给界面",async t=>{
+  const h=host(t);
+  await h.action("maaPolicy",{mode:"custom",rules:["announcement"]});
+  const old=get(h.file);
+  save(h.file,{...old,maaPolicy:{mode:"custom",rules:{unexpected:"private-value"}}});
+  save(path.join(h.layout.system,"maa-authorization-history.json"),[null,{reason:{bad:true}}]);
+  const broken=h.restart();
+  t.after(()=>broken.run("clearTimeout(maaTimer)"));
+  const view=broken.run('list().find(p=>p.id==="maa")');
+  assert.equal(view.active,false);
+  assert.match(view.problem,/运行文件规则/);
+  assert.doesNotMatch(JSON.stringify(view.runtimeReview),/private-value|unexpected|bad/);
+  assert.ok(view.runtimeReview.history.length>0);
+  assert.ok(view.runtimeReview.history.every(item=>typeof item.reason==="string"));
+  assert.ok(broken.run("maaAudit.history().every(entry=>Array.isArray(entry.diff))"));
+  assert.equal(view.runtimeReview.selection,null);
+  assert.equal(get(h.permissions).maa,old.digest);
+  save(h.file,old);
+  assert.equal(h.restart().run("recheckMaa()"),true);
+});

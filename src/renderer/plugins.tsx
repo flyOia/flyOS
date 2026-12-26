@@ -166,6 +166,11 @@ export function PluginCenter({
                 <small>{target.runtimePending||target.updating?"复核完成前暂停业务操作。":"请先核实来源。插件脚本可能访问当前账户的文件和网络。"}</small>
               </div>}
               {target.id==="codex"&&<CodexPreferences active={target.active} info={info}/>}
+              {target.id==="maa"&&target.runtimeReview?.selection&&<MaaRuntimeSettings
+                key={JSON.stringify(target.runtimeReview.selection)}
+                review={target.runtimeReview} active={target.active} info={info}
+                blocked={!!(activeTask||target.approvalUnavailable||target.invalid||target.updating||
+                  target.runtimePending||target.canRevoke||working.includes(target.id))}/>}
               {target.aiQuota&&quotaSettings}
               {target.id==="flyos-mobile"&&target.active&&mobileSettings}
               {target.service&&<button aria-pressed={target.service.active}
@@ -243,6 +248,69 @@ export function PluginCenter({
     {confirm&&confirmed&&<DisableDialog run={currentRun||confirm} name={confirmed.name} busy={working.includes(confirmed.id)}
       onClose={()=>ask(undefined)} onStop={mode=>toggle(confirmed,mode)}/>}
   </div>;
+}
+
+const modes={strict:"严格",smart:"智能",custom:"自定义"};
+type Mode=keyof typeof modes;
+type RuntimeReview={
+  selection:{mode:Mode;rules?:string[]};
+  rules:{id:string;title:string;detail:string}[];
+  history:{at:number;reason:string;busy:boolean}[];
+};
+function MaaRuntimeSettings({review,active,blocked,info}:{
+  review:RuntimeReview;active:boolean;blocked:boolean;info:(text:string)=>void;
+}){
+  const {selection,rules,history}=review;
+  const current=rules.filter(r=>selection.mode==="smart"||selection.rules?.includes(r.id)).map(r=>r.id);
+  const [mode,choose]=useState(selection.mode);
+  const [custom,setCustom]=useState(current);
+  const [pending,setPending]=useState(false);
+  const [error,setError]=useState("");
+  const selected=rules.filter(r=>mode==="smart"||mode==="custom"&&custom.includes(r.id)).map(r=>r.id);
+  const changed=rules.filter(r=>selected.includes(r.id)!==current.includes(r.id));
+  const dirty=mode!==selection.mode||changed.length>0;
+  const disabled=pending||blocked;
+  async function confirm(){
+    setPending(true);
+    setError("");
+    try{
+      const applied=await call("maaPolicy",mode==="custom"?{mode,rules:selected}:{mode});
+      if(applied)info("已更新 MAA 运行文件规则和授权");
+    }catch(e){setError(e.message||"未能更新规则，请重新检查插件状态");}
+    finally{setPending(false);}
+  }
+  return <section className="maaRules" aria-label="MAA 运行文件规则">
+    <header><h3>运行文件规则</h3><small>当前为{modes[selection.mode]}模式</small></header>
+    <div className="maaModes" role="group" aria-label="选择校验模式">
+      {(Object.keys(modes) as Mode[]).map(key=><button key={key} disabled={disabled}
+        aria-pressed={mode===key} onClick={()=>choose(key)}>{modes[key]}</button>)}
+    </div>
+    <small>{mode==="strict"?"所有文件按原文核对。写入日志或更新缓存后可能需要重新授权。":
+      mode==="smart"?"宿主按下列规则验证运行数据。合法的日常变化不影响授权。":
+      "勾选允许变化的类别。未勾选的文件按原文核对，插件无法添加新规则。"}</small>
+    <div className="maaRuleList">
+      {rules.map(r=><label key={r.id}>
+        {mode==="custom"&&<input type="checkbox" checked={selected.includes(r.id)} disabled={disabled}
+          onChange={e=>setCustom(e.target.checked?[...custom,r.id]:custom.filter(id=>id!==r.id))}/>}
+        <span>{r.title}<small>{r.detail}</small></span>
+        <small className={selected.includes(r.id)?"selected":""}>{selected.includes(r.id)?"按规则验证":"按原文核对"}</small>
+      </label>)}
+    </div>
+    <small>程序、脚本、清单、入口和执行配置始终受保护。无法验证的内容会暂停使用。</small>
+    {dirty&&<div className="maaRuleImpact">
+      <strong>更改为{modes[mode]}模式</strong>
+      {changed.map(r=><small key={r.id}>{r.title}将{selected.includes(r.id)?"按规则验证":"按原文核对"}</small>)}
+      <small>更改后需在手机重新核对共享权限。{!active&&"确认后会同时启用 MAA。"}</small>
+      <div><button type="button" disabled={pending} onClick={()=>{choose(selection.mode);setCustom(current);setError("");}}>还原</button>
+        <button className="primary" disabled={disabled} onClick={confirm}>{pending?"确认中…":active?"复核并应用":"复核并启用"}</button></div>
+    </div>}
+    {blocked&&<small>请等任务结束并处理当前授权或校验问题后再更改规则。</small>}
+    {error&&<small role="alert">{error}</small>}
+    <details><summary>最近的授权变化 · {history.length} 条</summary>
+      {!history.length&&<small>暂无授权失效记录</small>}
+      {history.map((item,i)=><p key={i}><small>{new Date(item.at).toLocaleString()} · {item.busy?"任务运行中":"空闲"}</small>{item.reason}</p>)}
+    </details>
+  </section>;
 }
 
 function CodexPreferences({active,info}) {

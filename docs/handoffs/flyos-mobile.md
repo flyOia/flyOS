@@ -1,5 +1,7 @@
 # flyOS Mobile · flyos-mobile
 
+- **2026-12-26　授权切换**　桌面更改 MAA 运行文件模式后，新摘要须重新核对设备共享范围。已用 `tests/maa-approval.test.cjs` 检查模式变更和持久化，用 `tests/mobile-service.test.cjs` 检查版本隔离、断线和撤权。下一步用外网手机复测旧版授权失效并重新配对。当前仅共享已声明的字段与动作，不传输模拟器画面。
+
 - **2026-12-25 第八阶段**　`services/catalog.cjs` 在失败回退时比较手机缓存和同授权版本的最近成功采样。只更新有效且较新的投影，保留历史状态，拒绝跨版本、无效字段和较早样本。已用 `tests/state-integration.test.cjs` 验证，真实设备重连仍待实测。
 
 - **2026-12-24 第七阶段**　`src/main/business.cjs` 识别旧版 FlClash 读取失败。同版本下首次失败无有效读数，后续失败只保留最近成功投影及时间，未配置与零用量各自呈现。已通过 `tests/sample-validation.test.cjs` 的目录、采样与健康状态联调。未访问真实订阅和手机网络。

@@ -128,3 +128,22 @@
 .paperRoot .stationActions button,.paperRoot .snapshotPage .line button {background:#ecf0e6;padding:9px 14px}
 .paperRoot .snapshotPage .stationTrend .stationPlot {min-height:150px;max-height:320px}
 .paperRoot .snapshotPage .stationTrend .stationChoices {max-height:240px}
+
+.maaRules {display:grid;grid-template-columns:minmax(0,1fr);gap:12px;font-size:14px}
+.maaRules header,.maaRuleImpact>div {display:flex;flex-wrap:wrap;align-items:center;gap:10px;justify-content:space-between}
+.maaRules small {display:block;color:#696d60}
+.maaModes {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;background:#f1f2eb;padding:4px;border-radius:11px}
+.maaModes button {justify-content:center;padding:7px 3px}
+.maaModes button[aria-pressed=true] {background:#fffefa;color:#385837;box-shadow:0 1px 3px #33362022;font-weight:600}
+.maaRuleList label {display:flex;align-items:baseline;gap:10px;padding:10px 0;border-top:1px solid #eaeae1}
+.maaRuleList label:has(input:enabled) {cursor:pointer}
+.maaRuleList input {flex:none;width:15px;height:15px;margin:3px 0 0;align-self:flex-start;accent-color:var(--accent,#465c42)}
+.maaRuleList span {min-width:0;flex:1}
+.maaRuleList span small {margin-top:2px}
+.maaRuleList label>small {flex:none}
+.maaRuleList .selected {color:#41653e}
+.maaRuleImpact {display:grid;gap:5px;background:#eef1e8;padding:14px;border-radius:10px}
+.maaRuleImpact>div {justify-content:flex-end;margin-top:5px}
+.maaRules details {border-block:1px solid #eaeae1;padding:10px 0;user-select:text}
+.maaRules summary {cursor:pointer}
+.maaRules details>small,.maaRules details p {margin-top:10px}

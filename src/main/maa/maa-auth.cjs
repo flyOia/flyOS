@@ -19,6 +19,7 @@ function describe(err){
  // Never forward raw parser messages, tokens, file contents or system command lines.
  const msg=String(err.message||'');
  const safe=msg.match(/^([^\r\n]+?) · (公告格式、大小或链接未通过校验|版本摘要结构、版本号或官方详情地址未通过校验|运行文件属性暂不可读|调试 PNG 无效、超限或写入中|JSON 不完整、含歧义或状态结构不符|路径或链接错误|不允许链接文件|非普通文件或多重硬链接|读取失败或写入中|ID 或 JSON 存在歧义|非法运行例外|必须为完整应用|JSON 无效)$/);
+ if(msg==="MAA 运行文件规则无效，请重新检查")return "maa-authorized-files.json · 运行文件规则无效，请核对原件后重启";
  if(safe)return display(safe[1])+' · '+safe[2];
  if(err.path)return display(path.basename(err.path))+' · 无法读取或正在写入';
  if(msg==='日报路径或日期无效')return 'app/data/DailyReport · 日期或路径无效';
@@ -50,7 +51,7 @@ function review(read, {grant, baseline, wait, busy, version, paused = false, now
     } else {
       wait = null;
     }
-    const problem = data && grant && !matching && !paused
+    const problem = data && error.parts && grant && !matching && !paused
       ? reason({digest:error.protectedDigest,parts:error.parts},grant,baseline)
       : "MAA · " + describe(error);
     return {wait, plugin:{...blocked, version:"未通过校验", invalid:true, problem}};
@@ -62,7 +63,7 @@ function unchanged(plugin,event){
  try{
    const k=rel(event);
    const type=policy.kind(k);
-   if(!type)return false;
+   if(!type||!policy.allows(plugin.maaPolicy,type))return false;
    // The first frame or daily report is necessarily absent at approval.
    // Always re-scan unknown configuration files and deleted paths.
    if(type==="config"&&!Object.hasOwn(plugin.parts,k))return false;
@@ -222,6 +223,16 @@ function audit(home) {
       seenFile=true;entries=next;last=signature;
     }catch{ /* Recording a failure cannot change an authorization decision. */ }
   }
-  return {observe,history:()=>entries??refresh()??[]};
+  function history(){
+    // A damaged historical entry must not break either settings or diagnosis.
+    // Keep the original array on disk, expose only the expected display fields.
+    return (entries??refresh()??[]).filter(e=>Number.isFinite(e?.at)&&typeof e.reason==="string"&&
+      Array.isArray(e.diff)&&e.diff.every(d=>typeof d?.file==="string"&&
+        typeof d.change==="string"&&typeof d.rule==="string"))
+      .map(e=>({at:e.at,busy:!!e.busy,reason:display(e.reason),diff:e.diff.slice(0,32).map(d=>({
+        file:display(d.file),change:display(d.change),rule:display(d.rule)
+      }))}));
+  }
+  return {observe,history};
 }
 module.exports.audit=audit;

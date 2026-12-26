@@ -24,6 +24,8 @@ const plugins = [
   ["soundswitch","SoundSwitch"], ["hello","Hello"],
 ].map(([id,name])=>({
   id,name,version:"1.0",active:id!=="hello",widgets,aiQuota:id==="ai-quota",
+  runtimeReview:id==="maa"?{selection:{mode:"smart"},rules:require("../src/main/maa/maa-state.cjs").rules,
+    history:[{at:Date.now(),busy:false,reason:"模拟公告校验失败"}]}:undefined,
   quotaSource:id==="codex",sidebar:id==="charger-monitor",network:id==="flclash",
   source:"static",
 }));
@@ -35,6 +37,11 @@ function mock(event,op,arg) {
     case "init": return boot;
     case "stats": return {cpu:[0,0],free:10,ram:100};
     case "activity":return runs;
+    case "maaPolicy":{
+      plugins.find(p=>p.id==="maa").runtimeReview.selection=arg;
+      win.webContents.send("event",{plugins,errors:[]});
+      return true;
+    }
     case "wallet":return {balance:50,currency:"CNY",time:Date.now()};
     case "mobile":
       if(arg.op==="revoke")devices=[];
@@ -126,6 +133,21 @@ async function check(){
   await delay(150);
   assert.equal(await width(),0);
   await capture("narrow");
+  await named("设置 MAA · 明日方舟");
+  await click(".maaModes button:first-child");
+  assert.equal(await evaluate("document.querySelectorAll('.maaRuleList .selected').length"),0);
+  await click(".maaRuleImpact button:first-child");
+  assert.ok(!actions.some(a=>a.op==="maaPolicy"));
+  await click(".maaModes button:last-child");
+  await click(".maaRuleList input");
+  assert.match(await body(),/公告将按原文核对/);
+  assert.equal(await width(),0);
+  await click(".maaRuleImpact .primary");
+  await wait("document.body.innerText.includes('当前为自定义模式')");
+  assert.ok(!actions.find(a=>a.op==="maaPolicy").arg.rules.includes("announcement"));
+  await click(".maaRules summary");
+  assert.match(await body(),/模拟公告校验失败/);
+  await named("插件管理");
   await named("设置 AI 额度");
   await wait(element(".aiForm"));
   assert.equal(await width(),0);
