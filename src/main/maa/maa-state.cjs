@@ -3,6 +3,34 @@
 const fs=require("node:fs"), path=require("node:path"), crypto=require("node:crypto");
 const {parse,MissingJSONInput}=require("../strict-json.cjs");
 const cache=require("./maa-cache.cjs");
+// Persist only the user's selection. File patterns and validators belong to
+// the host. A custom selection cannot acquire newly added rules on upgrade.
+const rules = [
+  ["announcement", "公告", "app/cache/announcement.md · 64 KiB 以内的 UTF-8 公告及已核对的链接"],
+  ["summary", "版本摘要", "app/cache/version/summary.json · 8 KiB 以内，逐渠道核对版本和官方地址"],
+  ["frame", "干员识别截图", "app/debug/oper/ 下时间戳命名的原始 PNG，校验大小和图像完整性"],
+  ["daily", "作战日报", "app/data/DailyReport/ 下按日期命名的日报，核对会话和计数"],
+  ["stats", "统计和缓存元数据", "仓库、干员、成就、ETag 和修改时间，逐项核对结构"],
+  ["config", "界面状态", "仅允许窗口、公告开关和商城访问日期等已知字段变化"],
+  ["log", "运行日志", "仅限 app/debug/ 下的 asst、gui、pending-update-applier 日志及轮转文件"],
+].map(([id,title,detail])=>Object.freeze({id,title,detail}));
+Object.freeze(rules);
+function selection(input={mode:"smart"}) {
+  const invalid=()=>{throw Error("MAA 运行文件规则无效，请重新检查")};
+  if(!obj(input)||!["strict","smart","custom"].includes(input.mode))invalid();
+  if(input.mode!=="custom"){
+    if(Object.keys(input).length!==1)invalid();
+    return {mode:input.mode};
+  }
+  const ids=input.rules;
+  if(Object.keys(input).length!==2||!Array.isArray(ids)||ids.length>rules.length)invalid();
+  const sorted=rules.filter(r=>ids.includes(r.id)).map(r=>r.id);
+  if(sorted.length!==ids.length)invalid();
+  return {mode:"custom",rules:sorted};
+}
+function allows(choice,type) {
+  return choice?.mode==="custom" ? choice.rules.includes(type) : choice?.mode!=="strict";
+}
 const fail=()=>{throw Error('invalid')};
 function check(ok){if(!ok)fail()}
 const obj=x=>x!==null && typeof x==="object" && !Array.isArray(x);
@@ -192,5 +220,5 @@ function validate(f,k,type,st){
    throw Error(message);
  }
 }
-module.exports={parse,reportSessions,kind,validate,project,metadata,isRuntimePending:err=>err instanceof RuntimeWrite,
+module.exports={rules,selection,allows,parse,reportSessions,kind,validate,project,metadata,isRuntimePending:err=>err instanceof RuntimeWrite,
  isConfigPending:err=>err instanceof ConfigWrite};

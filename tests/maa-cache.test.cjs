@@ -131,3 +131,56 @@ test("版本摘要逐渠道核对详情与镜像，拒绝额外下载字段、�
     assert.equal(review().plugin.invalid,true);
   }
 });
+
+test("智能、严格和自定义模式绑定授权，未获例外时不能跳过文件监听",t=>{
+  const {dir,write,baseline}=fixture(t);
+  const loaded=maaPolicy=>read(dir,{maaPolicy});
+  const strict={mode:"strict"},custom={mode:"custom",rules:["announcement"]};
+  const before=loaded(strict),selected=loaded(custom);
+  assert.equal(loaded({mode:"smart"}).digest,baseline.digest);
+  assert.equal(new Set([before.digest,selected.digest,baseline.digest]).size,3);
+  write(notice,message);
+  assert.notEqual(loaded(strict).digest,before.digest);
+  assert.equal(loaded(custom).digest,selected.digest);
+  assert.equal(auth.unchanged(before,path.normalize(notice)),false);
+  assert.equal(auth.unchanged(selected,path.normalize(notice)),true);
+  write(versions,JSON.stringify(summary()));
+  assert.notEqual(loaded(custom).digest,selected.digest);
+  assert.equal(auth.unchanged(selected,path.normalize(versions)),false);
+  write(versions,'{"alpha":');
+  const status=auth.review(()=>loaded(custom),{grant:selected.digest,baseline:selected});
+  assert.equal(status.plugin.invalid,true);
+  assert.match(status.plugin.problem,/summary\.json/);
+  write(versions,JSON.stringify(summary()));
+  write(notice,"# 伪造\n[链接](https://untrusted.example/)");
+  for(const policy of [strict,custom,{mode:"smart"}])assert.throws(()=>loaded(policy),/公告/);
+});
+
+test("自定义仅接受内置类别，调整顺序不改变摘要，未知插件无法借用规则",t=>{
+  const {dir,write}=fixture(t);
+  const custom=rules=>read(dir,{maaPolicy:{mode:"custom",rules}});
+  assert.equal(custom(["frame","log"]).digest,custom(["log","frame"]).digest);
+  for(const bad of [["frame","frame"],["app/cache/*"],["worker.py"],["../other"],[{}],null])
+    assert.throws(()=>custom(bad),/规则无效/);
+  assert.throws(()=>read(dir,{maaPolicy:{mode:"smart",rules:[]}}),/规则无效/);
+  const manifest=JSON.parse(fs.readFileSync(path.join(dir,"manifest.json")));
+  write("manifest.json",JSON.stringify({...manifest,maaPolicy:{mode:"smart"},runtimeFiles:[versions]}));
+  assert.throws(()=>custom(["summary"]),/非法运行例外/);
+});
+
+test("严格模式对配置原文敏感，自定义仅放行已校验的状态字段",t=>{
+  const {dir,write}=fixture(t);
+  function config(left,command="original"){
+    write("app/config/gui.new.json",JSON.stringify({Current:"Default",
+      Gui:{WindowPlacement:{NormalPosition:{Left:left}}},Configurations:{Default:{TaskQueue:[],Command:command}}}));
+  }
+  const digest=maaPolicy=>read(dir,{maaPolicy}).digest;
+  const custom={mode:"custom",rules:["config"]},strict={mode:"strict"};
+  config(0);
+  const full=digest(strict),state=digest(custom);
+  config(48);
+  assert.equal(digest(custom),state);
+  assert.notEqual(digest(strict),full);
+  config(48,"changed");
+  assert.notEqual(digest(custom),state);
+});

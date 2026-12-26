@@ -113,7 +113,7 @@ function createCenter(options) {
     const dir=source||a.dir;
     if(!dir)return result;
     try{
-      const plugin=validate(dir,a.id),mobile=readMobile(plugin);
+      const plugin=validate(dir,a.id,source?undefined:a.maaPolicy),mobile=readMobile(plugin);
       if(a.id==="charger-monitor")plugin.widgets.push({key:"availability",name:"充电站空位",template:"list",size:"4x2"});
       const entry=plugin.provider?.entry||plugin.provider?.type||"static";
       const manifest={id:a.id,version:plugin.version,dataVersion:plugin.dataVersion,

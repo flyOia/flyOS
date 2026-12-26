@@ -46,7 +46,7 @@ function inline(f,encoding){
   if(fs.lstatSync(f).size>LIMITS.inline)throw Error("清单、图标或内嵌 HTML 单项不能超过 5 MiB");
   return fs.readFileSync(f,encoding);
 }
-function digestFiles(dir,all,manifest){
+function digestFiles(dir,all,manifest,maaPolicy){
   const key=p.resolve(dir), previous=fileCache.get(key), next=new Map();
   const runtime=manifest.runtimeFiles??[];
   if(!Array.isArray(runtime)||runtime.length>128||runtime.some(x=>typeof x!=="string"||!/^app\/(?:config|debug|logs|cache|data)\/[\w./ -]+\.(?:log|txt|json|bak)$/i.test(x)||p.normalize(x)!==x.split("/").join(p.sep)))throw Error("runtimeFiles 仅支持 app 下明确的运行数据文件");
@@ -105,11 +105,18 @@ function digestFiles(dir,all,manifest){
   const layered=manifest.application===true||all.length>100||size>LIMITS.inline;
   const h=hash();
   if(layered)h.update(strict?"flyOS-maa-v2\0":"flyOS-app-v1\0");
+  // Preserve existing smart-mode grants. Bind every non-default selection
+  // to approval even when no matching files are present yet.
+  if(strict&&maaPolicy.mode!=="smart")h.update(JSON.stringify(["runtime-policy",maaPolicy]));
   for(const {k,f,st} of entries){
     if(strict){
       const rel=k.split(p.sep).join("/");
       const rule=policy.kind(rel);
-      if(rule){
+      if(rule&&!policy.allows(maaPolicy,rule)){
+        // Opting out protects the original bytes. It must never turn a
+        // malformed cache or configuration into an acceptable file.
+        policy.validate(f,rel,rule,st);
+      }else if(rule){
         if(rule==="frame"){
           const stamp=fingerprint(st);
           if(previous?.get(k)?.frame!==stamp)validateState(f,rel,rule,st);
@@ -171,7 +178,7 @@ function local(url) {
     throw Error("只支持本机 HTTP 接口");
   return u;
 }
-function read(dir) {
+function read(dir,options={}) {
   const fileName=p.join(dir,"manifest.json");
   if(fs.lstatSync(dir).isSymbolicLink()||!fs.lstatSync(fileName).isFile())throw Error("manifest.json · 路径或链接错误");
   const raw=inline(fileName,"utf8");
@@ -183,7 +190,8 @@ function read(dir) {
   }
   const all=files(dir,"",[],strict),index=new Set(all);
   if(!index.has("manifest.json"))throw Error("缺少 manifest.json");
-  const {digest,nativeDigest,size,layered,ignored,parts,mobileHashes}=digestFiles(dir,all,m);
+  const maaPolicy=strict?policy.selection(options.maaPolicy):undefined;
+  const {digest,nativeDigest,size,layered,ignored,parts,mobileHashes}=digestFiles(dir,all,m,maaPolicy);
   if(raw!==inline(p.join(dir,"manifest.json"),"utf8"))throw Error("插件清单正在更新");
   const file = (k) => {
     if (typeof k !== "string" || p.isAbsolute(k) || /[:\x00]/.test(k) || (strict && (k.includes("\\") || k.split("/").some(v=>!v||v==="."||v==="..") || policy.kind(k))) || !index.has(p.normalize(k)) || ignored.has(p.normalize(k)) || k.split(/[\\/]/).includes(".."))
@@ -260,7 +268,7 @@ function read(dir) {
     id: m.id,
     name: m.name,
     version: String(m.version || "1"),
-    digest, nativeDigest, size, layered, parts, mobileHashes, runtimeFiles:[...ignored],
+    digest, nativeDigest, size, layered, parts, mobileHashes, runtimeFiles:[...ignored], maaPolicy,
     icon,
     widgets,
     provider: a,

@@ -144,6 +144,12 @@ test('主进程复核贯穿冷启动、手动和定时队列、战报与再次�
     const target=path.join(root,"maa",k);
     fs.mkdirSync(path.dirname(target),{recursive:true});
     fs.writeFileSync(target,png);
+    const cache=path.join(root,"maa/app/cache");
+    fs.mkdirSync(path.join(cache,"version"),{recursive:true});
+    fs.writeFileSync(path.join(cache,"announcement.md"),"### 公告\n第 "+(reports.length+1)+" 轮");
+    fs.writeFileSync(path.join(cache,"version/summary.json"),JSON.stringify(Object.fromEntries(
+      ["alpha","beta","stable"].map(channel=>[channel,{version:"v6.23."+(5+reports.length),
+        detail:"https://api.maa.plus/MaaAssistantArknights/api/version/"+channel+".json"}]))));
     return {state:await options.confirm()?"success":"failed"};
   };
   const queue=createQueue({layout,remote:{},reports:{round:async (row,authorized)=>{
@@ -198,6 +204,33 @@ function queueFixture(t, run){
   }
   return {queue,ctx,exec,live,file,waiting,partial:()=>fs.writeFileSync(file,png.subarray(0,25)),
     complete:()=>fs.appendFileSync(file,png.subarray(25))};
+}
+
+for(const mode of ["complete","expire","changed"]){
+  test("公告仅写入半个汉字时定时轮有限等待，不重发任务 · "+mode,async t=>{
+    let calls=0;
+    const f=queueFixture(t,async()=>{calls++;return {state:"success"}});
+    const file=path.join(f.live,"app/cache/announcement.md");
+    fs.mkdirSync(path.dirname(file),{recursive:true});
+    const raw=Buffer.from("### 更新公告\n新版本");
+    fs.writeFileSync(file,raw.subarray(0,5));
+    const {id}=await f.ctx.runMaa("定时");
+    await f.waiting();
+    assert.equal(calls,0);
+    assert.equal(f.queue.snapshot().current.id,id);
+    await assert.rejects(f.ctx.runMaa("电脑"),/授权无效/);
+    if(mode==="expire")f.exec("maaWriteStarted.at-=4000");
+    if(mode==="changed")fs.appendFileSync(path.join(f.live,"worker.py"),"\n# changed");
+    if(mode!=="expire")fs.writeFileSync(file,raw);
+    await f.queue.stop("drain");
+    fs.writeFileSync(file,raw);
+    f.exec("recheckMaa()");
+    f.queue.resume();
+    assert.equal(calls,Number(mode==="complete"));
+    const [row]=f.queue.snapshot().history;
+    assert.equal(row.id,id);
+    assert.equal(row.status,mode==="complete"?"成功":"失败");
+  });
 }
 
 test("跨轮写图时定时轮等待原位置，补全后按序且各执行一次",async t=>{

@@ -1,5 +1,7 @@
 # MAA 明日方舟 · maa
 
+- **2026-12-26　缓存和规则管理**　`maa-cache.cjs` 校验两份已知缓存，`maa-state.cjs` 限定七类规则。插件管理中可切换严格、智能和自定义模式。授权摘要绑定非默认选择，更新与回退沿用本机设置。临时目录下已验证缓存增删、错误来源、分段写入、取消、重启、回退及旧版待发恢复。入口见 `tests/maa-cache.test.cjs`、`tests/maa-approval.test.cjs`、`tests/maa-authorization.test.cjs`、`tests/maa-persistence.test.cjs`。下一步在 Windows 11 复测冷启动、手动和定时 LinkStart、收尾及 Bark，保留脱敏的首次差异。
+
 - **2026-12-25 第八阶段**　主进程和队列在等待前记录授权代次。停用会作废待领取请求、截图缓存和取图链接。更新等待后台战报回执，冷启动回滚复核期间保留尚未受理的定时轮。已用 `tests/state-integration.test.cjs`、`tests/maa-approval-read.test.cjs`、`tests/host-lifecycle.test.cjs` 验证。Windows 实机需继续核对回调时序与非正常退出。
 
 - **2026-12-24 第七阶段**　`maa_core.py` 调用 `maa_callbacks.py` 核对每轮自选事件与数字上限。`queue.cjs` 拒绝异常计数，`maa-records.cjs` 标记不可读日期，分列日报和自选场次，排除与未确认轮次重叠的会话。已用 `tests/sample-validation.test.cjs`、`tests/sample-callbacks.py` 和 `tests/maa-queue.test.cjs` 验证。下一步用 Windows 测试安装核对实际回调与日报结构，尤其是自动倍率与跨日时间。

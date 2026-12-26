@@ -18,8 +18,8 @@ function save(file,value){
   fs.renameSync(file+".tmp",file);
 }
 function check(value,message){ if(!value)throw Error(message); }
-function validate(dir, id) {
-  const a=read(dir);
+function validate(dir, id, maaPolicy) {
+  const a=read(dir,{maaPolicy});
   check(slug(id)&&a.id===id,"更新包 ID 不匹配");
   const meta=load(p.join(dir,"manifest.json"));
   const version=meta.dataVersion??1;
@@ -32,7 +32,8 @@ function immutable(meta, plugin){
     meta.dataVersion===plugin.dataVersion,"版本或备份内容变化，请重新验证");
 }
 function describe(a,key,extra={}){
-  return {key,id:a.id,version:a.version,digest:a.digest,dataVersion:a.dataVersion,time:Date.now(),...extra};
+  return {key,id:a.id,version:a.version,digest:a.digest,dataVersion:a.dataVersion,
+    maaPolicy:a.maaPolicy,time:Date.now(),...extra};
 }
 // No recursive copy of unmanaged files or reparse points. Backups of data
 // never enter the release channel and never change on a manual downgrade.
@@ -130,7 +131,7 @@ function restoreData(layout,transaction,dir) {
   }
 }
 
-function createVersions({layout, root, busy, pause, resume, activate, enabled, confirm,
+function createVersions({layout, root, busy, pause, resume, activate, enabled, confirm, getMaaPolicy,
   queueProblem=()=>"", prepareQueue=()=>undefined, retainApproval=()=>true,
   notify=()=>{}, delay=500, verify, committed=async()=>{}, settled=()=>{}}) {
   const releases=p.join(layout.lab,"releases");
@@ -141,6 +142,9 @@ function createVersions({layout, root, busy, pause, resume, activate, enabled, c
   const activation=p.join(layout.system,"pending-maa-activation.json");
   const queueFile=p.join(layout.managed?p.join(layout.dataDir,"maa"):layout.system,"maa-queue.json");
   const status=new Map();
+  // A sandbox release has no authority over the user's local rules. A
+  // backup is verified with its original policy before copying its code.
+  const installedAt=(dir,id)=>validate(dir,id,id==="maa"?getMaaPolicy?.():undefined);
   let updating=false, closed=false, pendingApproval=null;
   // An approval belongs to one uninterrupted authorization of one plugin.
   // Wake the waiter immediately, even if its dependency stays busy indefinitely.
@@ -180,7 +184,7 @@ function createVersions({layout, root, busy, pause, resume, activate, enabled, c
       status:status.get(id)||null,updating};
     if(result.reports.length||result.backups.length){
       try{
-        const installed=validate(p.join(root,id),id),seal=releaseSeal(installed);
+        const installed=installedAt(p.join(root,id),id),seal=releaseSeal(installed);
         for(const [items,rollback] of [[result.reports,false],[result.backups,true]]){
           for(const r of items){
             try{
@@ -229,7 +233,7 @@ function createVersions({layout, root, busy, pause, resume, activate, enabled, c
     const dir=folder(rollback?backups:releases,id,key);
     const meta=load(p.join(dir,"meta.json"));
     check(meta.key===key&&meta.digest===digest,"确认的版本发生变化");
-    const a=validate(p.join(dir,"code"),id);
+    const a=validate(p.join(dir,"code"),id,rollback?meta.maaPolicy:undefined);
     immutable(meta,a);
     if(!rollback){
       safePackage(a);
@@ -246,7 +250,7 @@ function createVersions({layout, root, busy, pause, resume, activate, enabled, c
     const folderPath=folder(backups,id,key);
     const live=p.join(root,id), code=p.join(folderPath,"code");
     if(fs.existsSync(code)){
-      const previous=validate(code,id);
+      const previous=validate(code,id,old.maaPolicy);
       immutable(old,previous);
       // Before the first activation no migration has run. Never overwrite
       // independent writes that made the backup stale in the meantime.
@@ -255,7 +259,7 @@ function createVersions({layout, root, busy, pause, resume, activate, enabled, c
       fs.renameSync(code,live);
     }
     if(fs.existsSync(p.join(folderPath,"meta.json")))fs.unlinkSync(p.join(folderPath,"meta.json"));
-    const a=validate(live,id);
+    const a=installedAt(live,id);
     immutable(old,a);
     if(id==="maa")verifyQueue(queueFile);
     // A rollback restores files, not permission to undo a later revocation.
@@ -274,7 +278,7 @@ function createVersions({layout, root, busy, pause, resume, activate, enabled, c
   // the original queue have both passed, including after a process restart.
   async function finishRestore(tx,active,priorQueue){
     const {id}=tx;
-    const read=()=>validate(p.join(root,id),id);
+    const read=()=>installedAt(p.join(root,id),id);
     const probe=async plugin=>{
       await resume(id,{probe:true});
       if(id==="maa"&&active)check(verify,"缺少 MAA 恢复复核");
@@ -346,7 +350,7 @@ function createVersions({layout, root, busy, pause, resume, activate, enabled, c
     try{
       const live=p.join(root,id);
       const target=candidate(id,key,rollback,digest);
-      const original=validate(live,id);
+      const original=installedAt(live,id);
       const active=enabled(original);
       const controller=new AbortController();
       pendingApproval={id,controller};
@@ -385,7 +389,7 @@ function createVersions({layout, root, busy, pause, resume, activate, enabled, c
       checkApproval();
       pendingApproval=null;
       check(!busy(id)&&!closed,"有新任务进入，已停止切换");
-      const before=validate(live,id);
+      const before=installedAt(live,id);
       if(id==="maa")queueBaseline(priorQueue);
       check(before.digest===original.digest&&enabled(before)===active,"已安装版本或授权状态改变");
       const {a}=candidate(id,key,rollback,digest);
@@ -405,12 +409,12 @@ function createVersions({layout, root, busy, pause, resume, activate, enabled, c
           fs.copyFileSync(p.join(plugin.dir,k),file,fs.constants.COPYFILE_EXCL);
         }
       }
-      const next=validate(work,id);
+      const next=installedAt(work,id);
       check(next.dataVersion===before.dataVersion,"数据版本不匹配");
       check(releaseSeal(next)===release,"部署文件与已确认的发布版本不同");
       checkRuntime(next,runtime);
       if(!rollback)check(tree(a.dir)===target.meta.seal,"更新包已变更");
-      if(rollback)immutable(target.meta,validate(a.dir,id));
+      if(rollback)immutable(target.meta,validate(a.dir,id,target.meta.maaPolicy));
       // Verify every deployed byte against the exact reviewed source (or
       // the live local subtree), even for files outside a layered digest.
       for(const k of next.all){
@@ -423,7 +427,7 @@ function createVersions({layout, root, busy, pause, resume, activate, enabled, c
       if(id==="maa")verifyQueue(queueFile,priorQueue);
       const old=describe(before,nextKey,{release:releaseSeal(before),note:rollback?"回退前的版本":"更新前的版本"});
       function checkPrevious(dir){
-        const previous=validate(dir,id);
+        const previous=installedAt(dir,id);
         immutable(old,previous);
         checkRuntime(previous,runtime);
       }
@@ -442,7 +446,7 @@ function createVersions({layout, root, busy, pause, resume, activate, enabled, c
       fs.renameSync(live,previous);
       checkPrevious(previous);
       fs.renameSync(work,live);
-      const installed=validate(live,id);
+      const installed=installedAt(live,id);
       check(installed.digest===next.digest,"安装后校验失败");
       checkRuntime(installed,runtime);
       checkData(layout,id,data);
@@ -452,7 +456,7 @@ function createVersions({layout, root, busy, pause, resume, activate, enabled, c
       await resume(id,{probe:true});
       await verify?.(id,installed,active);
       const ready=id==="maa"?prepareQueue(queueBaseline(priorQueue)):undefined;
-      check(validate(live,id).digest===installed.digest,"服务重启后校验失败");
+      check(installedAt(live,id).digest===installed.digest,"服务重启后校验失败");
       // A writer can keep an open handle to the renamed installation.
       checkPrevious(previous);
       save(p.join(dir,"meta.json"),old);
