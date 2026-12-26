@@ -3,7 +3,7 @@ function rnd(seed) {
   let x = seed;
   return () => (x = (Math.imul(1664525, x) + 1013904223) >>> 0) / 4294967296;
 }
-function Drawing() {
+function Drawing({mobile=false}:{mobile?:boolean}) {
   const r = rnd(32);
   const mountains = (y, j) => {
     let pts = [];
@@ -55,7 +55,7 @@ function Drawing() {
     <svg
       className="drawing"
       preserveAspectRatio="none"
-      viewBox="0 0 1365 238"
+      viewBox={mobile?"410 0 595 238":"0 0 1365 238"}
       fill="none"
       stroke="#3c4039"
       strokeLinejoin="round"

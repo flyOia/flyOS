@@ -129,3 +129,8 @@
 .mobileSettings summary {
   cursor: pointer;
 }
+.mobileSettings input:not([type=checkbox]) {border:1px solid var(--edge);border-radius:8px;background:#fffefa}
+.mobileSettings .mobileCheck {border-radius:9px}
+.mobileSettings .mobileActions {flex-wrap:wrap}
+.mobileSettings .mobileActions > div, .mobileSettings .mobileActions > bdi {min-width:0;overflow-wrap:anywhere}
+.mobileSettings .mobileCode img {max-width:100%}

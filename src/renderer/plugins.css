@@ -1,0 +1,130 @@
+.workspace {width:100%; height:100%; display:flex; min-height:0;}
+.workspace .paperRoot.workspaceRail {flex:none; width:64px;}
+.workspace .workspaceContent {min-width:0; flex:1; height:100%; overflow:auto;}
+.workspace .workspaceRail .linear {background:#f8f8f3}
+.workspace .workspaceRail .linear .rail {padding:16px 0; width:100%;gap:clamp(8px,1.5vh,18px)}
+.workspace .workspaceRail .linear .rail .railEntries {gap:clamp(6px,1.3vh,16px)}
+.workspace .workspaceRail .linear .rail button {height:40px;}
+.workspace .workspaceRail .linear svg {width:21px;height:21px}
+.workspace .workspaceRail .linear .rail button:first-child {margin-bottom:0}
+.pluginShelf {height:100%;overflow:auto;scrollbar-width:thin;line-height:1.55;background:#faf9f4;container-type:inline-size}
+.pluginWrap {max-width:1280px;margin:auto;padding:20px clamp(18px,4cqw,58px) 42px}
+.pluginShelf :is(h1,h2,h3,p,dl,dd) {margin:0}
+.pluginShelf h1 {font-size:clamp(24px,3.5cqw,32px);line-height:1.35;letter-spacing:-.04em}
+.pluginShelf h2 {display:flex;align-items:center;gap:10px;font-size:17px;letter-spacing:.02em}
+.pluginShelf h2 small {font-size:13px;font-family:"Segoe UI",sans-serif;color:#929286}
+.pluginShelf :is(button,input,select) {font:inherit}
+.pluginShelf button {border-radius:9px;font-size:14px;gap:7px;padding:9px 12px;text-align:left}
+.pluginShelf button:disabled {cursor:not-allowed}
+.pluginShelf button:focus-visible {outline-offset:2px}
+.pluginShelf button:not(:disabled):hover {background-color:#e9ebe2}
+.pluginShelf button.primary {background:#465c42;color:#fffefa}
+.pluginShelf button.primary:not(:disabled):hover {background:#334c31}
+.pluginShelf button.primary svg {color:inherit}
+.pluginShelf svg {width:17px;height:17px}
+.pluginShelf :is(select,input) {accent-color:var(--accent)}
+.pluginShelf small {font-size:13px;line-height:1.65;overflow-wrap:anywhere}
+.pluginShelf small[role=alert] {color:#93422a}
+.pluginBar,.pluginActions,.pluginHeading,.pluginIdentity,.pluginFoot,.pluginCard footer,.pluginAlert {
+  display:flex;align-items:center;flex-wrap:wrap;gap:10px;
+}
+.pluginBar {padding-bottom:16px;border-bottom:1px solid #e5e4dc;gap:6px}
+.pluginBar>button {margin-left:-10px}
+.pluginActions {margin-left:auto;gap:4px}
+.sandboxLabel {color:#85571e;font-size:12px;background:#fcf0d8;padding:3px 8px;border-radius:6px}
+.pluginHeading {margin:29px 0 20px;align-items:baseline;gap:16px}
+.pluginHeading span {font-size:14px;color:var(--muted)}
+.pluginFilters {display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:10px}
+.pluginFilters label,.pluginFilters select {border:1px solid #dcded2;border-radius:10px;padding:10px 14px;color:#485444;background:#fffefa;min-width:0}
+.pluginFilters label {display:flex;align-items:center;gap:10px}
+.pluginFilters label:focus-within {outline:2px solid #788b6f}
+.pluginFilters input {user-select:text;flex:1;min-width:0;padding:0;outline:0;background:transparent;border-radius:0}
+.pluginFilters select {font-size:14px;cursor:pointer;min-width:135px}
+.pluginGroup {margin-top:28px}
+.pluginGrid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:15px;margin-top:12px}
+.pluginCard:only-child {max-width:580px}
+.pluginCard {display:flex;position:relative;flex-direction:column;background:#fffefa;border-radius:15px;border:1px solid #e2e2d8;box-shadow:0 1px 3px #323a2510;transition:border-color .15s,box-shadow .15s}
+.pluginCard:has(.pluginInspect:hover) {border-color:#a8b99c;box-shadow:0 4px 13px #4b593214}
+.pluginCard .pluginInspect {display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-rows:auto 1fr;flex:1;gap:12px;align-items:center;padding:18px 18px 12px;border-radius:15px}
+.pluginCard .pluginInspect:not(:disabled):hover {background:transparent}
+.pluginCard .pluginInspect::after {content:"";position:absolute;inset:0;border-radius:15px}
+.pluginCard .pluginInspect>svg {color:#959d8b}
+.pluginIcon {display:grid;place-items:center;flex:none;width:40px;height:40px;border-radius:12px;background:#ecf0e6;color:#536a4b}
+.pluginIcon :is(svg,img) {width:22px;height:22px;object-fit:contain}
+.pluginIcon img {width:26px;height:26px}
+.pluginInspect strong {overflow-wrap:anywhere;font-size:16px;font-weight:600}
+.pluginInspect span {align-self:start;grid-column:1/-1;color:var(--muted);line-height:1.65;font-size:13px;overflow-wrap:anywhere}
+.pluginCard footer {padding:0 16px 14px 18px;justify-content:space-between}
+.pluginCard footer small::before {content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:#bdbeb6;margin-right:7px;vertical-align:2px}
+.pluginCard footer small[data-state=on] {color:#526c47}
+.pluginCard footer small[data-state=on]::before {background:#759363}
+.pluginCard footer small[data-state=error] {color:#93422a}
+.pluginCard footer small[data-state=error]::before {background:#bf6540}
+.pluginShelf .pluginSwitch {position:relative;padding:6px 12px;background:#eff0e9;color:#4e6048;font-size:13px;font-weight:500}
+.pluginShelf .pluginSwitch svg {width:14px;height:14px}
+.pluginFoot {margin-top:24px;padding-top:16px;justify-content:space-between;border-top:1px solid #e5e4dc}
+.pluginView {max-width:1024px;margin:34px auto;overflow-wrap:anywhere}
+.pluginIdentity .pluginIcon {width:58px;height:58px;border-radius:16px}
+.pluginIdentity .pluginIcon :is(svg,img) {width:31px;height:31px}
+.pluginIdentity .pluginSwitch {margin-left:auto;font-size:14px;padding:10px 18px}
+.pluginIdentity h1 {font-size:25px}
+.pluginIdentity>div {flex:1;min-width:100px}
+.pluginView>p {margin:17px 0;color:#646759}
+.pluginDetails {display:grid;grid-template-columns:minmax(205px,1fr) minmax(0,2.3fr);gap:20px;align-items:start;margin-top:26px}
+.pluginControls,.pluginOptions,.codexPreferences,.quickSettings {display:grid;gap:10px;grid-template-columns:minmax(0,1fr)}
+.pluginControls,.pluginOptions {padding:clamp(14px,2.5cqw,28px);border-radius:15px;border:1px solid #e2e2d8;background:#fffefa}
+.pluginControls button,.pluginOptions>button,.quickSettings button,.codexPreferences button {background:#f1f2eb;justify-content:start}
+.pluginControls button[aria-pressed=true] {background:#e8f0e1;color:#476741}
+.pluginControls dl {user-select:text;font-size:13px}
+.pluginControls dl>div {display:flex;justify-content:space-between;gap:8px;padding:6px 0}
+.pluginControls dt {color:var(--muted);flex:none}
+.pluginControls dd {text-align:right}
+.pluginControls>small {padding:4px 2px}
+.pluginOptions h3 {font-size:16px;margin:5px 0}
+.pluginOptions .aiForm h3 {margin:12px 0 0;font-size:14px}
+.pluginOptions .aiForm .sortHint {margin-left:10px;font-size:12px}
+.pluginOptions .aiForm select {font-size:14px;max-width:65%}
+.pluginOptions .aiLine {overflow-wrap:normal}
+.pluginOptions .aiSource small {font-size:12px}
+.pluginErrors,.pluginAlert,.detailRun {background:#f9ebe1;border-radius:9px;color:#8e4628;padding:14px;margin:15px 0;overflow-wrap:anywhere;font-size:14px}
+.detailRun {background:#e9f0e5;color:#526c47}
+.pluginErrors summary {cursor:pointer}
+.pluginBlank {display:grid;justify-items:center;align-content:center;gap:10px;min-height:160px;color:var(--muted);text-align:center;padding:15px}
+.pluginBlank>svg {width:26px;height:26px}
+.codexPreferences label {display:flex;gap:8px;align-items:center;cursor:pointer}
+.codexPreferences input {margin:0;width:16px;height:16px}
+.codexPreferences code {font-size:13px;padding:13px;background:#f6f5ee;border-radius:8px;user-select:text}
+.quickSettings .quickEntry {display:flex;gap:6px;align-items:center}
+.quickEntry button:first-child {flex:1;min-width:0;background:transparent}
+.quickEntry img {width:22px;height:22px;object-fit:contain}
+.quickEntry span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.quickEntry button+button {padding:8px}
+@container (max-width:690px){
+  .pluginDetails {grid-template-columns:minmax(0,1fr);gap:12px}
+  .pluginControls {display:flex;flex-wrap:wrap;gap:6px}
+  .pluginControls dl {display:none}
+  .pluginBar {padding-bottom:10px}
+  .pluginBar button {font-size:13px;padding:8px;gap:4px}
+  .pluginActions {margin-left:0}
+  .pluginFilters {grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .pluginFilters label {grid-column:1/-1}
+  .pluginFilters select {min-width:0}
+  .pluginGrid {gap:11px;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr))}
+  .pluginHeading {margin:20px 0 13px}
+  .pluginGroup {margin-top:20px}
+}
+@container (max-width:440px){
+  .pluginWrap {padding:12px}
+  .pluginActions {gap:0}
+  .pluginActions button {font-size:12px;padding:7px}
+  .pluginIdentity .pluginIcon {width:42px;height:42px;border-radius:10px}
+  .pluginIdentity h1 {font-size:18px}
+  .pluginOptions .aiManual {grid-template-columns:1fr}
+}
+.paperRoot .snapshotPage {display:flex;flex-direction:column;flex:1;min-height:0;gap:24px;padding:32px clamp(18px,6vw,100px);overflow:auto}
+.paperRoot .snapshotPage .flSummary {max-width:720px;width:100%}
+.paperRoot .snapshotPage .line {margin:10px 0;gap:20px}
+.paperRoot .stationActions {display:flex;gap:18px;flex-wrap:wrap;margin:22px 44px 0;font-size:16px}
+.paperRoot .stationActions button,.paperRoot .snapshotPage .line button {background:#ecf0e6;padding:9px 14px}
+.paperRoot .snapshotPage .stationTrend .stationPlot {min-height:150px;max-height:320px}
+.paperRoot .snapshotPage .stationTrend .stationChoices {max-height:240px}

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, QrCode, Settings2, Smartphone } from "lucide-react";
+import { QrCode, Settings2, Smartphone } from "lucide-react";
 import qrcode from "qrcode-generator";
 import "./mobile.css";
 
@@ -25,8 +25,9 @@ const formatDate = new Intl.DateTimeFormat("zh-CN", {
 });
 
 function actionName(action: string) {
-  if (action === "setStage") return "指定明日方舟关卡";
-  if (action === "reserve") return "预约充电站";
+  if (action === "setStage") return "提交明日方舟任务队列";
+  if (action === "launch") return "单独启动 MAA 或 MuMu 12";
+  if (action === "reserve") return "开始或结束充电站空位排队";
   return action;
 }
 
@@ -39,9 +40,9 @@ function permissions(grants: Grant[], plugins: Plugin[]) {
   }).join("、");
 }
 
-function Configuration({ status, busy, send, cancel }: Controls & { cancel: () => void }) {
+function Configuration({ status, busy, send, cancel, sandbox }: Controls & { cancel: () => void; sandbox:boolean }) {
   const [origin, setOrigin] = useState(status.origin);
-  const [port, setPort] = useState(String(status.port));
+  const [port, setPort] = useState(String(sandbox && !(status.port>=27880 && status.port<=27979) ? 27880 : status.port));
   const revoke = status.devices.length > 0 && URL.canParse(origin)
     && new URL(origin).origin !== status.origin;
   return (
@@ -55,9 +56,10 @@ function Configuration({ status, busy, send, cancel }: Controls & { cancel: () =
           onChange={event => setOrigin(event.target.value)}/>
       </label>
       <label>本机端口
-        <input type="number" required min={1024} max={65535} disabled={busy}
+        <input type="number" required min={sandbox ? 27880 : 1024} max={sandbox ? 27979 : 65535} disabled={busy}
           value={port} onChange={event => setPort(event.target.value)}/>
       </label>
+      {sandbox&&<small>沙盒仅使用 27880 至 27979 端口。请使用独立的测试域名。</small>}
       <small>请使用自己的专用域名，不加路径。将 HTTPS 反向代理或隧道指向本机
         {" "}<code>http://127.0.0.1:{port || "端口"}</code>。代理须保留原始 Host，并设置
         {" "}<code>X-Forwarded-Proto: https</code>。保存后需要重新生成二维码。</small>
@@ -151,7 +153,7 @@ function Devices({ status: { devices, plugins }, busy, send }: Controls) {
   </section>;
 }
 
-export function MobileSettings({ now, back }: { now: number; back: () => void }) {
+export function MobileSettings({ now, sandbox, children }: { now: number; sandbox:boolean; children:React.ReactNode }) {
   const [status, setStatus] = useState<Status>();
   const [editing, edit] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -202,7 +204,7 @@ export function MobileSettings({ now, back }: { now: number; back: () => void })
   const latest = status?.devices.at(-1);
   return <div className="mobileSettings">
     <div className="mobileActions">
-      <button onClick={back}><ChevronLeft/>插件管理</button>
+      <h3>手机看板与配对</h3>
       <small className={status?.running && !offline ? "mobileOnline" : ""} role="status">
         {offline ? "连接中断，正在重试" : !status ? "正在读取…" : status.running
           ? "本机服务运行中" : status.error ? "服务未启动" : status.origin ? "正在启动…" : "等待配置"}
@@ -213,11 +215,12 @@ export function MobileSettings({ now, back }: { now: number; back: () => void })
       {latest && !offline && !status.pairing && now - latest.createdAt < 10000 &&
         <small className="mobileOnline" role="status">已配对 <bdi>{latest.name}</bdi></small>}
       {editing || !status.running
-        ? <Configuration {...controls} cancel={() => { edit(false); setError(""); }}/>
+        ? <Configuration {...controls} sandbox={sandbox} cancel={() => { edit(false); setError(""); }}/>
         : <div className="mobileActions">
             <div><bdi>{status.origin}</bdi><small>127.0.0.1:{status.port}</small></div>
             <button onClick={() => edit(true)} disabled={controls.busy}><Settings2/>配置</button>
           </div>}
+      {children}
       {!!status.issues.length && <details className="mobileWarning">
         <summary>接入异常 · {status.issues.length} 项</summary>
         {status.issues.map((issue, i) => <small key={i}>{issue}</small>)}
@@ -226,7 +229,7 @@ export function MobileSettings({ now, back }: { now: number; back: () => void })
         {status.pairing && status.pairing.expiresAt > now
           ? <PairingCode {...controls} now={now}/>
           : !status.plugins.length
-            ? <small>暂无手机插件。请到插件管理中导入并启用支持手机看板的插件，例如 mobile-demo。</small>
+            ? <small>尚无可共享的数据。请到插件管理启用支持手机看板的插件，如 AI 额度或学习通作业。</small>
             : !editing && <NewPairing {...controls}/>}
       </section>}
       <Devices {...controls}/>

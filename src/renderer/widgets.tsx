@@ -1,5 +1,5 @@
 import React, { useRef, useEffect } from "react";
-import StationTrend from "./optional";
+import StationTrend from "../../packages/charger-monitor/ui/station-trend";
 import { Blocks, Terminal, ArrowUpRight } from "lucide-react";
 export function pad(n: number) {
   return String(n).padStart(2, "0");
@@ -67,7 +67,7 @@ function Web({ html, data, plugin }) {
     />
   );
 }
-import AudioPanel from "./optional"
+
 import { NetworkTile } from "./optional"
 export function Plugin({ t, plugin, widget: w, sample }) {
   if (!plugin?.active || !w)
@@ -78,8 +78,7 @@ export function Plugin({ t, plugin, widget: w, sample }) {
       </div>
     );
 
-  if(plugin.audio && w.key==="devices")return <AudioPanel/>
-  if(plugin.network && w.template!=="icon")return <NetworkTile kind={w.key} quota={sample?.widgets?.quota}/>
+  if(plugin.network && w.template!=="icon")return <NetworkTile quota={sample?.widgets?.quota??sample}/>
   const d = sample?.widgets?.[w.key] ?? sample;
   if (plugin.sidebar && w.key==="availability" && Array.isArray(d?.items)) {
     return <StationTrend data={d}/>;

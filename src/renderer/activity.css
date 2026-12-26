@@ -1,0 +1,56 @@
+.activityIsland {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  background: #303b30;
+  color: #fffefa;
+  border-radius: 18px;
+  box-shadow: 0 4px 16px #272e2224;
+  max-width: min(84vw, 340px);
+  font-size: 13px;
+}
+.activityIsland > button { width: 100%; padding: 8px 14px; gap: 9px; border-radius: 18px; }
+.activityIsland > button:hover, .activityIsland section button:hover { background: #ffffff0f; }
+.activityIsland > button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activityIsland > button svg { width: 16px; height: 16px; color: #bdd4ae; }
+.activityIsland > button[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
+.activityIsland small { color: #dae6ce; font-size: 12px; white-space: nowrap; }
+.activityIsland section { padding: 4px 8px 8px; width: min(84vw, 340px); max-height: 55vh; overflow: auto; }
+.activityIsland section button {
+  display: grid;
+  width: 100%;
+  grid-template-columns: minmax(0,1fr) auto;
+  border-top: 1px solid #ffffff20;
+  border-radius: 9px;
+  gap: 6px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.activityIsland section span, .activityIsland section progress { grid-column: 1/-1; }
+.activityIsland progress { width: 100%; height: 5px; accent-color: #b4ceac; }
+.disablePlugin {
+  width: min(430px, 90vw);
+  background: #fffefa;
+  border: 1px solid var(--edge);
+  border-radius: 18px;
+  color: var(--fg);
+  padding: 20px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.disablePlugin::backdrop { background: #17160f42; }
+.disablePlugin header { font-size: 19px; justify-content: space-between; }
+.disablePlugin p { color: var(--muted); margin: 10px 0 18px; }
+.disablePlugin > button { width: 100%; text-align: left; justify-content: start; padding: 12px 14px; }
+.disablePlugin > button:nth-of-type(1) { color: var(--accent); background: #ecf0e7; }
+.disablePlugin > button:nth-of-type(2) { color: #984a37; margin-top: 8px; }
+.disablePlugin > button:last-child { justify-content: center; border-top: 1px solid var(--edge); margin-top: 8px; }
+.disablePlugin small { display: block; margin: 2px 0 0; }
+
+/* Keep navigation and filter controls reachable while a task is running. */
+.paperHome:has(.activityIsland) .workspaceContent {
+  margin-top: 54px;
+  height: calc(100% - 54px);
+}

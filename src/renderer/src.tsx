@@ -1,8 +1,12 @@
-import {useRail,RailSettings} from "./rail";
+import {useRail,RailSettings,SideRail,type RailPage} from "./rail";
+import {migrateDesktop} from "./desktop-model.mjs";
+import {PluginCenter} from "./plugins";
+import {ActivityIsland,useActivity} from "./activity";
+import {DeveloperCenter} from "./developer";
 import {holdSort,moved,ordered,useDisplayOrder} from "./hold-sort";
 import {Notepad} from "./notepad";
 import {MobileSettings} from "./mobile";
-import {CoverEditor,useCover} from "./cover";
+import {CoverEditor,ShareCover,useCover} from "./cover";
 import {ImagePlus} from "lucide-react";
 import React, { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
@@ -28,16 +32,16 @@ import {
   Pencil,
   Power,
   RefreshCw,
-  Settings2,
-  Smartphone,
+  ArrowUp,
+  ArrowDown,
+  CodeXml,
   Trash2,
-  Upload,
   X,
 } from "lucide-react";
 import { Calendar, Plugin } from "./widgets";
 import { Paper } from "./paper";
 import "./style.css";
-import {QuotaPanel,QuotaSettings,useQuotaSettings,isQuotaSource} from "./optional";
+import {QuotaPanel,QuotaSettings,useQuotaSettings,isQuotaSource,useMobileQuota} from "../../packages/ai-quota/ui/ai-quota";
 const bridge = (window as any).fly,
   call = bridge.call;
 type Entry = {
@@ -50,44 +54,10 @@ type Entry = {
   key?: string;
 };
 type Config = { version: 2; entries: Entry[] };
-function migrate(boot): Config {
-  const config = boot.config;
-  if (config?.version === 2) return config;
-  const items = config?.tiles ?? [
-    ...boot.plugins.filter(p=>p.defaultShortcut).map(p=>({id:p.id,kind:"app",name:p.name,target:"@"+p.id})),
-    {
-      id: "bill",
-      kind: "app",
-      name: "发票管家",
-      target: boot.desktop + "/RM2027发票管家/启动发票管家.bat",
-    },
-    { id: "folder", kind: "app", name: "桌面", target: boot.desktop },
-  ];
-  return {
-    version: 2,
-    entries: items
-      .filter(
-        (a) =>
-          a.kind === "app" ||
-          (a.kind === "plugin" &&
-            !(a.key==="weekly" && boot.plugins.some(p=>p.id===a.plugin && p.quotaSource))),
-      )
-      .map(({ id, name, kind, target, icon, plugin, key }) => ({
-        id,
-        name,
-        kind,
-        target,
-        icon,
-        plugin,
-        key,
-      })),
-  };
-}
 const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
-import { NetworkTiles } from "./optional"
 function Desk({ boot }) {
   const [layoutIssue, setLayoutIssue] = useState(!!boot.layoutIssue);
-  const [cfg, setCfg] = useState<Config>(() => migrate(boot)),
+  const [cfg, setCfg] = useState<Config>(() => migrateDesktop(boot)),
     [charging, setCharging] = useState<any>(false),
     [panel, open] = useState(""),
     [query, search] = useState(""),
@@ -105,16 +75,49 @@ function Desk({ boot }) {
     [plugins, reg] = useState<any[]>(boot.plugins),
     [samples, feed] = useState(boot.samples),
     [errors, issues] = useState(boot.errors),
+    [approvalIssue, setApprovalIssue] = useState(boot.approvalIssue || ""),
     [url, setUrl] = useState(""),
     [name, setName] = useState(""),
     [sorting, sort] = useState(false);
-  const [cover,saveCover]=useCover();
+  const [workspace,setWorkspace]=useState<""|"plugins"|"developer">("");
+  const [detail,setDetail]=useState("");
+  const [fromCenter,remember]=useState(false);
+  const [quick,setQuick]=useState(()=>localStorage.getItem("flyos.quick")!=="off");
+  const [icons,setIcons]=useState<Record<string,{target:string;previous?:string;icon?:string}>>({});
+  const activity=useActivity();
+  const mobileEnabled=plugins.some(p=>p.id==="flyos-mobile"&&p.active);
+  const appearance=useCover(now,activity.runs.length>0,mobileEnabled);
+  const [editPhone,setPhone]=useState(false);
+  function openCenter(id=""){
+    open(""); sort(false); setCharging(false);
+    setDetail(id); setWorkspace("plugins");
+  }
+  function develop(id=""){
+    remember(workspace==="plugins");
+    open(""); sort(false); setCharging(false);
+    setDetail(id); setWorkspace("developer");
+  }
+  function back(){
+    if(workspace==="developer"&&fromCenter)openCenter(detail);
+    else if(workspace==="plugins"&&detail)openCenter();
+    else navigate(false);
+  }
+  function toggleQuick(){
+    localStorage.setItem("flyos.quick",quick?"off":"on");
+    setQuick(!quick);
+    sort(false);
+  }
+  function editCover(phone=false) {
+    setPhone(phone);
+    if(appearance.ready)open("cover");else info(appearance.error||"正在读取插画设置");
+  }
   const [taskOrder,saveTaskOrder]=useDisplayOrder("flyos.taskOrder");
   const [quotaCfg,saveQuota]=useQuotaSettings();
   const ai=plugins.find(p=>p.aiQuota);
   const [wallet,setWallet]=useState<any>(null);
   const [refreshNo,refreshWallet]=useState(0);
-  const queryWallet=ai?.active && quotaCfg.visible && !quotaCfg.manual && !quotaCfg.hidden.includes("deepseek");
+  const queryWallet=ai?.active && plugins.some(p=>p.id==="deepseek"&&p.active)
+    && (quotaCfg.visible||mobileEnabled) && !quotaCfg.manual && !quotaCfg.hidden.includes("deepseek");
   useEffect(()=>{
     if(!queryWallet){setWallet(null);return}
     let alive=true;
@@ -124,6 +127,7 @@ function Desk({ boot }) {
     return ()=>{alive=false;clearInterval(timer)};
   },[queryWallet,quotaCfg.interval,refreshNo]);
   const quotaSamples=React.useMemo(()=>({...samples,wallet}),[samples,wallet]);
+  useMobileQuota(quotaCfg,plugins,quotaSamples,now);
   useEffect(()=>{call("quotaInterval",ai?.active ? quotaCfg.interval : 90)},[ai?.active,quotaCfg.interval]);
   const noteTimer = useRef<any>(null),
     past = useRef<Config[]>([]),
@@ -173,18 +177,16 @@ function Desk({ boot }) {
     if(side!=="off")next[side]=entry.id;
     setLayout(next);
   }
-  const mobileEnabled = plugins.some(p => p.id === "flyos-mobile" && p.active);
-  useEffect(() => {
-    if (panel === "mobile" && !mobileEnabled) open("plugins");
-  }, [panel, mobileEnabled]);
   const hasCharger = plugins.some((p) => p.sidebar);
   const network=plugins.find(p=>p.network);
   const audioEnabled=plugins.some(p=>p.audio && p.active);
   const maa=plugins.find(p=>p.id==="maa");
   const detailPages=plugins.filter(p=>p.active && p.detail && p.widgets?.some(w=>w.key===p.detail && w.template==="html"))
     .map(p=>({id:p.id,title:p.widgets.find(w=>w.key===p.detail)?.name||p.name}));
-  const rail=useRail({maa,hasCharger,network,audioEnabled,details:detailPages,navigate,modal});
+  const rail=useRail({plugins,quick,navigate,modal,settings:openCenter});
   function navigate(value: any) {
+    setWorkspace("");
+    setDetail("");
     open("");
     sort(false);
     setCharging(value);
@@ -225,6 +227,11 @@ function Desk({ boot }) {
     info("已移除 · Ctrl + Z 撤销");
   }
   function modal(p, t?: Entry) {
+    if(p==="plugins")return openCenter();
+    if(p==="developer")return develop();
+    if(p==="quota")return openCenter("ai-quota");
+    if(p==="cover")return editCover();
+    if(!quick&&["addQuick","search"].includes(p))return openCenter(":quick");
     if(p==="refreshQuota"){
       const sources=plugins.filter(a=>a.active && a.quotaSource && !quotaCfg.hidden.includes(a.id) &&
         a.id!=="deepseek");
@@ -256,12 +263,36 @@ function Desk({ boot }) {
       call("plugin", t.plugin);
     else modal("item", t);
   }
-  const quickList=JSON.stringify(apps.slice(0,9).map(({id,name})=>({id,name})));
+  // Resolve missing artwork on older shortcuts without rewriting their saved
+  // target, user-selected icon, or undo history.
+  useEffect(()=>{
+    let live=true;
+    async function load(){
+      for (const entry of entries){
+        if(!live)return;
+        const {target,icon:previous}=entry;
+        const cache=icons[entry.id];
+        if(entry.kind!=="app"||!target||!/\.(exe|lnk|app)$/i.test(target)||
+          previous&&(!/\.lnk$/i.test(target)||previous.length>131072)||
+          cache?.target===target&&cache.previous===previous)continue;
+        const icon=await call("appIcon",{target,previous}).catch(()=>undefined);
+        if(live)setIcons(before=>({...before,[entry.id]:{target,previous,icon}}));
+      }
+    }
+    if(quick&&!boot.sandbox)void load();
+    return ()=>{live=false};
+  },[entries,quick]);
+  const illustrated=apps.map(a=>{
+    const cache=icons[a.id];
+    const image=cache&&cache.target===a.target&&cache.previous===a.icon?cache.icon:null;
+    return {...a,icon:image||a.icon||provider(a)?.icon};
+  });
+  const quickList=JSON.stringify((quick?apps.slice(0,9):[]).map(({id,name})=>({id,name})));
   useEffect(()=>{call("quickItems",JSON.parse(quickList))},[quickList]);
   const shortcutHandler=useRef((id:string)=>{});
   shortcutHandler.current=(id)=>{
     const item=apps.find(t=>t.id===id);
-    if(item && shortcuts)launch(item);
+    if(item && shortcuts && quick)launch(item);
   };
   function reorder(i, j) {
     if(!apps[i]||!apps[j]||i===j)return;
@@ -360,6 +391,7 @@ function Desk({ boot }) {
       name: w.name,
     };
     navigate(false);
+    if(place==="launch"&&!quick){openCenter(":quick");info("请先启用快速启动");return;}
     if (!old && place==="launch")
       change([...entries, entry]);
     if (place==="quota") {
@@ -393,6 +425,7 @@ function Desk({ boot }) {
       if (e.plugins) {
         reg(e.plugins);
         issues(e.errors);
+        setApprovalIssue(e.approvalIssue || "");
       }
       if (e.sample) feed((v) => ({ ...v, [e.sample]: e.data }));
     });
@@ -423,9 +456,11 @@ function Desk({ boot }) {
 
   useEffect(() => {
     function key(e: KeyboardEvent) {
+      if (e.defaultPrevented||document.querySelector("dialog:modal"))return;
       if (e.key === "Escape") {
-        if (!panel) setCharging(false);
-        open("");
+        if(panel)open("");
+        else if(workspace)back();
+        else setCharging(false);
         sort(false);
         return;
       }
@@ -436,9 +471,8 @@ function Desk({ boot }) {
         return;
       const k = e.key.toLowerCase();
       if (k === "e") {
-        setCharging(false);
-        open("");
-        sort(!sorting);
+        if(quick){navigate(false);sort(!sorting);}
+        else openCenter(":quick");
       } else if (k === "k") modal("search");
       else if (k === "z") undo(e.shiftKey);
       else if (k === "y") undo(true);
@@ -451,14 +485,11 @@ function Desk({ boot }) {
     return () => window.removeEventListener("keydown", key);
   });
   const titles = {
-    cover: "裁剪首页背景",
+    cover: "首页插画",
     month: "本月日历",
     library: "配置小组件",
-    plugins: "插件管理",
-    mobile: "手机看板",
     settings: "设置",
     rail: "配置侧边栏",
-    quota: "AI 额度设置",
     daily: "每日任务",
     item: active?.name,
     widget: active?.name,
@@ -471,23 +502,58 @@ function Desk({ boot }) {
     <button onClick={async()=>{const a=await call("addFolder"); if(a) add(a)}}><FolderOpen/>添加文件夹</button>
     <button onClick={()=>modal("url")}><Globe/>添加网址</button>
   </>;
+  const quickSettings=<div className="quickSettings">
+    <h3>快捷项 · {apps.length}</h3>
+    {quickActions}
+    <button disabled={!quick} onClick={()=>{navigate(false);sort(true);}}><Pencil/>编辑快捷启动</button>
+    <button disabled={!quick} onClick={async()=>setShortcuts(await call("shortcuts",!shortcuts))}>
+      <AppWindow/>全局快速启动<small>{shortcuts?"已开启":"已关闭"}</small>
+    </button>
+    <small>按住 Alt，在 1 秒内连按两次同一个数字打开，Esc 取消。停用插件后保留所有快捷项。</small>
+    {illustrated.map((item,i)=><div key={item.id} className="quickEntry">
+      <button onClick={()=>modal("item",apps[i])}>
+        {item.icon?<img alt="" src={item.icon}/>:<AppWindow/>}<span>{item.name}</span>
+      </button>
+      <button disabled={!i} aria-label={"上移 "+item.name} onClick={()=>reorder(i,i-1)}><ArrowUp/></button>
+      <button disabled={i===apps.length-1} aria-label={"下移 "+item.name} onClick={()=>reorder(i,i+1)}><ArrowDown/></button>
+    </div>)}
+  </div>;
+  const current:RailPage=workspace==="developer"?"developer":detail==="flyos-mobile"?"mobile":
+    detail&&rail.items.some(r=>r.plugin===detail&&r.optional)?`plugin:${detail}`:"plugins";
   return (
-    <NetworkTiles visible={network?.active && !charging ? columns.map(c=>c.current).concat(panel==="widget"?active:null).filter(t=>t?.plugin==="flclash").map(t=>t.key) : []}>
     <main
       className="paperHome"
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
         const f = e.dataTransfer.files[0];
-        if (f && panel!=="cover") addApp(bridge.path(f));
+        if (f && panel!=="cover" && quick && !workspace) addApp(bridge.path(f));
       }}
       onContextMenu={(e) => {
         e.preventDefault();
-        if (!panel) modal("settings");
+        if (!panel&&!workspace) modal("settings");
       }}
     >
-      <Paper
-        rail={rail}
+      {workspace?<div className="workspace">
+        <div className="paperRoot workspaceRail"><div className="linear">
+          <SideRail rail={rail} current={current} home={()=>navigate(false)} settings={()=>modal("settings")}/>
+        </div></div>
+        <div className="workspaceContent">
+          {workspace==="developer"?<DeveloperCenter initialId={detail||undefined} onBack={back}/>:
+            <PluginCenter plugins={plugins} activeId={detail} select={openCenter} home={()=>navigate(false)}
+              modal={modal} develop={develop} info={info} rail={rail} activity={activity}
+              errors={errors} approvalIssue={approvalIssue} pluginRoot={boot.pluginRoot} quick={quick} toggleQuick={toggleQuick}
+              sandbox={boot.sandbox} quickSettings={quickSettings}
+              launch={plugin=>plugin.sidebar?navigate(true):launch({kind:"plugin",plugin:plugin.id})}
+              mobileSettings={<MobileSettings now={now.getTime()} sandbox={boot.sandbox}>
+                <ShareCover appearance={appearance} edit={()=>editCover(true)}/>
+              </MobileSettings>}
+              quotaSettings={<QuotaSettings cfg={quotaCfg} plugins={plugins} samples={quotaSamples} modal={modal}
+                save={next=>{saveQuota(next);info("AI 额度设置已保存")}}/>}
+            />}
+        </div>
+      </div>:<Paper
+        rail={rail} quick={quick} sandbox={boot.sandbox}
         tasks={tasks} dailyIssue={dailyIssue} charging={typeof charging==="string" && charging.startsWith("plugin:") && detailPages.some(p=>"plugin:"+p.id===charging) ? charging : charging==="maa"?(maa?.active?"maa":false):charging==="audio"?(audioEnabled?"audio":false):charging==="network" ? (network?.active?"network":false) : charging && hasCharger}
         shortcuts={shortcuts}
         hasCharger={hasCharger}
@@ -498,8 +564,8 @@ function Desk({ boot }) {
         plugins={plugins}
         quotaPanel={<QuotaPanel cfg={quotaCfg} plugins={plugins} samples={quotaSamples} modal={modal} now={now}/>}
         columns={columns}
-        cover={cover}
-        apps={apps}
+        cover={appearance.cover}
+        apps={illustrated}
         modal={modal}
         launch={launch}
         hideKey={boot.hideKey}
@@ -508,7 +574,11 @@ function Desk({ boot }) {
         panel={panel}
         sorting={sorting}
         sort={sort}
-      />
+      />}
+      <ActivityIsland {...activity} plugins={plugins} onOpen={id=>{
+        const link=rail.items.find(item=>item.plugin===id);
+        if(link)link.run();else if(plugins.some(p=>p.id===id))openCenter(id);else modal("daily");
+      }}/>
       {panel && (
         <div
           className="overlay"
@@ -523,7 +593,7 @@ function Desk({ boot }) {
                 <X />
               </button>
             </header>
-            {panel==="rail" && <RailSettings rail={rail} done={()=>modal("settings")}/>}
+            {panel==="rail" && <RailSettings rail={rail} done={()=>workspace?open(""):modal("settings")}/>}
             {panel === "addQuick" && quickActions}
             {panel === "month" && (
               <div className="paperMonth">
@@ -549,13 +619,14 @@ function Desk({ boot }) {
                 }}
               />
             )}
-            {panel==="cover" && <CoverEditor cover={cover} cancel={()=>modal("settings")} save={async value=>{
-              await saveCover(value);
-              navigate(false);
-              info(value?"背景已更新":"已恢复默认背景");
-            }}/>}
+            {panel==="cover" && <CoverEditor appearance={appearance} phone={editPhone}
+              cancel={()=>editPhone?open(""):modal("settings")} save={async value=>{
+                await appearance.save(value);
+                if(editPhone)open("");else navigate(false);
+                info("首页插画已保存");
+              }}/>}
             {panel === "search" &&
-              apps
+              illustrated
                 .filter((a) =>
                   a.name.toLowerCase().includes(query.toLowerCase()),
                 )
@@ -567,7 +638,7 @@ function Desk({ boot }) {
                       open("");
                     }}
                   >
-                    <AppWindow />
+                    {t.icon?<img width="20" height="20" src={t.icon} alt=""/>:<AppWindow/>}
                     {t.name}
                     <ArrowUpRight />
                   </button>
@@ -607,71 +678,30 @@ function Desk({ boot }) {
                 </button>
               </>
             )}
-            {panel === "mobile" && mobileEnabled && (
-              <MobileSettings now={now.getTime()} back={() => modal("plugins")}/>
-            )}
-            {panel === "plugins" && (
-              <>
-                <button className="primary" onClick={() => call("import")}>
-                  <Upload />
-                  导入插件文件夹
-                </button>
-                <button onClick={() => call("folder")}>
-                  <FolderOpen />
-                  打开插件目录
-                </button>
-                <small>{boot.pluginRoot}</small>
-                <small>
-                  插件更新后需重新启用。Python
-                  插件拥有当前账户的文件和网络访问权限。
-                </small>
-                {plugins.map((p) => (
-                  <React.Fragment key={p.id}><button disabled={!!p.invalid || !!p.runtimePending} onClick={() => call("toggle", p.id)}>
-                    <Blocks />
-                    {p.name}
-                    <small>
-                      {p.aiQuota?"首页插件":p.quotaSource?"额度数据源":p.source} · {p.version}
-                    </small>
-                    {p.runtimePending ? "复核中" : p.active ? "停用" : p.invalid ? "校验失败" : p.problem ? "重新授权" : "启用"}
-                  </button>
-                  {p.id === "flyos-mobile" && p.active && (
-                    <button className="pluginOption" onClick={() => modal("mobile")}>
-                      <Smartphone/>手机看板与配对<ChevronRight/>
-                    </button>
-                  )}
-                  {p.canRevoke&&<button className="pluginOption" onClick={()=>call("revokeMaa")}><Blocks/>停用 MAA 并撤销旧授权</button>}
-                  {p.service&&<button className="pluginOption" aria-pressed={p.service.active}
-                    onClick={()=>call("pluginService",{id:p.id,active:!p.service.active})}>
-                    <Bell/>{p.name} · {p.service.label}<small>{p.service.active?"已开启":"已关闭"}</small>
-                  </button>}
-                  </React.Fragment>
-                ))}
-                {errors.map((e) => (
-                  <small key={e}>{e}</small>
-                ))}
-                <button onClick={() => modal("library")}>
-                  <LayoutGrid />
-                  配置小组件
-                </button>
-              </>
-            )}
-
             {panel === "daily" && (
               <>
                 <small>按本机时间每天启动一次。看板隐藏到托盘后仍会运行，退出或休眠期间错过的任务不会补跑。</small>
-                {dailyIssue&&<>
-                  <small role="alert">{dailyIssue} 恢复前暂停调度、补跑和编辑。</small>
-                  <button onClick={async()=>{await call("dailyRetry");info("已重新读取每日任务")}}>重新读取每日任务</button>
-                </>}
-                <button disabled={!!dailyIssue} onClick={async()=>{const path=await call("dailyPick");if(path)setFile(path)}}>
-                  <FolderOpen/>选择程序或脚本
-                </button>
-                {file && <small>{file}</small>}
-                <input type="time" aria-label="每日启动时间" value={at} onChange={e=>setAt(e.target.value)}/>
-                <button disabled={!!dailyIssue||!file||!at} className="primary" onClick={async()=>{
-                  await call("dailyEdit",{op:"add",target:file,at});setFile("");info("已添加每日任务");
-                }}><Plus/>添加每日任务</button>
-                {!tasks.length && <small>暂无任务</small>}
+                {dailyIssue ? (
+                  <>
+                    <p role="alert">{dailyIssue}</p>
+                    <button onClick={async()=>{await call("dailyRetry");info("已重新读取每日任务")}}>
+                      <RefreshCw/>重新读取每日任务
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button onClick={async()=>{const path=await call("dailyPick");if(path)setFile(path)}}>
+                      <FolderOpen/>选择程序或脚本
+                    </button>
+                    {file && <small>{file}</small>}
+                    <input type="time" aria-label="每日启动时间" value={at} onChange={e=>setAt(e.target.value)}/>
+                    <button disabled={!file||!at} className="primary" onClick={async()=>{
+                      await call("dailyEdit",{op:"add",target:file,at});setFile("");info("已添加每日任务");
+                    }}><Plus/>添加每日任务</button>
+                    {!tasks.length && <small>暂无任务</small>}
+                  </>
+                )}
+                {dailyIssue&&tasks.length>0&&<small>下方为上次成功读取的配置，恢复前暂停调度和编辑。</small>}
                 {tasks.length>1&&<small>长按任务名称拖动排序，仅调整显示顺序。</small>}
                 {ordered(tasks,taskOrder,t=>t.id).map(t=><section {...holdSort(t.id,"y",saveTaskOrder)} key={t.id} className="dailyTask">
                   <strong>{t.target.split(/[\\/]/).pop()}</strong>
@@ -681,35 +711,28 @@ function Desk({ boot }) {
                       if(e.target.value)call("dailyEdit",{op:"time",id:t.id,at:e.target.value})
                     }}/>
                     <button disabled={!!dailyIssue} onClick={()=>call("dailyEdit",{op:"toggle",id:t.id})}>{t.enabled?"暂停":"启用"}</button>
-                    <button disabled={!!dailyIssue} title="删除任务" onClick={()=>call("dailyEdit",{op:"delete",id:t.id})}><Trash2/></button>
+                    <button title="删除任务" disabled={!!dailyIssue} onClick={()=>call("dailyEdit",{op:"delete",id:t.id})}><Trash2/></button>
                   </div>
                   <small>{t.enabled?"每日 "+t.at:"已暂停"}{t.last?" · "+t.last+" "+t.status:""}</small>
                 </section>)}
               </>
             )}
-            {panel==="quota" && <QuotaSettings cfg={quotaCfg} plugins={plugins} samples={quotaSamples} modal={modal}
-              save={next=>{saveQuota(next);open("");info("AI 额度设置已保存")}}/>}
             {panel === "settings" && (
               <>
                 <h3>首页</h3>
-                <button onClick={()=>modal("cover")}><ImagePlus/>更换背景<small>{cover?"重新裁剪":"默认山景"}</small></button>
+                <button onClick={()=>modal("cover")}><ImagePlus/>首页插画<small>{appearance.theme.automatic?"按情景切换":appearance.cover?"重新裁剪":"默认山景"}</small></button>
                 <button onClick={()=>modal("library")}><LayoutGrid/>配置小组件<ChevronRight/></button>
                 <button onClick={()=>modal("rail")}><PanelLeft/>配置侧边栏<ChevronRight/></button>
-                {ai?.active && <button onClick={()=>modal("quota")}><Settings2/>AI 额度设置<ChevronRight/></button>}
                 <button onClick={()=>call("fullscreen")}><Monitor/>全屏显示<small>F11 · {fullScreen?"已开启":"已关闭"}</small></button>
                 <button onClick={()=>navigate(false)}><LayoutGrid/>显示小组件首页<small>Ctrl + Win + Alt</small></button>
-                <h3>快速启动</h3>
-                {quickActions}
-                <button onClick={()=>{setCharging(false);sort(!sorting);open("")}}><Pencil/>{sorting?"完成排序":"编辑快捷启动"}</button>
-                <button onClick={async()=>setShortcuts(await call("shortcuts",!shortcuts))}>
-                  <AppWindow/>全局快速启动<small>{shortcuts?"已开启":"已关闭"}</small>
-                </button>
-                <small>按住 Alt，1 秒内连按两次同一个数字打开，Esc 取消。</small>
                 <h3>系统与插件</h3>
                 <button onClick={()=>modal("plugins")}><Blocks/>插件管理<ChevronRight/></button>
-                <button onClick={()=>modal("daily")}><CalendarClock/>每日任务<ChevronRight/></button>
-                <button onClick={()=>call("testNotice")}><Bell/>测试右上角通知</button>
-                <button onClick={async()=>login(await call("login",!auto))}><Monitor/>登录后自动启动<small>{auto?"已开启":"已关闭"}</small></button>
+                <button onClick={()=>modal("developer")}><CodeXml/>开发者中心<ChevronRight/></button>
+                <button onClick={()=>modal("daily")}><CalendarClock/>每日任务{dailyIssue&&<small>配置异常，调度已暂停</small>}<ChevronRight/></button>
+                {!boot.sandbox&&<>
+                  <button onClick={()=>call("testNotice")}><Bell/>测试右上角通知</button>
+                  <button onClick={async()=>login(await call("login",!auto))}><Monitor/>登录后自动启动<small>{auto?"已开启":"已关闭"}</small></button>
+                </>}
                 <button onClick={()=>{open("");call("hide")}}><Minus/>隐藏到托盘<small>{boot.hideKey||"快捷键被占用"}</small></button>
                 <button className="quitFly" onClick={()=>call("quit")}><Power/>退出 flyOS</button>
               </>
@@ -784,6 +807,12 @@ function Desk({ boot }) {
                   <Image />
                   更换图标
                 </button>
+                {active.kind==="app"&&active.target&&!boot.sandbox&&/\.(exe|lnk|app)$/i.test(active.target)&&
+                  <button onClick={async()=>{
+                    const icon=await call("appIcon",active.target);
+                    if(icon){patch(active,{icon});info("已更新应用图标");}
+                    else info("未找到可用图标，已保留原图标");
+                  }}><RefreshCw/>重新提取应用图标</button>}
                 <button onClick={() => remove(active)}>
                   <Trash2 />
                   移除快捷入口
@@ -799,7 +828,6 @@ function Desk({ boot }) {
         <button onClick={() => location.reload()}>放弃临时改动并重新加载</button>
       </div>}
     </main>
-    </NetworkTiles>
   );
 }
 call("init").then((boot) =>
