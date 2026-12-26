@@ -90,6 +90,8 @@ MAA 的 [RecruitResult 回调](https://docs.maa.plus/zh-cn/protocol/callback-sch
 
 如需核对已获得的干员，在「Bark 战报」卡片打开「本机识别公招结果」。默认关闭。需要 Windows 中文 OCR、Python 的 Pillow 和指定 MuMu 实例的 ADB。仅在获准的日常领取步骤中通过本机 ADB 读取画面，在内存中裁取结算区域。通过 [Windows OCR](https://learn.microsoft.com/en-us/uwp/api/windows.media.ocr.ocrengine) 识别，至少两次一致的读数才可采用。干员名与星级按本机受保护的 `resource/recruitment.json` 核对，冲突或无法匹配时保留未确认。画面和 OCR 原文不落盘、不上传、不开放给手机。核实后的名称、星级、招募位和标签随本轮结果保存，并出现在手动或自动发送的战报中。
 
+如果原图没有匹配到干员姓名，flyOS 会在本机缩小同一画面再识别。每张原图只计一次，名称或星级冲突时保留未确认。可在已安装 Pillow、微软雅黑和 Windows 中文 OCR 的电脑上运行 `python -B -X utf8 tests/maa-recruit-ocr-windows.py`，用合成文字复测，无需启动模拟器。
+
 此功能不修改游戏操作、招募计划和标签选择。实际画面出现过短、日志缺失、中文识别组件不可用或名单变更时可能漏识别。关闭识别不影响日常与标签统计。只在 Windows 的测试安装实测结算界面和识别率，使用模拟回调可执行 `node --test tests/maa-recruit.test.cjs tests/maa-queue.test.cjs`。
 
 ## 周月统计和读取异常
