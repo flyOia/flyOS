@@ -24,6 +24,12 @@ fs.mkdirSync(app, { recursive: true });
 // Package only runtime files. Keep development plugins and credentials outside the bundle.
 const files = [
   "package.json",
+  "src/main/maa/maa-plan.cjs",
+  "src/main/maa/maa-runner.cjs",
+  "src/main/maa/maa_core.py",
+  "src/main/maa/queue-state.cjs",
+  "src/main/maa/queue.cjs",
+
   "src/main/profile.cjs",
   "src/main/permissions.cjs",
   "src/main/tasks.cjs",

@@ -12,14 +12,20 @@ function singleTaskWarning(type){
  }catch{return ''}
 }
 const execute=require('node:util').promisify(require('node:child_process').execFile)
-const shellDir=require('node:path').join(process.env.ProgramFiles,'YXArkNights-12.0','shell')
+const shellDir=process.env.ProgramFiles&&require('node:path').join(process.env.ProgramFiles,'YXArkNights-12.0','shell')
 async function run(file,args,timeout=4000){
+ if(!shellDir||process.platform!=="win32")throw Error("MuMu 12 仅支持 Windows")
  const {stdout}=await execute(require('node:path').join(shellDir,file+'.exe'),args,{windowsHide:true,timeout})
  return stdout.trim()
 }
-async function inspect(){
+async function instance(){
  const v=JSON.parse(await run('MuMuManager',['info','-v','0']))
- if(v.error_code!==0||String(v.index)!=='0'||v.name!=='明日方舟-MuMu模拟器12')throw Error('实例不匹配')
+ if(v.error_code!==0||String(v.index)!=='0'||v.name!=='明日方舟-MuMu模拟器12'||
+    ![true,false,1,0].includes(v.is_process_started))throw Error('实例不匹配')
+ return v
+}
+async function inspect(){
+ const v=await instance()
  if(!v.is_process_started)return 'off'
  if(!v.is_android_started)return 'boot'
  const addr='127.0.0.1:16384'
@@ -32,6 +38,18 @@ async function inspect(){
    }
    return result==='1'?'ready':'adb'
  }catch{return 'adb'}
+}
+async function shutdown(){
+ if((await instance()).is_process_started){
+   await run('MuMuManager',['control','-v','0','shutdown'],60000)
+   for(let i=0;i<30;i++){
+     await new Promise(ok=>setTimeout(ok,2000))
+     if(!(await instance()).is_process_started){launchUntil=0;vm='off';return true}
+   }
+   throw Error('MuMu 未能关闭')
+ }
+ launchUntil=0;vm='off'
+ return true
 }
 let checking,launchUntil=0,launching=false,vm='checking',checked=0
 function probe(){
@@ -122,7 +140,7 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
  let owner=null
  const pending=t=>['等待领取','已下发'].includes(t.state)
  const running=()=>history.some(t=>pending(t)&&t.type.startsWith("LinkStart"))
- const api=async ({type,known}={},token=null)=>{
+ const api=async ({type,known}={},token=null,verify)=>{
    const original=generation
    if(type?.startsWith("LinkStart")&&owner&&owner!==token)throw Error("自动队列已占用 MAA")
    if(!allowed())throw Error('请先启用 MAA 插件')
@@ -134,6 +152,9 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
    if(type&&(type.startsWith('LinkStart')||type==='CaptureImageNow')){
      await probe()
      if(vm!=='ready')throw Error('模拟器尚未连接，指令未下发')
+     // A debug frame may have started writing during the asynchronous probe.
+     // Recheck before registration. The handler also checks before handing it out.
+     if(verify&&!await verify())throw Error("MAA 授权或本轮参数已变化")
    }else if(Date.now()-checked>2500)probe()
    const online=refresh()
    if(type){
@@ -170,7 +191,7 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
    const token=owner={check:captureGrant()}
    let task
    return {
-     async request(op){
+     async request(op,verify){
        if(owner!==token)throw Error("任务已释放")
        if(original!==generation&&op!=="status")throw Error("MAA 授权已变化")
        const online=refresh()
@@ -181,10 +202,14 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
          return beat.state
        }
        if(op==="start"&&!task){
-         task=await api({type:"LinkStart"},token)
+         task=await api({type:"LinkStart"},token,verify)
          return task.id
        }
        if(op==="status"&&task)return task.state
+       if(op==="stop"&&task){
+         if(task.state==="等待领取"){task.state="已取消";return true}
+         return (await api({type:"StopTask"},token)).state
+       }
        throw Error("无效的队列请求")
      },
      release(){
@@ -197,3 +222,5 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
  }
  return api
 }
+module.exports.launch=launch
+module.exports.shutdown=shutdown

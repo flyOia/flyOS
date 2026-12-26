@@ -69,7 +69,7 @@ for i,(title,val) in enumerate([("运行时长",duration(data["seconds"])),("作
     if i:box((x-32,451,x-30,538),"#e2e9df")
     txt(x,460,title,23,muted)
     txt(x,521,val,35,ink,True)
-txt(58,636,"作战掉落",31,ink,True)
+txt(58,636,"本轮作战掉落",31,ink,True)
 txt(900,636,str(loot.get("date",data["date"])).replace("-", ".")+"   /   "+str(len(items))+" 种",22,muted,False,"rm")
 import base64,io
 for i,item in enumerate(items[:36]):
@@ -88,7 +88,7 @@ for i,item in enumerate(items[:36]):
     text=item['name']
     txt(x+94,y+44,text if len(text)<=10 else text[:9]+"…",24 if len(text)<8 else 19,ink,True)
     txt(x+402,y+44,"× "+format(item['qty'],","),26,green,True,"rm")
-if not items:txt(58,720,"MAA 日报暂不可读，作战和掉落未确认" if loot.get("unconfirmed") else "MAA 日报暂无已确认的作战掉落",23,muted)
+if not items:txt(58,720,"本轮数据未确认，无法核对作战次数、消耗和掉落" if loot.get("unconfirmed") else "本轮暂无已确认的作战掉落",23,muted)
 txt(58,710+rows*103,"仅统计 MAA 识别的关卡掉落"+("，更多物品见看板" if len(items)>36 else ""),20,muted)
 if gains:
     y=785+rows*103

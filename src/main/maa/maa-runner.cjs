@@ -1,0 +1,141 @@
+"use strict";
+
+const { spawn, execFile } = require("node:child_process");
+const { promisify } = require("node:util");
+const path = require("node:path");
+const { createInterface } = require("node:readline");
+const { setTimeout: delay } = require("node:timers/promises");
+const { names } = require("./maa-plan.cjs");
+const vm = require("./maa-remote.cjs");
+
+function windows({ layout, remote }) {
+  const cwd = path.join(layout.plugins, "maa");
+  function options() {
+    if (process.platform !== "win32") throw Error("MAA 实机运行需要 Windows");
+    return {
+      cwd, windowsHide: true,
+      env: { ...process.env, FLYOS_ROOT: layout.base, FLYOS_MAA_PLUGIN: cwd,
+        FLYOS_MAA_DATA: layout.data("maa"), FLYOS_MAA_LOGS: layout.logs },
+    };
+  }
+
+  async function launch(target) {
+    if (target === "vm") return vm.launch();
+    if (target !== "maa") throw Error("未知启动目标");
+    await promisify(execFile)("python", ["-B", "-X", "utf8", path.join(cwd, "open.py")],
+      { ...options(), timeout: 45000 });
+  }
+  async function run(round, { progress, claim, confirm, signal }) {
+    if (!remote) throw Error("MAA 远程服务未配置");
+    const lease = remote.reserve();
+    try {
+      const proc = spawn("python", ["-B", "-X", "utf8", path.join(__dirname, "maa-daily.py")],
+        { ...options(), stdio: ["pipe", "pipe", "ignore"] });
+      const exit = new Promise(resolve => {
+        proc.on("error", () => resolve(null));
+        proc.on("close", resolve);
+      });
+      proc.stdin.on("error", () => {});
+      let timer, result, cancelledAtCheck = false;
+      // Give the worker time to call AsstStop / request StopTask. A killed
+      // worker without an explicit receipt is always recorded as unconfirmed.
+      const abort = () => { timer = setTimeout(() => proc.kill(), 35000); };
+      // Running workers poll for cancellation, even during long fights.
+      // A stalled native call must not leave the FIFO occupied forever.
+      const watchdog = setTimeout(() => proc.kill(), 600000);
+      if (signal.aborted) abort();
+      else signal.addEventListener("abort", abort, { once: true });
+      async function verified() {
+        if (!signal.aborted && await confirm() && !signal.aborted) return true;
+        if (signal.aborted) cancelledAtCheck = true;
+        return false;
+      }
+      async function request(op) {
+        if (op === "cancel") return signal.aborted;
+        if (op === "custom") return round.daily ? null : round;
+        if (op === "claim") {
+          if (!await verified()) throw Error("MAA 任务已失效");
+          claim();
+          progress("等待 MuMu 12 和 ADB");
+          return true;
+        }
+        if (op === "confirm" || op === "start" || op === "heartbeat") {
+          if (!await verified()) throw Error("MAA 授权或本轮参数已变化");
+          if (op === "confirm") return true;
+        }
+        if (op === "online") progress("连接 MAA");
+        if (op === "start") progress("执行完整日常");
+        if (["online", "heartbeat"].includes(op) || (round.daily && ["start", "status", "stop"].includes(op)))
+          return lease.request(op, op === "start" ? verified : undefined);
+        throw Error("未知操作");
+      }
+      try {
+        for await (const line of createInterface({ input: proc.stdout })) {
+          // DLL diagnostics must not add an unsolicited reply to stdin.
+          if (!line.startsWith("fly:")) continue;
+          watchdog.refresh();
+          const op = line.slice(4);
+          if (op === "locked") continue;
+          if (op === "busy") return { state: "failed", detail: "另一份 MAA 正在运行" };
+          if (op.startsWith("result:")) {
+            result = JSON.parse(op.slice(7));
+            continue;
+          }
+          if (op.startsWith("step:")) {
+            const task = op.slice(5);
+            const i = round.steps?.findIndex(s => s.type === task);
+            if (Object.hasOwn(names, task))
+              progress(names[task] + (i >= 0 ? " · " + (i + 1) + " / " + round.steps.length : ""));
+            continue;
+          }
+          let reply;
+          try { reply = { result: await request(op) }; }
+          catch { reply = { error: "授权、远程状态或本轮参数已变化" }; }
+          if (proc.stdin.writable) proc.stdin.write(JSON.stringify(reply) + "\n");
+        }
+        if ((await exit) !== 0 || !result) return { state: "unknown" };
+        if (cancelledAtCheck && result.reason === "auth") return { state: "stopped" };
+        return result;
+      } finally {
+        clearTimeout(watchdog);
+        clearTimeout(timer);
+        signal.removeEventListener("abort", abort);
+        proc.stdin.end();
+        if (proc.exitCode === null && !proc.signalCode) proc.kill();
+        await exit;
+      }
+    } finally { lease.release(); }
+  }
+  return { run, launch, shutdown: vm.shutdown };
+}
+
+// This adapter owns no real handles or credentials. Both preview surfaces
+// exercise the same validation, FIFO, closure and receipt paths.
+function simulated() {
+  let running = false;
+  return {
+    async launch(target) { if (target === "vm") running = true; },
+    async shutdown() { running = false; return true; },
+    async run(round, { progress, claim, signal, confirm }) {
+      claim();
+      progress(running ? "复用模拟器" : "启动模拟器");
+      running = true;
+      const steps = round.steps || [{ type: "StartUp" }, { type: "Fight" }, { type: "Infrast" }];
+      let stats;
+      for (const [i,step] of steps.entries()) {
+        if (signal.aborted) return { state: "stopped" };
+        if (!await confirm() || signal.aborted) return { state: signal.aborted ? "stopped" : "failed" };
+        progress(names[step.type] + " · " + (i + 1) + " / " + steps.length);
+        try { await delay(1300, undefined, { signal }); }
+        catch { return { state: "stopped" }; }
+        if (step.type === "Fight") {
+          const count = step.params?.times || 1;
+          stats = { stage: step.params?.stage || "1-7", count, drops: { "30012": count }, medicine: 0, stones: 0, sanity: 6 * count };
+        }
+      }
+      return { state: "success", stats };
+    },
+  };
+}
+
+module.exports = { windows, simulated };
