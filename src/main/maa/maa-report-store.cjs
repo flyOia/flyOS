@@ -93,6 +93,25 @@ function createReportStore(home) {
     }
     save(next,s);
   }
+  // Legacy logs may already be rotated. Retire expired intents without
+  // needing a matching log, and before a full list can block registration.
+  function retireExpiredDaily() {
+    const state=load();
+    const now=Date.now();
+    const expired=new Set((state.pendingRounds||[]).filter(row=>row.id.startsWith("daily:")&&
+      Number.isFinite(row.ended)&&now-row.ended>=86400000).map(row=>row.id));
+    if(!expired.size)return;
+    const ids=new Set(state.roundIds||[]);
+    const results=new Map(state.roundResults||[]);
+    for(const id of expired){
+      if(!ids.has(id)&&!results.has(id))results.set(id,cancelled);
+      ids.add(id);
+    }
+    save({pendingRounds:state.pendingRounds.filter(row=>!expired.has(row.id)),
+      roundIds:[...new Set([...expired,...ids])].slice(0,3000),
+      roundResults:[...[...results].filter(([id])=>expired.has(id)),
+        ...[...results].filter(([id])=>!expired.has(id))].slice(0,3000)},state);
+  }
   function close(s,id,status) {
     save({roundIds:[id,...(s.roundIds||[])].slice(0,3000),
       pendingRounds:(s.pendingRounds||[]).filter(row=>row.id!==id),
@@ -163,7 +182,7 @@ function createReportStore(home) {
     } catch { /* Keep the final receipt in memory. Never call POST again. */ }
     return status;
   }
-  return {load,save,capture,eligible,setAutomatic,register,restore,restoreReceipt,flush,close,claim,finish,receipt};
+  return {load,save,capture,eligible,retireExpiredDaily,setAutomatic,register,restore,restoreReceipt,flush,close,claim,finish,receipt};
 }
 
 module.exports={createReportStore,unknown,cancelled,unregistered,staged,registered};

@@ -3,7 +3,7 @@ const {randomBytes}=require('node:crypto')
 const {parse}=require('./maa-state.cjs')
 const {spawn}=require('node:child_process')
 const {createReportStore,unknown,cancelled,unregistered}=require('./maa-report-store.cjs')
-const {summary,harvest,roundLoot,withinRound}=require('./maa-records.cjs')
+const {summary,harvest,reconcileDepot,roundLoot,withinRound}=require('./maa-records.cjs')
 function program(file,args,stdin,timeout=12000,env={}){
  return new Promise((ok,fail)=>{
   const proc=spawn(file,args,{windowsHide:true,env:{...process.env,...env},stdio:['pipe','pipe','ignore']})
@@ -361,6 +361,10 @@ function service(layout,remote,deps={}){
    if(recovered&&!recovered())return
    const run=async()=>{
     try{
+     if(deps.authorized?.()!==false)reconcileDepot(layout)
+    }catch{log("本次仓库记录不可用")}
+    try{
+     store.retireExpiredDaily()
      restore()
      const {last}=load()
      if(last?.roundId)store.restoreReceipt(last.roundId,last.status)

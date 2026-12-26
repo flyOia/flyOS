@@ -251,6 +251,7 @@ function Reports({data,refresh,notice}){
     <div className="mBetween"><h2><CalendarDays/>日常记录</h2>
     {!!runs.length&&<select className="mSelect" aria-label="选择运行记录" value={run.id} onChange={e=>pick(e.target.value)}>{runs.map(x=><option value={x.id} key={x.id}>{x.date.slice(5)}　{x.start} · {x.state}</option>)}</select>}</div>
     {run?<><Stats run={run} loot={loot}/><div className="mBetween mSub"><small>{run.start} – {run.end}</small><small>{run.closingNote||(run.closed?"模拟器已关闭":"未确认关闭")}{run.report&&" · "+run.report}{run.skips?" · 跳过 "+run.skips+" 项":""}</small></div>
+      {run.depotStatus&&<p className="mFine">仓库识别 · {run.depotStatus}</p>}
       {!!loot?.stages?.length&&<div className="mStage">{loot.stages.map(x=><span key={x.name}>{x.name} × {x.count}</span>)}{loot.medicine>0&&<span>用药 {loot.medicine}</span>}{loot.stones>0&&<span>源石 {loot.stones}</span>}</div>}</>:<p className="mFine">日常结束后在这里查看战报。</p>}
     </div>
     {run&&<><Loot loot={loot}/><Depot depot={loot?.depot}/><div className="mCard"><Bars run={run}/><Log lines={run.logs}/></div></>}
