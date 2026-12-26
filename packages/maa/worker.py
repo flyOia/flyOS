@@ -3,10 +3,10 @@ import sys,time,subprocess as sp,json,msvcrt,re
 import os
 plugin=Path(__file__).resolve().parent
 root=Path(os.environ.get('FLYOS_ROOT') or plugin.parents[1]).resolve()
-if not (root/'flyos.layout.json').is_file() or (root/'plugins/maa').resolve()!=plugin:
+if Path(os.environ.get('FLYOS_MAA_PLUGIN') or root/'plugins/maa').resolve()!=plugin:
     raise RuntimeError('无法验证 flyOS 插件根目录')
-data=root/'data/plugins/maa'
-log=root/'logs/maa'
+data=Path(os.environ.get('FLYOS_MAA_DATA') or root/'data/plugins/maa')
+log=Path(os.environ.get('FLYOS_MAA_LOGS') or root/'logs')/'maa'
 manager=Path(os.environ['ProgramFiles'])/'YXArkNights-12.0/shell/MuMuManager.exe'
 def cmd(*args,timeout=15):
     return sp.check_output(args,timeout=timeout,creationflags=sp.CREATE_NO_WINDOW,stderr=sp.STDOUT).decode('utf8','replace').strip()
@@ -198,9 +198,13 @@ def report():
         c,a,t=config(p)
         s.update(profile=c['Current'],checked=labels(t),version=json.loads((p/'MAA.deps.json').read_text('utf-8-sig'))['runtimeTarget']['name'])
         s['version']=next((k.split('/')[1] for k in json.loads((p/'MAA.deps.json').read_text('utf-8-sig'))['libraries'] if k.startswith('MAA/')),'')
-    except Exception as e:s['error']=str(e)
-    s.pop('reportTicket',None)
-    print(json.dumps(dict(maa=s,widgets={'open':{'title':'MAA'}})))
+        s.pop('error', None)
+    except Exception as e:s['error']=str(e) or 'MAA 配置读取失败'
+    s.pop('reportTicket', None)
+    result = dict(maa=s,widgets={'open':{'title':'MAA'}})
+    if s.get('error'):
+        result['error'] = s['error']
+    print(json.dumps(result))
 if __name__=='__main__':
     if sys.argv[1:]==['--ensure']:print(session()[0])
     else:report()
