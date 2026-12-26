@@ -132,6 +132,47 @@ with tempfile.TemporaryDirectory() as root:
     assert not recruit.highest({"tags":["防护"],"result":[{"level":5,"tags":["防护"],"opers":[{"level":4}]}]})
     assert not recruit.highest({"tags":["防护"],"result":[{"level":6,"tags":["高级资深干员"]}]})
 
+    # Another Recruit chain can start in the same LinkStart round. A cleared
+    # frame index must never resolve to a different operator after re-enabling.
+    for revoked_at, old_count in [("poll", 2), ("poll", 3), ("begin", 2), ("never", 2)]:
+        ok = True
+        tracker = recruit.Recruitment(42, app, None, lambda: ok)
+        tracker.begin()
+        send(slot(2), result(5))
+        send(action("RecruitFinish"), action("RecruitFinish", kind="SubTaskCompleted"))
+        with patch.object(recruit, "crop", return_value="first"):
+            for _ in range(old_count):
+                tracker.poll()
+        if revoked_at != "never":
+            ok = False
+            if revoked_at == "poll":
+                tracker.poll()
+            else:
+                tracker.begin()
+            ok = True
+        tracker.begin()
+        for kind in ("SubTaskStart", "SubTaskCompleted"):
+            line = event(kind, task=14, details={"task":"RecruitFinish", "exec_times":1})
+            tracker.observe(line, (14, "Recruit"), "sample")
+        with patch.object(recruit, "crop", return_value="second"):
+            tracker.poll()
+            tracker.poll()
+        recognized = []
+
+        def read(panels):
+            recognized.extend(panels)
+            return [["示例甲" if p == "first" else "示例乙"] for p in panels]
+
+        with patch.object(recruit, "recognize", side_effect=read):
+            view = tracker.result()
+        retained = revoked_at == "never"
+        expected = ([{"stars":3, "name":"示例甲"}] if retained else []) + [{"stars":4, "name":"示例乙"}]
+        assert view["hired"] == expected, (revoked_at, old_count, view)
+        assert view["unread"] == (0 if retained else 1) and not view["uncertain"]
+        assert [row["slot"] for row in view["pending"]] == [2]
+        assert recognized == (["first"] * old_count if retained else []) + ["second"] * 2
+        assert not tracker.frames and not any(tracker.groups.values())
+
     # Revocation during recognition discards all local pixels and text.
     allowed=True
     def disable(panels):

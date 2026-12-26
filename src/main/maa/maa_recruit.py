@@ -180,10 +180,19 @@ class Recruitment:
         self.completed = set()
         self.enabled = False
 
+    def _discard_frames(self):
+        # Keep each collection in the unread count, but invalidate its indices
+        # before another Recruit chain can reuse the same frame positions.
+        self.frames.clear()
+        for indices in self.groups.values():
+            indices.clear()
+
     def begin(self):
         self.seen = True
         self.slot = self.current = self.slot_tags = None
         self.enabled = self.allowed()
+        if not self.enabled:
+            self._discard_frames()
 
     def observe(self, line, task, uuid):
         if self.marker not in line:
@@ -268,7 +277,7 @@ class Recruitment:
         try:
             if not self.allowed():
                 self.enabled = False
-                self.frames.clear()
+                self._discard_frames()
                 return
             packet = crop(self.adb)
             if packet:
@@ -295,7 +304,7 @@ class Recruitment:
         except Exception:
             self.uncertain = True
         finally:
-            self.frames.clear()
+            self._discard_frames()
         return {"hired": hired, "unread": len(self.groups)-len(hired),
                 "uncertain": self.uncertain,
                 "pending": [dict(slot=i, **row) for i, row in sorted(self.pending.items())]}
