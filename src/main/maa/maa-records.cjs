@@ -1,3 +1,4 @@
+const {reportSessions}=require("./maa-state.cjs")
 const fs=require("node:fs"),path=require("node:path")
 function tail(file,limit=1024*1024,offset=0){
  let fd
@@ -92,12 +93,12 @@ function records(text,now=new Date()){
  return rows.slice(0,30).map(x=>({...x,logs:x.logs.slice(-300)}))
 }
 let itemCache,iconCache=new Map()
-function getItem(dir,id){
+function getItem(dir,id,images=true){
  if(!/^[a-z0-9_-]{1,96}$/i.test(id))return {id:"?",name:"未知物品"}
  const item=itemCache?.data[id]
  let icon
  const filename=item?.icon||id+'.png'
- if(/^[a-z0-9_-]+\.png$/i.test(filename)){
+ if(images&&/^[a-z0-9_-]+\.png$/i.test(filename)){
    const file=path.join(dir,'resource','template','items',filename)
    try{
      if(!iconCache.has(file)&&fs.statSync(file).size<160000){
@@ -115,31 +116,50 @@ function loadItems(dir){
    if(itemCache?.key!==key){iconCache.clear();itemCache={key,data:JSON.parse(fs.readFileSync(f,'utf8').replace(/^\uFEFF/,''))}}
  }catch{itemCache=null}
 }
-function dayLoot(dir,date){
- const result={date,count:0,sanity:0,items:[],stages:[],medicine:0,stones:0}
- if(!dir||!/^\d{4}-\d{2}-\d{2}$/.test(date))return result
- loadItems(dir)
- let sessions
+function readReport(dir,date){
+ if(!dir||!/^\d{4}-\d{2}-\d{2}$/.test(date))return {reportStatus:"unavailable"}
+ const file=path.join(dir,"data","DailyReport",date+".json")
+ let bytes
  try{
-   sessions=JSON.parse(fs.readFileSync(path.join(dir,'data','DailyReport',date+'.json'),'utf8').replace(/^\uFEFF/,'')).sessions
-   if(!Array.isArray(sessions))return result
- }catch{return result}
+   const before=fs.lstatSync(file,{bigint:true,throwIfNoEntry:false})
+   if(!before)return {reportStatus:"absent"}
+   if(!before.isFile()||before.nlink!==1n||before.size>8388608n)return {reportStatus:"invalid"}
+   bytes=fs.readFileSync(file)
+   const after=fs.lstatSync(file,{bigint:true})
+   if(BigInt(bytes.length)!==before.size||["dev","ino","size","mtimeNs","ctimeNs"].some(k=>before[k]!==after[k]))
+     return {reportStatus:"unavailable"}
+ }catch{return {reportStatus:"unavailable"}}
+ try{
+   const sessions=reportSessions(bytes)
+   return {sessions,reportStatus:sessions.length?"ready":"empty"}
+ }catch{return {reportStatus:"invalid"}}
+}
+function dayLoot(dir,date,images=true){
+ const {sessions,reportStatus}=readReport(dir,date)
+ const result=totalLoot(dir,date,sessions||[],images)
+ if(reportStatus==="unavailable"||reportStatus==="invalid")
+   Object.assign(result,{unconfirmed:true,count:null,sanity:null,medicine:null,stones:null})
+ return {...result,reportStatus}
+}
+function totalLoot(dir,date,sessions,images){
+ const result={date,count:0,sanity:0,items:[],stages:[],medicine:0,stones:0}
+ if(!dir)return result
+ loadItems(dir)
+ if(!sessions.length)return result
  const drops=new Map(),stages=new Map()
- const n=x=>Number.isSafeInteger(x)&&x>0?x:0
  for(const x of sessions){
-   if(!x||typeof x.stage!=="string")continue
-   result.count+=n(x.times)
-   result.sanity+=n(x.sanity)
-   result.medicine+=n(x.medicinesUsed)
-   result.stones+=n(x.stonesUsed)
-   stages.set(x.stage,(stages.get(x.stage)||0)+n(x.times))
-   for(const [id,q] of Object.entries(x.drops||{})){
-     if(n(q))drops.set(id,(drops.get(id)||0)+n(q))
+   result.count+=x.times
+   result.sanity+=x.sanity
+   result.medicine+=x.medicinesUsed??0
+   result.stones+=x.stonesUsed??0
+   if(x.times)stages.set(x.stage,(stages.get(x.stage)||0)+x.times)
+   for(const [id,q] of Object.entries(x.drops)){
+     if(q)drops.set(id,(drops.get(id)||0)+q)
    }
  }
  result.stages=Array.from(stages,([name,count])=>({name,count}))
  const order=id=>id==='5001'?4:id==='4001'?3:/^\d+$/.test(id)?0:1
- result.items=Array.from(drops,([id,qty])=>({...getItem(dir,id),qty})).sort((a,b)=>order(a.id)-order(b.id)||b.qty-a.qty)
+ result.items=Array.from(drops,([id,qty])=>({...getItem(dir,id,images),qty})).sort((a,b)=>order(a.id)-order(b.id)||b.qty-a.qty)
  return result
 }
 function reportDate(r){

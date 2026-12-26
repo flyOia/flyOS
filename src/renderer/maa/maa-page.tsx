@@ -43,7 +43,7 @@ function Loot({loot,open}:{loot:any,open?:()=>void}){
  <div className="mBetween"><h2><PackageOpen/>作战掉落 <small>{fmtDay(loot?.date)}</small></h2>{open&&<button className="mLink" onClick={open}>查看战报<ChevronRight/></button>}</div>
  {items.length?<div className="mLootList">{items.map(x=><div key={x.id} className="mItem">
  {x.icon?<img src={"data:image/png;base64,"+x.icon} alt=""/>:<span className="mFallback"><PackageOpen/></span>}<div>{x.name}<strong>× {x.qty.toLocaleString("zh-CN")}</strong></div>
- </div>)}</div>:<p className="mFine">该日的 MAA 作战日报暂无已确认的掉落。</p>}
+ </div>)}</div>:<p className="mFine">{loot?.unconfirmed?"日报暂不可读或内容异常，无法核对当天掉落。":loot?.reportStatus==="absent"?"当日没有日报文件。":"该日的 MAA 作战日报暂无已确认的掉落。"}</p>}
  </div>
 }
 function Log({lines,title="运行日志"}){
@@ -57,7 +57,11 @@ function Log({lines,title="运行日志"}){
  </div>
 }
 function Stats({run,loot}){
- return <div className="mStats">{[["运行时长",run?dt(run.seconds):'—'],["当日作战",loot?.count?loot.count+" 次":"—"],["消耗理智",loot?.count?loot.sanity:run?.sanity??"—"]].map(([name,val])=><div key={name}><small>{name}</small><strong>{val}</strong></div>)}</div>
+ const confirmed=loot?.reportStatus==="empty"||loot?.count>0
+ const unknown=loot?.unconfirmed||(!confirmed&&!!loot?.excludedSessions)
+ const count=unknown?"未确认":confirmed?loot.count+" 次":"—"
+ const sanity=unknown?"—":confirmed?loot.sanity:run?.sanity??"—"
+ return <div className="mStats">{[["运行时长",run?dt(run.seconds):'—'],["当日作战",count],["消耗理智",sanity]].map(([name,val])=><div key={name}><small>{name}</small><strong>{val}</strong></div>)}</div>
 }
 function Depot({depot}){
  if(!depot)return null
@@ -220,7 +224,7 @@ function Reports({data,refresh,notice}){
    img("");fail("")
    if(run)api("preview",{id:run.id}).then(x=>live&&img(x)).catch(e=>live&&fail(err(e)))
    return ()=>{live=false}
- },[run?.id,run?.state,run?.closingNote,run?.closed,loot?.count,loot?.depot?.to])
+ },[run?.id,run?.state,run?.closingNote,run?.closed,loot?.reportStatus,loot?.count,loot?.depot?.to])
  async function change(op){
    setBusy(true)
    try{

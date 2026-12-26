@@ -249,6 +249,21 @@ function read(dir) {
     interval: Math.max(5, Number(a?.interval) || 60),
   };
 }
+// Older FlClash providers only returned a note when SQLite could not be
+// read. Do not let an empty projection replace a successful sample.
+function normalizeSample(id,data){
+  if(id!=="flclash"||data?.error)return data;
+  const q=data?.widgets?.quota;
+  if(q&&!q.error){
+    const empty=q.status==="unconfigured"||(q.status===undefined&&q.note==="当前配置未提供额度");
+    if(empty&&q.used==null&&q.total==null&&q.value==null)return data;
+    if((q.status===undefined||q.status==="ready")&&Number.isSafeInteger(q.used)&&q.used>=0&&
+       Number.isSafeInteger(q.total)&&q.total>0&&Number.isFinite(q.value)&&q.value>=0&&q.value<=100)
+      return data;
+  }
+  const error="暂时无法读取订阅信息";
+  return {error,widgets:{quota:{status:"error",note:error}}};
+}
 async function sample(plugin) {
   const { dir, provider: a } = plugin;
   if (!a || a.type === "static") return a?.data || {};
@@ -322,4 +337,4 @@ function copyChecked(dir,root){
   return {id:a.id,digest:a.digest};
 }
 if(!isMainThread && workerData?.job==="import")parentPort.postMessage(copyChecked(workerData.dir,workerData.root));
-module.exports={read,sample,importDirectory,LIMITS};
+module.exports={read,sample,normalizeSample,importDirectory,LIMITS};

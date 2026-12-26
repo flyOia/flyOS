@@ -320,6 +320,7 @@ function endSample(a, job) {
   return enabled(registry[a.id]) && registry[a.id].digest === job.digest;
 }
 function recordSample(a, data, refreshFailed) {
+  data=plugins.normalizeSample(a.id,data);
   const cached = memory[a.id];
   // A manual check and the subsequent desktop read have independent results.
   // Only the mobile catalog decides which fields and attempts are usable.
