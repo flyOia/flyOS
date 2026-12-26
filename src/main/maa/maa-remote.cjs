@@ -59,7 +59,7 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
  const startChecks=new WeakMap()
  const types=['HeartBeat','StopTask','CaptureImageNow','LinkStart',...['Combat','Recruiting','Base','Mission','Mall','WakeUp'].map(v=>'LinkStart-'+v)]
  const logStarts=new WeakMap()
- let captured=0,seen=0,history=[],image='',imageId='',error=''
+ let captured=0,seen=0,history=[],image='',imageId='',error='',generation=0
  function refresh(){
    const now=Date.now()
    for(const t of history){
@@ -123,6 +123,7 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
  const pending=t=>['等待领取','已下发'].includes(t.state)
  const running=()=>history.some(t=>pending(t)&&t.type.startsWith("LinkStart"))
  const api=async ({type,known}={},token=null)=>{
+   const original=generation
    if(type?.startsWith("LinkStart")&&owner&&owner!==token)throw Error("自动队列已占用 MAA")
    if(!allowed())throw Error('请先启用 MAA 插件')
    if(captured&&Date.now()-captured>600000){image='';imageId='';captured=0}
@@ -136,7 +137,7 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
    }else if(Date.now()-checked>2500)probe()
    const online=refresh()
    if(type){
-     if(!allowed())throw Error("MAA 未通过授权校验")
+     if(original!==generation||!allowed())throw Error("MAA 未通过授权校验")
      if(!types.includes(type)||!online)throw Error('MAA 未连接或指令无效')
      if(type.startsWith("LinkStart")&&owner&&owner!==token)throw Error("自动队列已占用 MAA")
      if(history.some(t=>pending(t)&&(t.type===type||(type.startsWith('LinkStart')&&t.type.startsWith('LinkStart')))))throw Error('已有任务等待回执')
@@ -148,6 +149,15 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
    return {vm:Date.now()-checked>10000?"checking":vm,online,error,history,captured,imageId,image:known===imageId?undefined:image}
  }
 
+ api.revoke=()=>{
+   // A fresh grant cannot adopt a pending command or an earlier image.
+   // Keep tracking results of tasks that were already dispatched.
+   generation++
+   image='';imageId='';captured=0
+   for(const t of history){
+     if(t.state==='等待领取'||(t.type==='CaptureImageNow'&&t.state==='已下发'))t.state='已取消'
+   }
+ }
  api.snapshot=id=>{
    if(!allowed()||!id||id!==imageId||Date.now()-captured>600000||!image)return null
    return Buffer.from(image.split(',')[1],'base64')
@@ -156,11 +166,13 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
    refresh()
    if(!allowed()||error)throw Error(error||'MAA 插件不可用')
    if(owner||running())throw Error("已有 MAA 任务正在执行")
+   const original=generation
    const token=owner={check:captureGrant()}
    let task
    return {
      async request(op){
        if(owner!==token)throw Error("任务已释放")
+       if(original!==generation&&op!=="status")throw Error("MAA 授权已变化")
        const online=refresh()
        if(op==="online")return online
        if(op==="heartbeat"){

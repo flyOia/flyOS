@@ -983,7 +983,7 @@ def run_round(cfg, state, force=False, verbose=False, refresh=None):
     ok, payload, sites = collect(cfg)
     if refresh:
         current = refresh()
-        if any(cfg.get(k) != current.get(k) for k in ("stage2", "endpoint")):
+        if current != cfg:
             return load_state(), {}
         cfg = current
     if not ok or auth_failed(payload):
@@ -1021,6 +1021,9 @@ def run_round(cfg, state, force=False, verbose=False, refresh=None):
             log("  目标电站暂时没有空位")
         return load_state(), hits
 
+    # A stop and restart can have the same armed_since timestamp.
+    if refresh and refresh() != cfg:
+        return state, {}
     fresh = reserve_notifications(cfg, hits, force)
     for real in fresh.values():
         if any(access_status().values()) or (refresh and refresh() != cfg):

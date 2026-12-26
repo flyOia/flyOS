@@ -87,7 +87,7 @@ def set_armed(data):
         if want:
             require_access(cfg)
         if want != bool(cfg.get("armed")):
-            cfg.update(armed=want, armed_since=int(time.time()) if want else 0)
+            cfg.update(queue_revision=cfg.get("queue_revision",0)+1, armed=want, armed_since=int(time.time()) if want else 0)
             save_cfg(cfg)
     return dict(ok=True, armed=want, since=int(cfg.get("armed_since") or 0))
 
@@ -392,6 +392,8 @@ class Handler(SimpleHTTPRequestHandler):
                     return self._json({"error": "watch 必须是数组"}, 400)
 
                 def _set_watch(c):
+                    if c.get("watch") != watch:
+                        c["queue_revision"] = c.get("queue_revision", 0) + 1
                     c["watch"] = watch
 
                 mutate_cfg(_set_watch)

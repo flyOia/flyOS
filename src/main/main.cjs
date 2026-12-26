@@ -198,6 +198,14 @@ function captureMaaGrant() {
     return "deny";
   };
 }
+function currentMaaGrant(){
+  if(quitting||!enabled(registry.maa))return false;
+  try{
+    const st=fs.lstatSync(permissions);
+    return st.isFile()&&st.nlink===1&&
+      require("./maa/maa-state.cjs").parse(fs.readFileSync(permissions)).root.maa===registry.maa.digest;
+  }catch{return false}
+}
 function maaProblem(){
   if(updateBlocked("maa"))return recoveryMessage;
   if(registry.maa?.runtimePending)return "MAA 正在复核运行文件，请稍后重试";
@@ -247,7 +255,11 @@ function publishPlugins(onlyMaa) {
     if (onlyMaa && id!=="maa") continue;
     if (!enabled(next[id]) || next[id].digest !== memory[id].digest) delete memory[id];
   }
-  if(!enabled(registry.maa)){if(!registry.maa?.runtimePending||registry.maa.invalid)releaseMaa()}
+  if(!enabled(registry.maa)&&(!registry.maa?.runtimePending||registry.maa.invalid)){
+    maaRemote?.revoke?.();
+    maaReports?.revoke?.();
+    if(!registry.maa?.runtimePending||registry.maa.invalid)releaseMaa()
+  }
   else if(maaReports)void maaReports.resume();
   if(!onlyMaa)services?.sync(registry,enabled);
   if (!test && !quitting) {
@@ -551,7 +563,7 @@ const maaTarget=p.join(root,"maa","daily.py");
 let maaSession;
 async function runMaa(due){
   while(maaSession){
-    if(due?.trigger?.kind!=="scheduled")throw Error("已有 MAA 任务正在执行");
+    if(due?.trigger?.kind!=="scheduled")throw Error(registry.maa?.runtimePending ? maaProblem() : "已有 MAA 任务正在执行");
     await maaSession;
   }
   if(quitting || (due && !due()))throw Error("每日任务已改变，未下发");
@@ -581,6 +593,7 @@ async function runMaa(due){
       }
       if(!enabled(registry.maa))throw Error("MAA 复核超时，未下发");
     }
+    if(!currentMaaGrant())throw Error(maaProblem());
     if(!maaRemote)throw Error("MAA 远程服务未配置");
     lease=maaRemote.reserve();
   }catch(error){release();throw error}
@@ -993,9 +1006,9 @@ else {
     ])
       screen.on(ev, fitDisplay);
     const remoteConfig=load(p.join(layout.data("maa"),"remote.json"),null)
-    if(!test&&remoteConfig)maaRemote=require("./maa/maa-remote.cjs")(remoteConfig,()=>!!enabled(registry.maa),captureMaaGrant)
+    if(!test&&remoteConfig)maaRemote=require("./maa/maa-remote.cjs")(remoteConfig,currentMaaGrant,captureMaaGrant)
     if(maaRemote){
-      maaReports=require("./maa/maa-bark.cjs").service(layout,maaRemote,{authorized:()=>!quitting&&!!enabled(registry.maa)})
+      maaReports=require("./maa/maa-bark.cjs").service(layout,maaRemote,{authorized:currentMaaGrant})
       if(enabled(registry.maa))void maaReports.resume()
     }
     ipcMain.handle("fly", async (e, ...args) => {

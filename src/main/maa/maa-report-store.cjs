@@ -36,7 +36,8 @@ function validate(s) {
 
 function createReportStore(home) {
   const file = path.join(home,"reports.json");
-  let known = false, policy, results = new Map();
+  const storage=require("./maa-report-file.cjs").reportFile(home);
+  let policy, results = new Map();
   const registering = new Map(), sending = new Set(), completed = new Map();
 
   function remember(state) {
@@ -47,11 +48,7 @@ function createReportStore(home) {
   function load() {
     for (let attempt=0;;attempt++) {
       try {
-        const st = fs.lstatSync(file,{throwIfNoEntry:false});
-        if (!st && !known) return remember({auto:true});
-        if (!st?.isFile() || st.nlink !== 1) throw Error();
-        known = true;
-        return remember(validate(parse(fs.readFileSync(file)).root));
+        return remember(validate(storage.load()));
       } catch (error) {
         if (!attempt && transient.has(error.code)) continue;
         throw Object.assign(Error("MAA 战报记录暂不可读，已保留原文件，请检查后重试"),{code:error.code});
@@ -59,10 +56,7 @@ function createReportStore(home) {
     }
   }
   function save(patch,current=load()) {
-    const next = {...current,...patch};
-    fs.writeFileSync(file+".tmp",JSON.stringify(next),{mode:0o600,flush:true});
-    fs.renameSync(file+".tmp",file);
-    known = true;
+    const next = storage.save(patch,current);
     remember(next);
   }
   // The policy is a comparison value only. A fresh successful read is

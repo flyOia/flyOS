@@ -32,13 +32,13 @@ function render(r){
  return program('python',['-B','-X','utf8',path.join(__dirname,'maa-poster.py')],JSON.stringify({date,start,end,state,seconds,steps,stages,sanity,recruits,skips,closed,closingNote,loot}))
 }
 const number=addr=>addr.split('.').reduce((n,x)=>(n<<8)+Number(x),0)
-async function publish({ip,prefix},buf,lifetime=600000,onRead=()=>{}){
+async function publish({ip,prefix},buf,lifetime=600000,onRead=()=>{},authorized=()=>true){
  const ext=buf[0]===137?'png':'jpeg'
  const route='/'+randomBytes(24).toString('hex')+'.'+ext
  const server=http.createServer({maxHeaderSize:4096,requestTimeout:5000,headersTimeout:4000},(req,res)=>{
   const peer=req.socket.remoteAddress||''
   if(!['HEAD','GET'].includes(req.method)||!(/^\d+\.\d+\.\d+\.\d+$/.test(peer))||
-   (number(peer) >>> (32-prefix))!==(number(ip) >>> (32-prefix))||req.url!==route||Date.now()>=until){
+   (number(peer) >>> (32-prefix))!==(number(ip) >>> (32-prefix))||req.url!==route||Date.now()>=until||!authorized()){
     res.writeHead(404);res.end();return
   }
   res.writeHead(200,{'Content-Type':'image/'+ext,'Cache-Control':'no-store','Content-Length':buf.length,'X-Content-Type-Options':'nosniff','Connection':'close'})
@@ -74,10 +74,30 @@ function service(layout,remote,deps={}){
  const store=createReportStore(home),{load,save}=store
  const log=msg=>{try{fs.appendFileSync(path.join(layout.logs,'maa','bark.log'),new Date().toISOString()+' '+msg+'\n')}catch{}}
  let busy=false,cache
- const shares=new Set()
+ const shares=new Map()
+ let generation=0
+ function discard(link){
+   const share=shares.get(link)
+   if(share){
+     shares.delete(link)
+     clearTimeout(share.timer)
+     try{link.close()}catch{log("取图服务关闭失败，旧链接已失效")}
+   }
+ }
+ function revoke(){
+   generation++
+   for(const link of shares.keys())discard(link)
+ }
+ function permitted(ticket){
+   try{return ticket===generation&&deps.authorized?.()!==false}
+   catch{return false}
+ }
  const prefs=(s=load())=>{
    const last=s.last
-   if(last?.status==="Bark 已接收 · 等待取图"&&Date.now()-last.at>=(last.lifetime||600000))last.status="取图链接已过期 · 未检测到下载"
+   if(last?.status==="Bark 已接收 · 等待取图"){
+     if(Date.now()-last.at>=(last.lifetime||600000))last.status="取图链接已过期 · 未检测到下载"
+     else if(![...shares.values()].some(v=>v.at===last.at&&v.id===last.id))last.status="Bark 已接收 · 取图链接已关闭"
+   }
    return {auto:s.auto===true,hasKey:fs.existsSync(keyfile),last,busy}
  }
  const find=id=>{
@@ -98,6 +118,8 @@ function service(layout,remote,deps={}){
  }
  async function send(arg){
   if(busy)throw Error('正在推送，请稍候')
+  const ticket=generation
+  const active=()=>permitted(ticket)
   const screen=arg.op==='screen'
   const r=screen?null:arg.record||find(arg.id)
   const bytes=screen?remote.snapshot(arg.id):null
@@ -127,13 +149,15 @@ function service(layout,remote,deps={}){
      const buffer=screen?bytes:await poster(r)
      if(shares.size>=6)throw Error('图片链接数量已达上限')
      const share=deps.publish|| (async (net,buf,ttl,read)=>{
-       return publish(net,buf,ttl,read)
+       return publish(net,buf,ttl,read,active)
      })
      link=await share(net,buffer,lifetime,()=>{
+       if(!active())return
        fetched=true
        try{if(load().last?.at===entry.at)save({last:{...entry,status:'图片已被读取'}})}catch{}
      })
-     shares.add(link);setTimeout(()=>shares.delete(link),lifetime).unref()
+     const timer=setTimeout(()=>shares.delete(link),lifetime).unref()
+     shares.set(link,{at:entry.at,id:entry.id,timer})
     }
    }catch{fallback='图片服务不可用'}
    if(screen&&!link)throw Error(fallback+'，未发送截图')
@@ -141,21 +165,30 @@ function service(layout,remote,deps={}){
    if(screen)message.ttl=600
    else message.isArchive='1'
    if(link)message.image=link.url
-   if(arg.automatic)message.level='passive'
-   if(arg.beforePost&&!arg.beforePost()){
-     if(link){shares.delete(link);link.close()}
-     return
+   // Key lookup, rendering and publishing all yield to the event loop.
+   // Check again before the automatic claim or an irreversible POST.
+   if(!active()||(screen&&!remote.snapshot(arg.id))){
+     throw Object.assign(Error("授权已变化或截图已过期，请重新操作"),{cancelled:true})
+   }
+   if(arg.automatic){
+     const current=load()
+     if(arg.beforePost ? !arg.beforePost() : (!current.auto||current.autoCycle!==arg.cycle)){discard(link);return}
+     message.level='passive'
    }
    await (deps.post||post)(message)
-   entry.status=link?(fetched?'图片已被读取':'Bark 已接收 · 等待取图'):'已发纯文字 · '+fallback
+   if(!link)entry.status="已发纯文字 · "+fallback
+   else if(fetched)entry.status="图片已被读取"
+   else entry.status=ticket===generation?"Bark 已接收 · 等待取图":"Bark 已接收 · 取图链接已关闭"
    try{save({last:entry})}catch{log("最近一次推送记录未保存")}
    log(entry.kind+' '+entry.status)
    return entry.status
   }catch(e){
-   if(link){shares.delete(link);link.close()}
+   discard(link)
+   if(e.cancelled)throw e
    entry.status=e.message
    log(entry.kind+' '+entry.status)
-   save({last:entry});throw e
+   try{save({last:entry})}catch{log("最近一次推送记录未保存")}
+   throw e
   }finally{busy=false}
  }
  // Keep a live worker's report blocked until its MuMu check ends. After
@@ -284,12 +317,10 @@ function service(layout,remote,deps={}){
     try{harvest(layout,r)}catch{log('本次仓库记录不可用')}
     if(!s.auto||s.last?.id===r.id)return
     save({autoStart:start,pending:null})
-    await send({op:"report",id:r.id,automatic:true,beforePost:()=>{
-      const current=load()
-      return current.auto&&current.autoCycle===s.autoCycle&&deps.authorized?.()!==false
-    }})
+    await send({op:'report',id:r.id,automatic:true,cycle:s.autoCycle})
    }catch{log('自动战报未送达，可手动重发')}
   },
+  revoke,
   async action({op,id,value}={}){
     if(op==='summary'){
       const data=summary(layout)
