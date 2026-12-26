@@ -563,16 +563,30 @@ async function runMaa(due){
       })
     }catch(e){release();reject(e);return}
     child.stdin.on("error",()=>{})
+    let completed
+    function finishReport(start){
+      completed=undefined
+      if(!maaReports)return
+      let authorized=false
+      try{authorized=!quitting&&recheckMaa()}catch{ /* Keep the pending row. */ }
+      if(authorized)void maaReports.finish(start)
+      else maaReports.defer(start)
+    }
+    child.once("close",()=>{if(completed!==undefined)finishReport(completed)})
     child.stderr.on("data",chunk=>console.error("MAA daily:",chunk.toString().slice(-400)))
     child.once("error",e=>{release();reject(e)})
     child.once("close",()=>{release();reject(Error("MAA 任务进程未能启动"))})
     require("node:readline").createInterface({input:child.stdout}).on("line",async op=>{
-      if(/^report:\d+(\.\d+)?$/.test(op)){
-        if(maaReports){
-          const start=Number(op.slice(7))
-          if(recheckMaa())void maaReports.finish(start)
-          else maaReports.defer(start)
-        }
+      const event=/^(capture|stage|report):(\d+(?:\.\d+)?)$/.exec(op)
+      if(event){
+        const start=Number(event[2])
+        if(event[1]==="report"){finishReport(start);return}
+        completed=start
+        let result=false
+        try{
+          result=event[1]==="capture"?maaReports.capture(start):await maaReports.stage(start)
+        }catch{ /* The worker keeps its execution receipt on disk. */ }
+        if(child.stdin.writable)child.stdin.write(JSON.stringify({result})+"\n")
         return
       }
       if(op==="locked")return resolve(true)
@@ -949,7 +963,7 @@ else {
     const remoteConfig=load(p.join(layout.data("maa"),"remote.json"),null)
     if(!test&&remoteConfig)maaRemote=require("./maa/maa-remote.cjs")(remoteConfig,()=>!!enabled(registry.maa),captureMaaGrant)
     if(maaRemote){
-      maaReports=require("./maa/maa-bark.cjs").service(layout,maaRemote)
+      maaReports=require("./maa/maa-bark.cjs").service(layout,maaRemote,{authorized:()=>!quitting&&!!enabled(registry.maa)})
       if(enabled(registry.maa))void maaReports.resume()
     }
     ipcMain.handle("fly", async (e, ...args) => {

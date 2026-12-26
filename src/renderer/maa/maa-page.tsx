@@ -158,7 +158,7 @@ export default function MaaPage({data,tasks,dailyIssue,settings,panel}){
  const latest=detail?.runs?.[0],loot=detail?.loot?.[latest?.day],active=!!s?.active
  const failed=s?.error||data?.error||(!active&&s?.message&&/未完成|报错|中断/.test(s.message))
  const scheduledFailure=task?.last===today&&task?.status==="启动失败"
- const retried=scheduledFailure&&latest?.date===today&&latest.verified&&latest.closed&&latest.state==="已完成"&&latest.start.slice(0,5)>=task.at
+ const retried=scheduledFailure&&latest?.date===today&&latest.verified&&latest.state==="已完成"&&latest.start.slice(0,5)>=task.at
  const taskFailed=scheduledFailure&&!active&&!retried
  const live=latest?.steps?.filter(t=>!t.end)?.at(-1)
  const subtitle=active?"日常执行中":missed?"今日未触发":taskFailed||failed?"需要检查":latest?.state==="已完成"?(retried?"定时启动失败 · 手动执行已完成":"队列已结束"):"日常计划"
@@ -195,7 +195,7 @@ export default function MaaPage({data,tasks,dailyIssue,settings,panel}){
      <div className="mCard">
        <div className="mBetween"><h2><Timer/>{active?"本次运行":"上次运行"}</h2><small>{s?.time}</small></div>
        <Stats run={latest} loot={loot}/>
-       {latest&&<div className="mBetween mSub"><small>{latest.start} – {latest.end}</small><small>{latest.closed?"模拟器已关闭":latest.verified?"已收到回执":"运行记录"}{latest.skips?" · 跳过 "+latest.skips+" 项":""}</small></div>}
+       {latest&&<div className="mBetween mSub"><small>{latest.start} – {latest.end}</small><small>{latest.closingNote||(latest.closed?"模拟器已关闭":latest.verified?"已收到回执":"运行记录")}{latest.skips?" · 跳过 "+latest.skips+" 项":""}</small></div>}
        <Log lines={active?s?.lines:latest?.logs||s?.lines}/>
        <button className="mLink mMore" onClick={()=>select(2)}>任务用时与历史战报<ArrowUpRight/></button>
      </div>
@@ -220,7 +220,7 @@ function Reports({data,refresh,notice}){
    img("");fail("")
    if(run)api("preview",{id:run.id}).then(x=>live&&img(x)).catch(e=>live&&fail(err(e)))
    return ()=>{live=false}
- },[run?.id,loot?.count,loot?.depot?.to])
+ },[run?.id,run?.state,run?.closingNote,run?.closed,loot?.count,loot?.depot?.to])
  async function change(op){
    setBusy(true)
    try{
@@ -235,15 +235,15 @@ function Reports({data,refresh,notice}){
     <div className="mCard">
     <div className="mBetween"><h2><CalendarDays/>日常记录</h2>
     {!!runs.length&&<select className="mSelect" aria-label="选择运行记录" value={run.id} onChange={e=>pick(e.target.value)}>{runs.map(x=><option value={x.id} key={x.id}>{x.date.slice(5)}　{x.start} · {x.state}</option>)}</select>}</div>
-    {run?<><Stats run={run} loot={loot}/><div className="mBetween mSub"><small>{run.start} – {run.end}</small><small>{run.closed?"模拟器已关闭":"未确认关闭"}{run.skips?" · 跳过 "+run.skips+" 项":""}</small></div>
+    {run?<><Stats run={run} loot={loot}/><div className="mBetween mSub"><small>{run.start} – {run.end}</small><small>{run.closingNote||(run.closed?"模拟器已关闭":"未确认关闭")}{run.report&&" · "+run.report}{run.skips?" · 跳过 "+run.skips+" 项":""}</small></div>
       {!!loot?.stages?.length&&<div className="mStage">{loot.stages.map(x=><span key={x.name}>{x.name} × {x.count}</span>)}{loot.medicine>0&&<span>用药 {loot.medicine}</span>}{loot.stones>0&&<span>源石 {loot.stones}</span>}</div>}</>:<p className="mFine">日常结束后在这里查看战报。</p>}
     </div>
     {run&&<><Loot loot={loot}/><Depot depot={loot?.depot}/><div className="mCard"><Bars run={run}/><Log lines={run.logs}/></div></>}
   </div>
   <div className="mColumn mBark">
    <div className="mCard"><div className="mBetween"><h2><Smartphone/>Bark 战报</h2><button role="switch" aria-checked={!!bark?.auto} aria-label="日常结束后自动发送" className="mSwitch" disabled={!bark||busy} onClick={()=>change("auto")}><i/></button></div>
-    <p className="mFine">{bark?.auto?"日常结束后自动发送":"仅手动发送"}。文字战报在 Bark 归档，不设过期时间。图片链接最长有效 12 小时，需电脑和服务在线。过期后可选择历史战报重发。MAA 原生通知独立保留。</p>
-    {!bark?.hasKey&&<small>未找到本地 Bark 密钥。</small>}
+    <p className="mFine">{data?.reportProblem?"暂时无法核对推送设置":bark?.auto?"日常结束后自动发送":"仅手动发送"}。文字战报在 Bark 归档，不设过期时间。图片链接最长有效 12 小时，需电脑和服务在线。过期后可选择历史战报重发。MAA 原生通知独立保留。</p>
+    {data?.reportProblem?<small className="mWarn">{data.reportProblem}</small>:!bark?.hasKey&&<small>未找到本地 Bark 密钥。</small>}
     {bark?.last&&<div className="mReceipt"><small>{new Date(bark.last.at).toLocaleString("zh-CN")} · {bark.last.kind}</small><div>{bark.last.status}</div></div>}
     <div className="mActions"><button className="mPrimary" onClick={()=>change("report")} disabled={!run||!bark?.hasKey||busy||bark?.busy}><Send/>{busy||bark?.busy?"处理中…":"发到 Bark"}</button>
       {image&&<button className="mWhite" onClick={()=>expand(true)}><Maximize2/>放大战报</button>}</div>

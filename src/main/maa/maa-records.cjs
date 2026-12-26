@@ -48,8 +48,10 @@ function records(text,now=new Date()){
   if(!r)continue
   const pid=/^已连接原版 MAA · PID (\d+)$/.exec(msg)
   if(pid)r.pid=pid[1]
-  r.end=clock
-  r.seconds=Math.max(0,(Date.parse(stamp)-Date.parse(r.id))/1000)
+  if(!r.roundId){
+    r.end=clock
+    r.seconds=Math.max(0,(Date.parse(stamp)-Date.parse(r.id))/1000)
+  }
   const safe=msg.replace(/https?:\/\/\S+/g,"[链接]").replace(/任务Id:.+$/i,"").replace(/[,，]$/,'').replace(/[a-f0-9-]{32,}/gi,"…").slice(0,220)
   r.logs.push(clock+" "+safe)
   const event=/^(开始|完成)任务[:：]\s*(.+)/.exec(msg)
@@ -68,7 +70,20 @@ function records(text,now=new Date()){
   const stage=/^([A-Za-z0-9-]+) 掉落统计/.exec(msg)?.[1]
   if(stage&&!r.stages.includes(stage))r.stages.push(stage)
   if(msg.includes("已收到 MAA 远程回执"))r.verified=true
+  if(msg.startsWith("队列结果未确认")){r.verified=false;r=null;continue}
+  const outcome=/^执行结果 · (\d+(?:\.\d+)?) · (已完成|有报错)$/.exec(msg)
+  if(outcome&&r.verified&&!r.roundId){
+    r.roundId="daily:"+Number(outcome[1])
+    r.state=outcome[2]
+    r.closingNote="模拟器关闭结果未确认"
+  }
   if(/^(队列已结束|队列有报错|未完成 ·)/.test(msg)){
+    if(r.roundId){
+      if(msg.includes("模拟器已关闭")){r.closed=true;r.closingNote="模拟器已关闭"}
+      else if(msg.includes("模拟器关闭失败")){r.closed=false;r.closingNote="模拟器关闭失败，请检查 MuMu"}
+      r=null
+      continue
+    }
     r.state=msg.startsWith("队列已结束")?"已完成":msg.startsWith("队列有报错")?"有报错":"未完成"
     r.closed=msg.includes("模拟器已关闭")
     r=null
@@ -147,7 +162,7 @@ function ledger(layout){
  try{return openLedger(layout).value ?? {}}catch{return {}}
 }
 function harvest(layout,r,dir=folder()){
- if(!dir||!r?.verified||!r.closed||!r.pid||!r.steps.some(s=>s.end&&/仓库识别/.test(s.name)))return false
+ if(!dir||!r?.verified||(!r.closed&&r.state!=='已完成')||!r.pid||!r.steps.some(s=>s.end&&/仓库识别/.test(s.name)))return false
  const start=Date.parse(r.id),end=start+r.seconds*1000+1500
  const valid=at=>at>=start&&at<end&&reportDate({id:at})===r.day
  let scan
