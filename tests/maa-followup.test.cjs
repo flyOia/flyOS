@@ -201,3 +201,52 @@ test("恢复窗口跨过展示边界仍拒绝两份相同日志，不拿邻轮�
   assert.equal(h.renders.length,0);
   assert.deepEqual(h.posts,[undefined]);
 });
+
+for(const mode of ["name","icon","remove"]){
+  test("同一轮物品资源变化重新绘制，重复预览不投递 · "+mode,async t=>{
+    const h=setup(t);
+    h.lines.push("队列已结束");h.save();h.advance(10000);
+    const app=path.join(h.layout.plugins,"maa/app"),index=path.join(app,"resource/item_index.json");
+    const icon=path.join(app,"resource/template/items/30012.png");
+    const item=name=>({"30012":{name,icon:"30012.png",description:null,usage:"演示",classifyType:"MATERIAL",sortId:1}});
+    write(index,item("原名"));
+    const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64");
+    fs.mkdirSync(path.dirname(icon),{recursive:true});
+    fs.writeFileSync(icon,png);
+    const session={stage:"1-7",times:1,sanity:6,rounds:1,medicinesUsed:0,expiringMedicinesUsed:0,
+      stonesUsed:0,drops:{"30012":2},startTime:new Date(h.start+1000).toISOString(),endTime:new Date(h.start+3000).toISOString()};
+    write(path.join(app,"data/DailyReport",h.day+".json"),{version:1,sessions:[session]});
+    const serviceForPreview=service(h.layout,null,{render:async r=>{
+      const {name,icon}=r.loot.items[0];
+      h.renders.push(name);
+      return Buffer.from(JSON.stringify({name,icon}));
+    },post:async()=>h.posts.push("unexpected")});
+    const summary=()=>serviceForPreview.action({op:"summary"});
+    const first=await summary(),id=first.runs[0].id;
+    const preview=async()=>JSON.parse(Buffer.from((await serviceForPreview.action({op:"preview",id})).split(",")[1],"base64"));
+    const original=await preview();
+    assert.equal(original.name,"原名");
+    assert.equal(original.icon,png.toString("base64"));
+    if(mode==="name"){
+      const stamp=fs.statSync(index).mtime;
+      write(index+".new",item("新版"));fs.utimesSync(index+".new",stamp,stamp);fs.renameSync(index+".new",index);
+    }else if(mode==="remove")fs.unlinkSync(icon);
+    else{
+      // Insert a valid metadata chunk into the fixture at the same path.
+      const chunk=Buffer.from("00000001735247420000000000","hex");
+      chunk.writeUInt32BE(require("node:zlib").crc32(chunk.subarray(4,9)),9);
+      const updated=Buffer.concat([png.subarray(0,33),chunk,png.subarray(33)]);
+      require("../src/main/maa/maa-png.cjs").validateFrame(updated);
+      fs.writeFileSync(icon,updated);
+    }
+    const second=await summary();
+    const actual=await preview();
+    if(mode==="name")assert.equal(actual.name,"新版");
+    else if(mode==="icon")assert.ok(actual.icon&&actual.icon!==original.icon);
+    else assert.equal(actual.icon,undefined);
+    assert.notEqual(first.loot[h.day].previewRevision,second.loot[h.day].previewRevision);
+    assert.deepEqual(await preview(),actual);
+    assert.equal(h.renders.length,2);
+    assert.equal(h.posts.length,0);
+  });
+}

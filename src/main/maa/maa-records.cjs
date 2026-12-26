@@ -152,6 +152,11 @@ function legacyRun(layout,id){
  return {...matches[0],day:reportDate(matches[0])}
 }
 let itemCache,iconCache=new Map()
+function resourceKey(file){
+ const st=fs.lstatSync(file,{bigint:true})
+ if(!st.isFile()||st.nlink!==1n)throw Error("物品资源无效")
+ return [file,st.dev,st.ino,st.size,st.mtimeNs,st.ctimeNs].join("/")
+}
 function getItem(dir,id,images=true){
  if(!/^[a-z0-9_-]{1,96}$/i.test(id))return {id:"?",name:"未知物品"}
  const item=itemCache?.data[id]
@@ -160,19 +165,27 @@ function getItem(dir,id,images=true){
  if(images&&/^[a-z0-9_-]+\.png$/i.test(filename)){
    const file=path.join(dir,'resource','template','items',filename)
    try{
-     if(!iconCache.has(file)&&fs.statSync(file).size<160000){
+     const key=resourceKey(file)
+     if(iconCache.get(file)?.key!==key){
+       if(fs.statSync(file).size>160000)throw Error("物品图标过大")
+       const bytes=fs.readFileSync(file)
+       if(bytes.length>160000||resourceKey(file)!==key)throw Error("物品图标正在更新")
        if(iconCache.size>180)iconCache.clear()
-       iconCache.set(file,fs.readFileSync(file).toString('base64'))
+       iconCache.set(file,{key,data:bytes.toString("base64")})
      }
-     icon=iconCache.get(file)
-   }catch{}
+     icon=iconCache.get(file).data
+   }catch{iconCache.delete(file)}
  }
  return {id,name:String(item?.name||id).slice(0,32),icon}
 }
 function loadItems(dir){
  try{
-   const f=path.join(dir,'resource','item_index.json'),key=f+fs.statSync(f).mtimeMs
-   if(itemCache?.key!==key){iconCache.clear();itemCache={key,data:JSON.parse(fs.readFileSync(f,'utf8').replace(/^\uFEFF/,''))}}
+   const f=path.join(dir,'resource','item_index.json'),key=resourceKey(f)
+   if(itemCache?.key!==key){
+     const data=JSON.parse(fs.readFileSync(f,'utf8').replace(/^\uFEFF/,''))
+     if(resourceKey(f)!==key)throw Error("物品索引正在更新")
+     itemCache={key,data}
+   }
  }catch{itemCache=null}
 }
 function readReport(dir,date){
@@ -408,6 +421,9 @@ function summary(layout,target){
    if(!loot[run.day]){
      loot[run.day]=dayLoot(dir,run.day,true,unconfirmed)
      if(dir)loot[run.day].depot=gains(days,run.day,dir)
+     // React should refresh the preview even when only a name or icon changed.
+     loot[run.day].previewRevision=require("node:crypto").createHash("sha256")
+       .update(JSON.stringify(loot[run.day])).digest("hex")
    }
  }
  return {runs,heartbeat,plans:plans(layout),loot}
