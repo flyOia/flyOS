@@ -3,6 +3,7 @@ import os, sys, json, time, re, subprocess as sp, msvcrt
 from pathlib import Path
 sys.dont_write_bytecode=True
 import maa_core
+from maa_recruit import Recruitment
 sys.path.insert(0,str(Path(os.environ["FLYOS_MAA_PLUGIN"])))
 import worker as worker
 from worker import data, log, updating, source, config, labels, vm, control, manager, cmd, session, alive, Tail
@@ -23,15 +24,17 @@ def ask(op):
     if reply.get("error"):raise RuntimeError(reply["error"])
     return reply["result"]
 
-def finish(result, stats=None, reason=None):
-    print("fly:result:"+json.dumps({"state":result,"stats":stats,"reason":reason}),flush=True)
+def finish(result, stats=None, reason=None, recruitment=None):
+    print("fly:result:"+json.dumps({"state":result,"stats":stats,"reason":reason,
+                                    "recruitment":recruitment}),flush=True)
 
 def checkpoint():
     if ask("cancel"):raise InterruptedError("已取消")
 
 class DailyCallbacks:
     """Reconcile the one LinkStart batch observed since this worker attached."""
-    def __init__(self, pid):
+    def __init__(self, pid, recruitment=None):
+        self.recruitment = recruitment
         self.marker = "[Px%d]" % pid
         self.started = []
         self.completed = []
@@ -40,6 +43,8 @@ class DailyCallbacks:
         self.failed = self.invalid = self.final = False
 
     def observe(self, line):
+        if self.recruitment and self.active and self.active[1] == "Recruit":
+            self.recruitment.observe(line, self.active, self.uuid)
         label = "Assistant::append_callback | "
         if self.marker not in line or label not in line:
             return
@@ -69,6 +74,8 @@ class DailyCallbacks:
                     raise ValueError()
                 self.active = task
                 self.started.append(task_id)
+                if chain == "Recruit" and self.recruitment:
+                    self.recruitment.begin()
                 if chain in worker.names:
                     print("fly:step:" + chain, flush=True)
             elif self.final:
@@ -173,7 +180,13 @@ def execute():
             return
         gui=Tail(p/'debug/gui.log')
         core=Tail(p/'debug/asst.log')
-        batch=DailyCallbacks(pid)
+        def scan_allowed():
+            try:
+                return ask("recruitScan") is True
+            except (OSError, RuntimeError, ValueError):
+                return False
+        recruitment=Recruitment(pid,p,adb,scan_allowed)
+        batch=DailyCallbacks(pid,recruitment)
         def pump():
             nonlocal failed
             for line in gui.read():
@@ -195,8 +208,23 @@ def execute():
         receipt_at=None
         finished=None
         cancelled=False
+        # The first settlement may disappear inside the normal two-second
+        # heartbeat. Only read logs faster until entering an opted-in chain.
+        watch_recruit=any(task.get("TaskType")=="Recruit" for task in t) and scan_allowed()
         while True:
-            time.sleep(2)
+            if (watch_recruit and not recruitment.seen) or (recruitment.enabled and batch.active and batch.active[1]=="Recruit"):
+                deadline=time.monotonic()+2
+                for _ in range(10):
+                    time.sleep(.18)
+                    pump()
+                    if batch.final or time.monotonic()>=deadline:
+                        break
+                    if batch.active and batch.active[1]=="Recruit":
+                        recruitment.poll()
+                    elif recruitment.seen:
+                        break
+            else:
+                time.sleep(2)
             if not cancelled and ask("cancel"):
                 cancelled=True
                 ask("stop")
@@ -226,7 +254,8 @@ def execute():
             finish("unknown",None,"daily")
             return
         save("队列有报错" if failed else "队列已结束",False)
-        finish("failed" if failed else "success")
+        finish("failed" if failed else "success",None,None,
+               recruitment.result() if not failed and batch.verified() else None)
     except InterruptedError:
         save("未完成 · 已停止",False)
         finish("stopped")

@@ -8,7 +8,7 @@ const { setTimeout: delay } = require("node:timers/promises");
 const { names } = require("./maa-plan.cjs");
 const vm = require("./maa-remote.cjs");
 
-function windows({ layout, remote }) {
+function windows({ layout, remote, reports }) {
   const cwd = path.join(layout.plugins, "maa");
   function options() {
     if (process.platform !== "win32") throw Error("MAA 实机运行需要 Windows");
@@ -53,6 +53,8 @@ function windows({ layout, remote }) {
       async function request(op) {
         if (op === "cancel") return signal.aborted;
         if (op === "custom") return round.daily ? null : round;
+        if (op === "recruitScan")
+          return !!(round.daily && reports?.canScanRecruitment?.() && await verified() && reports.canScanRecruitment());
         if (op === "claim") {
           if (!await verified()) throw Error("MAA 任务已失效");
           claim();
