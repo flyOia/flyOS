@@ -11,7 +11,9 @@ permissions:
   contents: read
 concurrency:
   group: windows-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Head and base may change together. A cancelled sibling check can
+  # otherwise turn the aggregate status of the same commit red.
+  queue: max
 jobs:
   check:
     runs-on: windows-latest
