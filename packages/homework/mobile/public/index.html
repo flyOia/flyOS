@@ -18,7 +18,7 @@ fly.mount((d, state) => {
   rows.replaceChildren();
   $("count").textContent = d.pending == null ? "尚未同步" : d.pending + " 项待交";
   $("synced").textContent = d.synced ? (d.expired ? "快照已过期 · " : "电脑同步 · ") + fly.date(d.synced * 1000)
-    + (d.partial ? " · 仅展示前 500 项" : "") : "请在电脑上同步作业";
+    + (d.partial ? " · 仅展示 500 项，待交作业优先" : "") : "请在电脑上同步作业";
   $("synced").className = d.expired ? "warn" : "";
   if (d.pending == null) return;
   for (const group of ["未交", "待批阅", "已完成", "其他"]) {
@@ -36,6 +36,8 @@ fly.mount((d, state) => {
     node(item, "time", due ? fly.date(due) + (urgent && due < Date.now() ? " 已到期，请复核" : " 截止")
       : "未标明截止时间", urgent ? "warn" : "");
   }
-  if (!visible.length) node(rows, "small", "当前没有" + selected + "的作业");
+  if (!visible.length) node(rows, "small", d.partial && selected !== "未交"
+    ? "手机只显示部分清单，请在电脑查看这个分组。"
+    : "当前没有" + selected + "的作业");
 });
 </script></body></html>

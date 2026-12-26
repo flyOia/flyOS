@@ -42,9 +42,14 @@ function projection(id, data) {
   if (id === "homework") {
     const board = data.widgets?.board || {};
     const rows = array(board.rows);
-    const assignments = rows.slice(0, 500);
+    // Old completed assignments often sort ahead of all current deadlines.
+    // Choose the visible subset before building the parallel mobile columns.
+    const pending = rows.filter(row => row?.group === "未交");
+    const due = row => number(row?.due) ?? Infinity;
+    const assignments = rows.length <= 500 ? rows :
+      pending.sort((a,b) => due(a)-due(b)).concat(rows.filter(row => row?.group !== "未交")).slice(0,500);
     return { synced: number(board.at), expired: !!board.stale,
-      pending: Array.isArray(board.rows) ? rows.filter(r => r?.group === "未交").length : null,
+      pending: Array.isArray(board.rows) ? pending.length : null,
       courses: assignments.map(r => text(r?.course, 48)),
       titles: assignments.map(r => text(r?.title, 88)),
       deadlines: assignments.map(r => number(r?.due)),

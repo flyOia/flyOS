@@ -441,3 +441,61 @@ test("充电站工作线程的启动和放行回执丢失时，先查询同一�
   assert.deepEqual(calls,["ready","activate","lifecycle","release","lifecycle"]);
   assert.equal(children,1);
 });
+
+test("作业采样区分首次缺失、有效空表和坏快照，失败保留手机最后读数",async t=>{
+  const base=temporary(t),live=path.join(base,"plugins/homework");
+  fs.cpSync(plugin("homework").dir,live,{recursive:true});
+  const hw=read(live), data=path.join(base,"data/plugins/homework");
+  fs.mkdirSync(data,{recursive:true});
+  const file=path.join(data,"snapshot.json");
+  const business=createBusiness({root:path.dirname(live),sandbox:true,enabled:()=>true,trusted:()=>true,changed(){}});
+  let source;
+  const catalog=createCatalog(id=>business.read(id,()=>source),business.handlers);
+  async function get(time,rows){
+    if(rows!==undefined)fs.writeFileSync(file,typeof rows==="string"?rows:JSON.stringify({at:Date.now()/1000,rows}));
+    source={digest:hw.digest,data:await require("../src/main/plugins.cjs").sample(hw),time};
+    catalog.sync([hw]);
+    const grants=catalog.authorize(catalog.status().plugins);
+    return catalog.snapshot({grants}).plugins[0];
+  }
+  assert.equal((await get(1000)).data?.pending??null,null);
+  const ok=await get(2000,[{title:"测试",status:"未交",course:"课程",due:1234}]);
+  assert.equal(ok.data.pending,1);
+  for(const bad of ['{"rows":[','{}','{"at":1,"rows":[null]}','{"at":1,"rows":[],"rows":[]}']){
+    const result=await get(3000,bad);
+    assert.equal(result.status,"stale");
+    assert.equal(result.updatedAt,2000);
+    assert.deepEqual(result.data,ok.data);
+  }
+  const empty=await get(4000,[]);
+  assert.equal(empty.status,"ready");
+  assert.equal(empty.data.pending,0);
+  assert.equal(empty.updatedAt,4000);
+});
+for(const total of [500,501,650]){
+  test("手机作业优先保留最近截止的待交项 · "+total,()=>{
+    const done={course:"完成",group:"已完成",title:"旧题",due:1000};
+    const pending={course:"待交",group:"未交",title:"临近截止",due:2000};
+    const rows=[...Array(total-1).fill(done),pending];
+    const data=projection("homework",{widgets:{board:{at:100,rows}}});
+    assert.equal(data.pending,1);
+    assert.equal(data.groups.length,500);
+    assert.equal(data.partial,total>500);
+    const {send,elements}=card("homework");
+    send(data);
+    assert.equal(elements.assignments.children[0].children[1]?.textContent,"临近截止");
+    send(data,true);
+    assert.equal(elements.assignments.children[0].children[1]?.textContent,"临近截止");
+  });
+}
+test("超过上限的待交清单按截止时间保留，其他分组提示只展示部分",()=>{
+  const rows=Array.from({length:501},(_,i)=>({group:"未交",title:String(i),course:"课程",due:2000-i}));
+  rows.push({group:"已完成",title:"完成",course:"样例",due:500});
+  const data=projection("homework",{widgets:{board:{at:100,rows}}});
+  assert.equal(data.pending,501);
+  assert.equal(data.titles[0],"500");
+  const {send,elements}=card("homework");
+  send(data,true);
+  elements.groups.children[2].onclick();
+  assert.match(elements.assignments.children[0].textContent,/部分/);
+});
