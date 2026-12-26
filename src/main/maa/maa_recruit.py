@@ -55,14 +55,19 @@ def roster(app):
     return result
 
 
+def evidence(lines, names):
+    labels = {"".join(line.split()) for line in lines if isinstance(line, str)}
+    found = [name for name in names if "".join(name.split()) in labels]
+    stars = {len(v) for v in labels if re.fullmatch("★{1,6}", v)}
+    return found, stars
+
+
 def identify(readings, names):
     # Require two independent reads of the same settlement panel. Reject
     # ambiguous names, other interface text and contradictory star counts.
     candidates = []
     for lines in readings:
-        labels = {"".join(line.split()) for line in lines if isinstance(line, str)}
-        found = [name for name in names if "".join(name.split()) in labels]
-        stars = {len(v) for v in labels if re.fullmatch("★{1,6}", v)}
+        found, stars = evidence(lines, names)
         if len(found) > 1 or len(stars) > 1:
             return None
         if found:
@@ -80,6 +85,12 @@ def identify(readings, names):
     return {"stars": candidates[0][0], **({"name": seen[0]} if len(seen) >= 2 else {})}
 
 
+def encode_panel(panel):
+    buf = io.BytesIO()
+    panel.save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
 def crop(adb):
     from PIL import Image
     raw = subprocess.check_output([str(adb), "-s", "127.0.0.1:16384", "exec-out", "screencap", "-p"],
@@ -94,12 +105,13 @@ def crop(adb):
         # The result text is on the left. Never write a screenshot to disk.
         panel = frame.crop((0, h*3//8, w*3//5, h*19//20)).convert("L")
         panel.thumbnail((960, 680))
-        packet = io.BytesIO()
-        panel.save(packet, format="PNG")
-        return base64.b64encode(packet.getvalue()).decode("ascii")
+        return encode_panel(panel)
 
 
-def recognize(panels):
+OCR_TIMEOUT = 12
+
+
+def recognize(panels, timeout=OCR_TIMEOUT):
     # Windows OCR works entirely on local, in-memory images. The command
     # contains only host code; input is sent separately via standard input.
     script = Path(__file__).with_name("maa-recruit-ocr.ps1").read_text(encoding="utf8")
@@ -107,10 +119,52 @@ def recognize(panels):
     result = subprocess.run([str(exe), "-NoProfile", "-NonInteractive", "-Command", script],
                             input=("\n".join(panels)+"\n").encode("ascii"),
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            check=True, timeout=12, creationflags=subprocess.CREATE_NO_WINDOW)
+                            check=True, timeout=timeout, creationflags=subprocess.CREATE_NO_WINDOW)
     rows = [json.loads(line) for line in result.stdout.decode("utf-8-sig").splitlines()]
     if len(rows) != len(panels) or not all(isinstance(row, list) for row in rows):
         raise ValueError("OCR results incomplete")
+    return rows
+
+
+def smaller_panels(packet):
+    # Windows OCR can miss a short name at the original glyph size.
+    from PIL import Image
+    with Image.open(io.BytesIO(base64.b64decode(packet))) as panel:
+        for percent in (80, 50, 33):
+            size = tuple(max(1, dim * percent // 100) for dim in panel.size)
+            yield encode_panel(panel.resize(size, Image.Resampling.LANCZOS))
+
+
+def read_panels(panels, names, allowed):
+    deadline = time.monotonic() + OCR_TIMEOUT
+    rows = recognize(panels)
+    missing = [i for i, lines in enumerate(rows) if not evidence(lines, names)[0]]
+    if not missing or not names:
+        return rows
+    if not allowed():
+        raise PermissionError("招募识别已关闭")
+    # Each scale is evidence from the same frame, never a second vote.
+    # Keep the original lines so conflicting names or stars still reject a hire.
+    try:
+        retries = []
+        for i in missing:
+            if time.monotonic() >= deadline:
+                return rows
+            retries.extend((i, image) for image in smaller_panels(panels[i]))
+    except (OSError, ValueError):
+        return rows
+    if not allowed():
+        raise PermissionError("招募识别已关闭")
+    try:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return rows
+        extra = recognize([image for _, image in retries], timeout=remaining)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        # A failed retry must not discard unrelated, already readable slots.
+        return rows
+    for (i, _), lines in zip(retries, extra):
+        rows[i] = rows[i] + lines
     return rows
 
 
@@ -230,7 +284,7 @@ class Recruitment:
         try:
             if self.frames and self.allowed():
                 names = roster(self.app)
-                readings = recognize(self.frames)
+                readings = read_panels(self.frames, names, self.allowed)
                 if not self.allowed():
                     raise PermissionError("招募识别已关闭")
                 for key, indices in self.groups.items():

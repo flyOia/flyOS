@@ -17,6 +17,41 @@ assert recruit.identify([["★★★★"], ["★ ★ ★ ★"]], names) == {"sta
 assert recruit.identify([["未知干员"], ["未知干员"]], names) is None
 
 
+# Different scales of a single screenshot must not count as separate frames.
+def read_with_retry(first, extra):
+    frames = [str(i) for i in range(len(first))]
+    with patch.object(recruit, "smaller_panels", side_effect=lambda frame: [frame+"a", frame+"b", frame+"c"]), \
+         patch.object(recruit, "recognize", side_effect=[first, extra]) as ocr:
+        rows = recruit.read_panels(frames, names, lambda: True)
+        assert len(rows) == len(frames)
+        assert 0 < ocr.call_args.kwargs["timeout"] <= recruit.OCR_TIMEOUT
+        return rows, ocr.call_args.args[0]
+
+
+rows, retry = read_with_retry([[], ["示例乙"], ["噪声"]], [
+    ["示例甲"], ["示 例 甲"], [], [], ["示例甲"], []
+])
+assert retry == ["0a", "0b", "0c", "2a", "2b", "2c"]
+assert recruit.identify(rows[:1], names) is None
+assert recruit.identify([rows[0], rows[2]], names) == {"name": "示例甲", "stars": 3}
+assert rows[1] == ["示例乙"]
+for original, alternatives in [
+    (["★★★★"], [["示例甲"], [], []]),
+    ([], [["示例甲"], ["示例乙"], []]),
+    ([], [["候选甲"], ["高级资深干员"], []]),
+]:
+    rows, _ = read_with_retry([original, ["示例甲"]], alternatives)
+    assert recruit.identify(rows, names) is None
+
+rows, _ = read_with_retry([["示例乙"], [], ["示例乙"]], recruit.subprocess.TimeoutExpired("mock", 1))
+assert recruit.identify(rows, names) == {"name": "示例乙", "stars": 4}
+with patch.object(recruit, "recognize", return_value=[[]]) as ocr, \
+     patch.object(recruit, "smaller_panels", return_value=["retry"]), \
+     patch.object(recruit.time, "monotonic", side_effect=[0, 1, 13]):
+    assert recruit.read_panels(["frame"], names, lambda: True) == [[]]
+    assert ocr.call_count == 1
+
+
 def event(kind="SubTaskExtraInfo", what="", details=None, pid=42, task=13, uuid="sample"):
     data = dict(taskid=task, taskchain="Recruit", subtask="ProcessTask",
                 uuid=uuid, what=what, details=details or {})
@@ -106,6 +141,24 @@ with tempfile.TemporaryDirectory() as root:
         tracker.poll()
         view=tracker.result()
         assert not view["hired"] and not tracker.frames and view["uncertain"]
+
+    # Revoking while resizing also prevents the second OCR call.
+    ok = True
+    tracker = recruit.Recruitment(42, app, None, lambda: ok)
+    tracker.begin()
+    send(action("RecruitFinish"), action("RecruitFinish",kind="SubTaskCompleted"))
+    def revoke_on_resize(frame):
+        global ok
+        ok = False
+        return ["retry"]
+    with patch.object(recruit, "crop", return_value="mock-frame"), patch.object(
+            recruit, "recognize", return_value=[[], []]) as ocr, patch.object(
+            recruit, "smaller_panels", side_effect=revoke_on_resize):
+        tracker.poll()
+        tracker.poll()
+        view = tracker.result()
+        assert ocr.call_count == 1 and not tracker.frames
+        assert view["uncertain"] and view["unread"] == 1 and not view["hired"]
 
     # Each tag group needs its own position, unless this slot was explicitly refreshed.
     def detect(stars, detected=True):
