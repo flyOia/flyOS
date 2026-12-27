@@ -39,7 +39,8 @@ import {
   X,
 } from "lucide-react";
 import { Calendar, Plugin } from "./widgets";
-import { Paper } from "./paper";
+import { Paper, useDashboardZoom } from "./paper";
+import {usePointerScroll} from "./scroll";
 import "./style.css";
 import {QuotaPanel,QuotaSettings,useQuotaSettings,isQuotaSource,useMobileQuota} from "../../packages/ai-quota/ui/ai-quota";
 const bridge = (window as any).fly,
@@ -183,6 +184,8 @@ function Desk({ boot }) {
   const maa=plugins.find(p=>p.id==="maa");
   const detailPages=plugins.filter(p=>p.active && p.detail && p.widgets?.some(w=>w.key===p.detail && w.template==="html"))
     .map(p=>({id:p.id,title:p.widgets.find(w=>w.key===p.detail)?.name||p.name}));
+  const zoom=useDashboardZoom();
+  usePointerScroll();
   const rail=useRail({plugins,quick,navigate,modal,settings:openCenter});
   function navigate(value: any) {
     setWorkspace("");
@@ -534,11 +537,11 @@ function Desk({ boot }) {
         if (!panel&&!workspace) modal("settings");
       }}
     >
-      {workspace?<div className="workspace">
-        <div className="paperRoot workspaceRail"><div className="linear">
-          <SideRail rail={rail} current={current} home={()=>navigate(false)} settings={()=>modal("settings")}/>
+      <div className="workspace">
+        <div className="paperRoot workspaceRail" style={{zoom}}><div className="linear">
+          <SideRail rail={rail} current={workspace?current:charging} home={()=>navigate(false)} settings={()=>modal("settings")}/>
         </div></div>
-        <div className="workspaceContent">
+        {workspace?<div className="workspaceContent">
           {workspace==="developer"?<DeveloperCenter initialId={detail||undefined} onBack={back}/>:
             <PluginCenter plugins={plugins} activeId={detail} select={openCenter} home={()=>navigate(false)}
               modal={modal} develop={develop} info={info} rail={rail} activity={activity}
@@ -551,9 +554,8 @@ function Desk({ boot }) {
               quotaSettings={<QuotaSettings cfg={quotaCfg} plugins={plugins} samples={quotaSamples} modal={modal}
                 save={next=>{saveQuota(next);info("AI 额度设置已保存")}}/>}
             />}
-        </div>
-      </div>:<Paper
-        rail={rail} quick={quick} sandbox={boot.sandbox}
+        </div>:<Paper
+        zoom={zoom} quick={quick} sandbox={boot.sandbox}
         tasks={tasks} dailyIssue={dailyIssue} charging={typeof charging==="string" && charging.startsWith("plugin:") && detailPages.some(p=>"plugin:"+p.id===charging) ? charging : charging==="maa"?(maa?.active?"maa":false):charging==="audio"?(audioEnabled?"audio":false):charging==="network" ? (network?.active?"network":false) : charging && hasCharger}
         shortcuts={shortcuts}
         hasCharger={hasCharger}
@@ -575,6 +577,7 @@ function Desk({ boot }) {
         sorting={sorting}
         sort={sort}
       />}
+      </div>
       <ActivityIsland {...activity} plugins={plugins} onOpen={id=>{
         const link=rail.items.find(item=>item.plugin===id);
         if(link)link.run();else if(plugins.some(p=>p.id===id))openCenter(id);else modal("daily");

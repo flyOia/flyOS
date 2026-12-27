@@ -64,10 +64,6 @@
     color: #999ba8;
     background: #141519;
   }
-  .linear .rail button:first-child svg {
-    color: #b1a5ff;
-    margin-bottom: 35px;
-  }
 
   .linear .rail div {
     flex: 1;
@@ -274,12 +270,6 @@
     padding: 23px 0 36px;
     gap: 38px;
   }
-  .linear .rail button:first-child svg {
-    color: #41483e;
-    margin-bottom: 25px;
-    width: 31px;
-    height: 31px;
-  }
 
   .darkbody {
     padding: 0 62px;
@@ -456,9 +446,6 @@
   }
   .linear .rail button:first-child {
     margin-bottom: 21px;
-  }
-  .linear .rail button:first-child svg {
-    margin: 0;
   }
 
   .linear svg {
@@ -655,9 +642,6 @@
   .paperRoot .linear .rail { width:64px; flex:none; gap:24px; }
   .linear .rail button {width:calc(100% - 12px); height:44px; max-width:48px; white-space:nowrap; font-size:14px;}
   .linear .rail button:first-child {margin:2px 0 16px;}
-  .linear .rail button:first-child svg {
-    width:23px;height:23px;margin:0;padding:0;background:none;color:inherit;
-  }
   .linear .rail button.selected { background:#e5e8df; color:#414e3c; }
   .linear .addWidget { font-size:15px; color:#495744; background:#eef0e9; padding:9px 13px; gap:6px; }
   .linear .addWidget:hover {background:#e5e8df}
@@ -734,26 +718,6 @@ main.paperHome {
   background: #d87650;
   color: white;
   box-shadow: none;
-}
-.paperRoot .linear .rail .chargeButton {
-  color: #525f4c;
-  position: relative;
-}
-.paperRoot .linear .rail .chargeButton.selected {
-  color: #aa5033;
-  background: #f7e8df;
-}
-.paperRoot .linear .rail .chargeButton.selected:before {
-  content: "";
-  position: absolute;
-  left: -6px;
-  width: 3px;
-  height: 27px;
-  background: #be613e;
-  border-radius: 3px;
-}
-.paperRoot .linear:has(.chargePage) .rail button:nth-child(2) svg {
-  background: transparent;
 }
 .paperRoot .linear .chargePage {
   display: flex;

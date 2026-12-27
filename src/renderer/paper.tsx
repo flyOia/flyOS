@@ -35,7 +35,6 @@ import {Banner} from "./cover";
 import { pad, PluginPage } from "./widgets";
 import "./paper.css";
 import {holdSort,ordered,useDisplayOrder} from "./hold-sort";
-import {SideRail} from "./rail";
 import StationTrend from "../../packages/charger-monitor/ui/station-trend";
 function Tool({ title, run, children, cls = "",drag }: any) {
   return (
@@ -236,6 +235,15 @@ function SystemMeters({stats:s}) {
   </section>;
 }
 const scale = () => Math.min(innerWidth / 1365, innerHeight / 976);
+export function useDashboardZoom(){
+  const [zoom,setZoom]=useState(scale);
+  React.useLayoutEffect(()=>{
+    const observer=new ResizeObserver(()=>setZoom(scale()));
+    observer.observe(document.documentElement);
+    return ()=>observer.disconnect();
+  },[]);
+  return zoom;
+}
 function Charger({ version }) {
   const frame=React.useRef<HTMLIFrameElement>(null);
   useEffect(()=>{
@@ -302,7 +310,7 @@ import MaaPage from "./maa/maa-page"
 export function Paper({
   tasks, dailyIssue,
   sandbox, quick,
-  rail,
+  zoom,
   charging,
   hasCharger,
   shortcuts,
@@ -330,15 +338,7 @@ export function Paper({
   const detailTitle=detailPlugin
     ? (detailPlugin.widgets.find(w=>w.key===detailPlugin.detail)?.name || detailPlugin.name)
     : ""
-  const [zoom, setZoom] = useState(scale);
   const [version, reload] = useState(0);
-  useEffect(() => {
-    const resize = () => setZoom(scale());
-    const observer = new ResizeObserver(resize);
-    observer.observe(document.documentElement);
-    resize();
-    return () => observer.disconnect();
-  }, []);
   useEffect(() => {
     function hot(e: KeyboardEvent) {
       if (charging || panel || e.ctrlKey || e.altKey || e.metaKey || e.repeat)
@@ -352,9 +352,8 @@ export function Paper({
   return (
     <div className="paperRoot" style={{ zoom }}>
       <div className="linear">
-        <SideRail rail={rail} current={charging} home={()=>navigate(false)} settings={()=>modal("settings")}/>
         {charging ? (
-          <div className="darkbody chargePage">
+          <div key={String(charging)} className="darkbody chargePage">
             <header>
               <button onClick={() => navigate(false)} title="返回工作台">
                 <strong>flyOS</strong>

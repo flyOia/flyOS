@@ -23,3 +23,20 @@
 .ssPage .ssAudio select{height:44px;padding-left:14px}
 .ssPage .ssAudio .ssDevice svg{top:14px;right:12px}
 .ssPage .ssAudio .ssTools{margin-top:12px}
+
+/* One dashboard-scale strip persists across every view. */
+.workspace .workspaceRail .linear .rail {
+  position:relative;isolation:isolate;overflow:hidden;gap:clamp(10px,2vh,23px);
+}
+.workspace .workspaceRail .rail button {
+  width:48px;height:44px;flex:none;margin:0;padding:0;color:#62675e;
+  transition:color 150ms ease,background-color 150ms ease;
+}
+.workspace .workspaceRail .rail>button:first-child {margin:2px 0 16px}
+.workspace .workspaceRail .rail button svg {width:23px;height:23px;stroke-width:1.8;padding:0;margin:0}
+.workspace .workspaceRail .rail button.selected {background:transparent;color:#354b33}
+.workspace .workspaceRail .rail button:active {background:#586d511c}
+.workspace .workspaceRail .rail button:focus-visible {outline-offset:-2px}
+.railMarker {position:absolute;inset:0 auto auto calc(50% - 24px);pointer-events:none;z-index:-1;
+  width:48px;height:44px;border-radius:9px;background:#e1e8d9;
+  transition:transform 200ms cubic-bezier(.23,1,.32,1)}
