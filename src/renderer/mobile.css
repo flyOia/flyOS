@@ -134,3 +134,9 @@
 .mobileSettings .mobileActions {flex-wrap:wrap}
 .mobileSettings .mobileActions > div, .mobileSettings .mobileActions > bdi {min-width:0;overflow-wrap:anywhere}
 .mobileSettings .mobileCode img {max-width:100%}
+
+.mobileSettings .mobileGrants {min-width:0}
+.mobileSettings .mobileGrants summary {color:var(--accent);padding:6px 0;font-weight:600}
+.mobileSettings .mobileGrants>div {display:grid;gap:9px;min-width:0;padding:8px 0}
+.mobileSettings .mobileGrants input[type=datetime-local] {max-width:100%;display:block;padding:7px 10px;margin-top:5px;color:inherit}
+.mobileSettings .mobileGrants button {justify-self:start}

@@ -44,6 +44,9 @@ function mock(event,op,arg) {
     }
     case "wallet":return {balance:50,currency:"CNY",time:Date.now()};
     case "mobile":
+      if(arg.op==="updateDevice"){
+        devices=devices.map(d=>({...d,expiresAt:arg.expiresAt,grants:arg.grants,revision:1}));
+      }
       if(arg.op==="revoke")devices=[];
       return {running:true,origin:"https://board.example.com",port:27880,devices,issues:[],
         plugins:[{name:"充电站监控",id:"charger-monitor",actions:["reserve"],digest:"sample"}]};
@@ -116,6 +119,15 @@ async function check(){
   await wait(element(".mobileDevice"));
   await click(".pluginControls [aria-pressed=false]");
   assert.ok(await evaluate("!!document.querySelector('.rail [aria-label=手机看板与配对]')"));
+  await click(".mobileGrants summary");
+  await click(".mobileGrants input[type=checkbox]");
+  await click(".mobileGrants>div>div .mobileCheck input");
+  await click(".mobileGrants .mobileAction input");
+  await click(".mobileGrants .primary");
+  assert.equal(devices[0].expiresAt,null);
+  assert.deepEqual(devices[0].grants[0].actions,["reserve"]);
+  await click(".mobileGrants summary");
+  assert.equal(await evaluate("document.querySelector('.mobileGrants .mobileAction input').checked"),true);
   await click(".mobileDevice button");
   await click(".mobileDevice .mobileWarning");
   assert.equal(devices.length,0);

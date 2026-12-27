@@ -5,7 +5,7 @@ import {sceneKey} from "./desktop-model.mjs";
 import "./cover.css";
 
 type Crop={x:number;y:number;zoom:number};
-type Cover=Crop & {src:string;aspect:number;mobile?:Crop};
+type Cover=Crop & {src:string;aspect:number;mobile?:Crop;fullMobile?:boolean};
 const slots={home:"默认",morning:"早晨 06–12",day:"午后 12–18",night:"夜间 18–06",active:"任务进行中"};
 type Slot=keyof typeof slots;
 type Theme={scenes:Partial<Record<Slot,Cover|null>>; automatic:boolean; shared:boolean};
@@ -76,17 +76,21 @@ function geometry(pic:Cover,aspect:number){
   const h=Math.max(1,aspect/pic.aspect)*pic.zoom;
   return {w,h,left:(1-w)*pic.x,top:(1-h)*pic.y};
 }
-function forPhone(pic:Cover):Cover{return {...pic,...(pic.mobile||center)};}
+function forPhone(pic:Cover):Cover{return {...pic,...(pic.fullMobile?center:pic.mobile||center)};}
+function phoneRatio(pic:Cover){return pic.fullMobile?pic.aspect:2.5;}
 async function mobileCrop(pic:Cover) {
   const image=new Image();
   image.src=pic.src;
   await image.decode();
   const canvas=document.createElement("canvas");
-  canvas.width=1000;canvas.height=400;
+  const ratio=phoneRatio(pic);
+  const longest=pic.fullMobile?1200:1000;
+  canvas.width=Math.max(1,Math.round(longest*Math.min(1,ratio)));
+  canvas.height=Math.max(1,Math.round(longest/Math.max(1,ratio)));
   const ctx=canvas.getContext("2d")!;
-  const g=geometry(forPhone(pic),2.5);
+  const g=geometry(forPhone(pic),ratio);
   ctx.imageSmoothingQuality="high";
-  ctx.drawImage(image,g.left*1000,g.top*400,g.w*1000,g.h*400);
+  ctx.drawImage(image,g.left*canvas.width,g.top*canvas.height,g.w*canvas.width,g.h*canvas.height);
   for(const quality of [.88,.72,.55,.38]){
     const src=canvas.toDataURL("image/webp",quality);
     if(src.startsWith("data:image/webp;base64,")&&src.length<400*1024)return src;
@@ -121,7 +125,7 @@ export function ShareCover({appearance,edit}:{appearance:ReturnType<typeof useCo
       }}/>向已配对设备共享首页插画
     </label>
     <small>开启后，所有已配对设备都能看到当前插画和后续自动切换的插画。仅传送手机取景范围内的图片。</small>
-    {theme.shared&&cover&&<div className="coverSharePreview"><Photo pic={forPhone(cover)} ratio={2.5}/></div>}
+    {theme.shared&&cover&&<div className="coverSharePreview" style={{aspectRatio:phoneRatio(cover),maxWidth:300*phoneRatio(cover)}}><Photo pic={forPhone(cover)} ratio={phoneRatio(cover)}/></div>}
     {theme.shared&&!cover&&<small>未选择个人插画，手机将使用默认背景。</small>}
     {error&&<div className="mobileActions"><small role="alert">{error}</small><button onClick={retry}>重试</button></div>}
     <button disabled={!ready||busy} onClick={edit}><ImagePlus/>调整插画和手机取景</button>
@@ -141,7 +145,7 @@ async function decode(file:File):Promise<Cover>{
     ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
     const src=canvas.toDataURL("image/webp",.95);
     if(src==="data:,")throw Error();
-    return {...center,src,aspect:canvas.width/canvas.height};
+    return {...center,src,aspect:canvas.width/canvas.height,fullMobile:true};
   }finally{bitmap.close()}
 }
 const bound=(v:number)=>Math.max(0,Math.min(1,v));
@@ -165,7 +169,8 @@ export function CoverEditor({appearance,save,cancel,phone=false}:{
   const file=useRef<HTMLInputElement>(null);
   const drag=useRef<any>(null);
   const banner=document.querySelector<HTMLElement>(".darkbody .banner");
-  const ratio=mobile?2.5:banner?.clientHeight?banner.clientWidth/banner.clientHeight:1301/150;
+  const full=!!(mobile&&preview?.fullMobile);
+  const ratio=mobile?(preview?phoneRatio(preview):2.5):banner?.clientHeight?banner.clientWidth/banner.clientHeight:1301/150;
   function zoom(v:number){if(draft)set({...draft,zoom:Math.min(5,Math.max(1,v))})}
   async function read(f?:File){
     if(!f||busy)return;
@@ -191,17 +196,21 @@ export function CoverEditor({appearance,save,cancel,phone=false}:{
       </div>
       <small>任务插画优先于时段插画。没有对应图片时沿用默认背景。</small>
     </>}
+    {mobile&&source&&<label className="mobileCheck">
+      <input type="checkbox" checked={full} onChange={e=>replace({...source,fullMobile:e.target.checked})}/>
+      完整显示整幅插画，关闭后使用手动取景
+    </label>}
     <div className="coverStage" tabIndex={0} role="group" aria-label="拖动或使用方向键裁剪背景"
       onKeyDown={e=>{
-        if(!draft||!e.key.startsWith("Arrow"))return;
+        if(full||!draft||!e.key.startsWith("Arrow"))return;
         e.preventDefault();
         const step=e.shiftKey ? 0.1 : 0.015;
         set({...draft,x:bound(draft.x+step*(Number(e.key==="ArrowRight")-Number(e.key==="ArrowLeft"))),
           y:bound(draft.y+step*(Number(e.key==="ArrowDown")-Number(e.key==="ArrowUp")))});
       }}
-      onWheel={e=>{if(draft)zoom(draft.zoom*(e.deltaY>0 ? 0.93 : 1.075))}}
+      onWheel={e=>{if(draft&&!full)zoom(draft.zoom*(e.deltaY>0 ? 0.93 : 1.075))}}
       onPointerDown={e=>{
-        if(!draft||e.button!==0)return;
+        if(full||!draft||e.button!==0)return;
         const g=geometry(draft,ratio);
         const w=e.currentTarget.querySelector(".coverWindow")!.getBoundingClientRect().width;
         drag.current={x:e.clientX,y:e.clientY,pic:draft,dx:w*(g.w-1),dy:w/ratio*(g.h-1)};
@@ -212,18 +221,18 @@ export function CoverEditor({appearance,save,cancel,phone=false}:{
         set({...d.pic,x:d.dx?bound(d.pic.x-(e.clientX-d.x)/d.dx):.5,y:d.dy?bound(d.pic.y-(e.clientY-d.y)/d.dy):.5});
       }}
       onLostPointerCapture={()=>drag.current=null}>
-      <div className="coverWindow" style={{aspectRatio:ratio,maxWidth:mobile?"min(100%,95vh,875px)":undefined}}>
+      <div className="coverWindow" style={{aspectRatio:ratio,marginInline:"auto",maxWidth:mobile?"min(100%, "+38*ratio+"vh, "+350*ratio+"px)":undefined}}>
         {preview?<Photo pic={preview} ratio={ratio}/>:<Drawing mobile={mobile}/>}
       </div>
     </div>
-    <div className="coverScale">
+    {!full&&<div className="coverScale">
       <button aria-label="缩小" disabled={!draft} onClick={()=>zoom(draft.zoom-.1)}><ZoomOut/></button>
       <input aria-label="背景缩放" type="range" min="1" max="5" step=".01" disabled={!draft} value={draft?.zoom||1} onChange={e=>zoom(+e.target.value)}/>
       <button aria-label="放大" disabled={!draft} onClick={()=>zoom(draft.zoom+.1)}><ZoomIn/></button>
       <output>{Math.round((draft?.zoom||1)*100)}%</output>
       <button disabled={!draft} onClick={()=>set({...draft!,...center})}>重新居中</button>
-    </div>
-    <small>{draft?"拖动图片调整位置，滚轮缩放。电脑和手机分别保存取景。":"选择图片或将图片拖到此处。"}{mobile&&!theme.shared&&" 在手机看板设置中开启共享后可见。"}</small>
+    </div>}
+    <small>{full?"共享时手机将看到完整画面，不受电脑取景限制。":draft?"拖动图片调整位置，滚轮缩放。电脑和手机分别保存取景。":"选择图片或将图片拖到此处。"}{mobile&&!theme.shared&&" 在手机看板设置中开启共享后可见。"}</small>
     {error&&<small role="alert">{error}</small>}
     <div className="coverActions">
       <button disabled={busy} onClick={()=>file.current?.click()}><ImagePlus/>选择图片</button>

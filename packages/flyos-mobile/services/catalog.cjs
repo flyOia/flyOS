@@ -109,7 +109,7 @@ function createCatalog(sampleFor, handlers, cover) {
     }
     const art = cover?.();
     const unavailable = device.grants.length - plugins.length;
-    return { device: { id: device.id, name: device.name }, plugins,
+    return { device: { id: device.id, name: device.name, expiresAt:device.expiresAt, revision:device.revision || 0 }, plugins,
       ...(art ? { cover: art.url } : {}), ...(unavailable ? { unavailable } : {}) };
   }
 

@@ -108,6 +108,7 @@ function createClient(view, request = api, listen = () => new EventSource("/api/
       const snapshot = await request(pair ? "pair" : "state", pair);
       if (generation !== current) return;
       view.render(snapshot);
+      let revision = snapshot.device?.revision;
       stream = listen();
       function heartbeat() {
         if (generation !== current) return;
@@ -120,7 +121,13 @@ function createClient(view, request = api, listen = () => new EventSource("/api/
         if (generation !== current) return;
         heartbeat();
         try {
-          view.render(JSON.parse(event.data));
+          const next = JSON.parse(event.data);
+          view.render(next);
+          if (revision !== next.device?.revision) {
+            revision = next.device?.revision;
+            // Renew the browser credential after a desktop extension, without replaying any action.
+            void request("state").catch(() => { if (generation === current) offline(); });
+          }
         } catch {
           offline();
           return;
@@ -444,13 +451,14 @@ function mount() {
     $("landscape").toggleAttribute("hidden", tab !== "home" || !cover.hidden);
     $("unavailable").hidden = !state.unavailable || !!detail;
     $("unavailable").textContent = state.unavailable
-      ? state.unavailable + " 个已授权插件暂停共享。请检查电脑上的启用状态或重新配对授权。" : "";
+      ? state.unavailable + " 个已授权插件暂停共享。请在电脑上检查插件状态和设备权限。" : "";
     $("title").textContent = detail?.name || { home: "今日看板", plugins: "全部插件", device: "本机授权" }[tab];
     $("subtitle").textContent = tab === "home"
       ? new Date().toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "long" })
       : (tab === "device" ? "当前设备" : "已授权 " + plugins.length + " 个插件");
     $("device").hidden = tab !== "device";
     $("name").textContent = device.name;
+    $("expiry").textContent = device.expiresAt === null ? "长期有效" : "有效期至 " + new Date(device.expiresAt).toLocaleString("zh-CN");
     $("empty").hidden = tab === "device" || !!plugins.length;
 
     const visible = detail ? [detail] : tab === "device" ? [] : plugins;

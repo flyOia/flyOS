@@ -74,16 +74,17 @@
               d="M26 23q5 0 7 4 2-6 8-6m7-9q4 0 6 3 1-4 5-4" />
           </svg>
         </div>
-        <img id="cover" width="1000" height="400" alt="" hidden referrerpolicy="no-referrer" />
+        <img id="cover" alt="" hidden referrerpolicy="no-referrer" />
         <p id="unavailable" role="status" hidden></p>
         <div id="cards"></div>
         <section id="empty" class="surface" hidden>
           <svg class="icon" aria-hidden="true"><use href="#stack" /></svg>
           <h2>还没有可显示的插件</h2>
-          <p>在电脑上启用已授权的插件。添加新插件或更新插件后，请重新扫码配对。</p>
+          <p>在电脑上启用已授权的插件。可在电脑的「已配对设备」里调整权限。</p>
         </section>
         <section id="device" class="surface" hidden>
           <h2 id="name"></h2>
+          <p id="expiry"></p>
           <p>退出后，这台手机需要重新扫描电脑上的二维码才能访问看板。</p>
           <button id="logout">退出登录</button>
         </section>
