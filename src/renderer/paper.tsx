@@ -285,16 +285,16 @@ function Charger({ version }) {
   );
 }
 function ChargingStation({sample,version,sandbox}) {
-  const [manage,setManage] = useState(false);
+  // The sandbox must never connect to a user's live station service.
+  if (!sandbox) return <Charger version={version}/>;
   const data = sample?.widgets?.availability ?? sample;
   return <>
     <div className="stationActions">
       <button onClick={()=>(window as any).fly.call("refresh","charger-monitor")}><RefreshCw/>刷新空位</button>
-      {!sandbox&&<button onClick={()=>setManage(!manage)}><Settings/>{manage?"返回趋势和排队":"管理关注站点"}</button>}
     </div>
-    {manage?<Charger version={version}/>:<div className="snapshotPage">
+    <div className="snapshotPage">
       {Array.isArray(data?.items)?<StationTrend data={data}/>:<small>{data?.error?"充电站数据读取失败，请检查配置。":"正在读取站点…"} </small>}
-    </div>}
+    </div>
   </>;
 }
 import {Network} from "./optional"

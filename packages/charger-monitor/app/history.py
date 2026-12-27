@@ -148,7 +148,7 @@ def query(hours=24, keys=None):
             "name": g["name"] or g["key"],
             "site": g["site"] or "",
             "points": _downsample(pts, MAX_POINTS),
-            "forecast": forecasts.get(s["key"]),
+            "forecast": forecasts.get(g["key"]),
             "last": vals[-1] if vals else None,
             "min": min(vals) if vals else None,
             "max": max(vals) if vals else None,
