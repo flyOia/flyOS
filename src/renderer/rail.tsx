@@ -7,7 +7,7 @@ import {holdSort,ordered,useDisplayOrder} from "./hold-sort";
 import {railOrder} from "./desktop-model.mjs";
 import "./rail.css";
 
-export type RailPage = boolean | "maa" | "network" | "audio" | "mobile" | "plugins" | "developer" | `plugin:${string}`;
+export type RailPage = boolean | "maa" | "network" | "audio" | "mobile" | "month" | "daily" | "plugins" | "developer" | `plugin:${string}`;
 type Entry = {
   id: string; title: string; Icon: typeof Zap; available?: boolean; optional?: boolean;
   page?: RailPage; style?: string; plugin?: string; run: () => void;
@@ -50,8 +50,8 @@ export function useRail({plugins,quick,navigate,modal,settings}: Context) {
     ...plugins.map(pluginEntry),
     {id:"search",title:"搜索应用",Icon:Search,available:quick,plugin:":quick",run:()=>modal("search")},
     {id:"plugins",title:"插件管理",Icon:Blocks,page:"plugins",run:()=>modal("plugins")},
-    {id:"daily",title:"每日任务",Icon:CalendarClock,run:()=>modal("daily")},
-    {id:"month",title:"查看月历",Icon:CalendarDays,run:()=>modal("month")},
+    {id:"daily",title:"每日任务",Icon:CalendarClock,page:"daily",run:()=>modal("daily")},
+    {id:"month",title:"本月日历",Icon:CalendarDays,page:"month",run:()=>modal("month")},
     {id:"developer",title:"开发者中心",Icon:CodeXml,page:"developer",run:()=>modal("developer")},
   ];
   const ids = railOrder(order,catalog);

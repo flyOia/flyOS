@@ -38,7 +38,8 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { Calendar, Plugin } from "./widgets";
+import { AgendaCenter } from "./agenda";
+import { Plugin } from "./widgets";
 import { Paper, useDashboardZoom } from "./paper";
 import {usePointerScroll} from "./scroll";
 import "./style.css";
@@ -80,7 +81,7 @@ function Desk({ boot }) {
     [url, setUrl] = useState(""),
     [name, setName] = useState(""),
     [sorting, sort] = useState(false);
-  const [workspace,setWorkspace]=useState<""|"plugins"|"developer">("");
+  const [workspace,setWorkspace]=useState<""|"plugins"|"developer"|"month"|"daily">("");
   const [detail,setDetail]=useState("");
   const [fromCenter,remember]=useState(false);
   const [quick,setQuick]=useState(()=>localStorage.getItem("flyos.quick")!=="off");
@@ -230,6 +231,10 @@ function Desk({ boot }) {
     info("已移除 · Ctrl + Z 撤销");
   }
   function modal(p, t?: Entry) {
+    if(p==="daily"||p==="month"){
+      open(""); sort(false); setCharging(false); setDetail(""); setWorkspace(p);
+      return;
+    }
     if(p==="plugins")return openCenter();
     if(p==="developer")return develop();
     if(p==="quota")return openCenter("ai-quota");
@@ -521,7 +526,46 @@ function Desk({ boot }) {
       <button disabled={i===apps.length-1} aria-label={"下移 "+item.name} onClick={()=>reorder(i,i+1)}><ArrowDown/></button>
     </div>)}
   </div>;
-  const current:RailPage=workspace==="developer"?"developer":detail==="flyos-mobile"?"mobile":
+  const automaticTasks=(
+    <>
+      <small>按本机时间每天启动一次。看板隐藏到托盘后仍会运行，退出或休眠期间错过的任务不会补跑。</small>
+      {dailyIssue ? (
+        <>
+          <p role="alert">{dailyIssue}</p>
+          <button onClick={async()=>{await call("dailyRetry");info("已重新读取每日任务")}}>
+            <RefreshCw/>重新读取每日任务
+          </button>
+        </>
+      ) : (
+        <>
+          <button onClick={async()=>{const path=await call("dailyPick");if(path)setFile(path)}}>
+            <FolderOpen/>选择程序或脚本
+          </button>
+          {file && <small>{file}</small>}
+          <input type="time" aria-label="每日启动时间" value={at} onChange={e=>setAt(e.target.value)}/>
+          <button disabled={!file||!at} className="primary" onClick={async()=>{
+            await call("dailyEdit",{op:"add",target:file,at});setFile("");info("已添加每日任务");
+          }}><Plus/>添加每日任务</button>
+          {!tasks.length && <small>暂无任务</small>}
+        </>
+      )}
+      {dailyIssue&&tasks.length>0&&<small>下方为上次成功读取的配置，恢复前暂停调度和编辑。</small>}
+      {tasks.length>1&&<small>长按任务名称拖动排序，仅调整显示顺序。</small>}
+      {ordered(tasks,taskOrder,t=>t.id).map(t=><section {...holdSort(t.id,"y",saveTaskOrder)} key={t.id} className="dailyTask">
+        <strong>{t.target.split(/[\\/]/).pop()}</strong>
+        <small>{t.target}</small>
+        <div className="line" data-no-sort>
+          <input type="time" disabled={!!dailyIssue} aria-label="调整时间" value={t.at} onChange={e=>{
+            if(e.target.value)call("dailyEdit",{op:"time",id:t.id,at:e.target.value})
+          }}/>
+          <button disabled={!!dailyIssue} onClick={()=>call("dailyEdit",{op:"toggle",id:t.id})}>{t.enabled?"暂停":"启用"}</button>
+          <button title="删除任务" disabled={!!dailyIssue} onClick={()=>call("dailyEdit",{op:"delete",id:t.id})}><Trash2/></button>
+        </div>
+        <small>{t.enabled?"每日 "+t.at:"已暂停"}{t.last?" · "+t.last+" "+t.status:""}</small>
+      </section>)}
+    </>
+  );
+  const current:RailPage=workspace==="month"||workspace==="daily"?workspace:workspace==="developer"?"developer":detail==="flyos-mobile"?"mobile":
     detail&&rail.items.some(r=>r.plugin===detail&&r.optional)?`plugin:${detail}`:"plugins";
   return (
     <main
@@ -542,7 +586,11 @@ function Desk({ boot }) {
           <SideRail rail={rail} current={workspace?current:charging} home={()=>navigate(false)} settings={()=>modal("settings")}/>
         </div></div>
         {workspace?<div className="workspaceContent">
-          {workspace==="developer"?<DeveloperCenter initialId={detail||undefined} onBack={back}/>:
+          {workspace==="month"||workspace==="daily"?
+            <AgendaCenter page={workspace} now={now} tasks={tasks} dailyIssue={dailyIssue}
+              homework={plugins.some(p=>p.id==="homework"&&p.active)?samples.homework:null}
+              openPage={modal} home={()=>navigate(false)} automation={automaticTasks}/>:
+            workspace==="developer"?<DeveloperCenter initialId={detail||undefined} onBack={back}/>:
             <PluginCenter plugins={plugins} activeId={detail} select={openCenter} home={()=>navigate(false)}
               modal={modal} develop={develop} info={info} rail={rail} activity={activity}
               errors={errors} approvalIssue={approvalIssue} pluginRoot={boot.pluginRoot} quick={quick} toggleQuick={toggleQuick}
@@ -598,11 +646,6 @@ function Desk({ boot }) {
             </header>
             {panel==="rail" && <RailSettings rail={rail} done={()=>workspace?open(""):modal("settings")}/>}
             {panel === "addQuick" && quickActions}
-            {panel === "month" && (
-              <div className="paperMonth">
-                <Calendar now={now} />
-              </div>
-            )}
             {["library", "search"].includes(panel) && (
               <input
                 autoFocus
@@ -679,45 +722,6 @@ function Desk({ boot }) {
                   <LayoutGrid />
                   返回小组件
                 </button>
-              </>
-            )}
-            {panel === "daily" && (
-              <>
-                <small>按本机时间每天启动一次。看板隐藏到托盘后仍会运行，退出或休眠期间错过的任务不会补跑。</small>
-                {dailyIssue ? (
-                  <>
-                    <p role="alert">{dailyIssue}</p>
-                    <button onClick={async()=>{await call("dailyRetry");info("已重新读取每日任务")}}>
-                      <RefreshCw/>重新读取每日任务
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <button onClick={async()=>{const path=await call("dailyPick");if(path)setFile(path)}}>
-                      <FolderOpen/>选择程序或脚本
-                    </button>
-                    {file && <small>{file}</small>}
-                    <input type="time" aria-label="每日启动时间" value={at} onChange={e=>setAt(e.target.value)}/>
-                    <button disabled={!file||!at} className="primary" onClick={async()=>{
-                      await call("dailyEdit",{op:"add",target:file,at});setFile("");info("已添加每日任务");
-                    }}><Plus/>添加每日任务</button>
-                    {!tasks.length && <small>暂无任务</small>}
-                  </>
-                )}
-                {dailyIssue&&tasks.length>0&&<small>下方为上次成功读取的配置，恢复前暂停调度和编辑。</small>}
-                {tasks.length>1&&<small>长按任务名称拖动排序，仅调整显示顺序。</small>}
-                {ordered(tasks,taskOrder,t=>t.id).map(t=><section {...holdSort(t.id,"y",saveTaskOrder)} key={t.id} className="dailyTask">
-                  <strong>{t.target.split(/[\\/]/).pop()}</strong>
-                  <small>{t.target}</small>
-                  <div className="line" data-no-sort>
-                    <input type="time" disabled={!!dailyIssue} aria-label="调整时间" value={t.at} onChange={e=>{
-                      if(e.target.value)call("dailyEdit",{op:"time",id:t.id,at:e.target.value})
-                    }}/>
-                    <button disabled={!!dailyIssue} onClick={()=>call("dailyEdit",{op:"toggle",id:t.id})}>{t.enabled?"暂停":"启用"}</button>
-                    <button title="删除任务" disabled={!!dailyIssue} onClick={()=>call("dailyEdit",{op:"delete",id:t.id})}><Trash2/></button>
-                  </div>
-                  <small>{t.enabled?"每日 "+t.at:"已暂停"}{t.last?" · "+t.last+" "+t.status:""}</small>
-                </section>)}
               </>
             )}
             {panel === "settings" && (

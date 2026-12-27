@@ -4,6 +4,8 @@
   "LICENSE",
   "assets/qrcode-generator-LICENSE.txt",
   "scripts/notify.py",
+  "src/main/agenda.cjs",
+  "src/main/agenda-model.mjs",
   "src/main/alert-preload.cjs",
   "src/main/alert.html",
   "src/main/alerts.cjs",

@@ -25,7 +25,12 @@ function decode(bytes) {
 }
 
 function createDailyStore(home, io = fs) {
-  const file = path.join(home, "daily.json"), temp = file + ".tmp";
+  return createListStore(home,"daily.json",decode,io);
+}
+
+// One writer per list. Verify the original bytes again before committing.
+function createListStore(home, name, decode, io = fs) {
+  const file = path.join(home, name), temp = file + ".tmp";
   let original, first = true;
   function read() {
     const stat = io.lstatSync(file, {throwIfNoEntry:false});
@@ -76,4 +81,4 @@ function createDailyStore(home, io = fs) {
   return {load,save,verify};
 }
 
-module.exports = {createDailyStore,validTime,temporary:error=>transient.has(error?.code)};
+module.exports = {createDailyStore,createListStore,validTime,temporary:error=>transient.has(error?.code)};
