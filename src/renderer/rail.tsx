@@ -30,10 +30,10 @@ export function useRail({plugins,quick,navigate,modal,settings}: Context) {
     // while disabled. They are also used by previously saved order and pins.
     switch (p.id) {
       case "charger-monitor":
-        if (p.sidebar || !p.active) return page("charger","充电站监控",Zap,true,"chargeButton");
+        if (p.sidebar || !p.active) return page("charger","充电站监控",Zap,true);
         break;
       case "flclash":
-        if (p.network || !p.active) return page("network","FlClash 网络看板",Globe,"network","flRail");
+        if (p.network || !p.active) return page("network","FlClash 网络看板",Globe,"network");
         break;
       case "maa": return page("maa","MAA · 明日方舟",Gamepad2,"maa");
       case "soundswitch":
@@ -79,8 +79,33 @@ type Rail = ReturnType<typeof useRail>;
 export function SideRail({rail,current,home,settings}: {
   rail: Rail; current: RailPage; home: () => void; settings: () => void;
 }) {
-  return <div className="rail">
-    <button title="小组件首页" aria-label="小组件首页" className={!current?"selected":""} onClick={home}>
+  const root=React.useRef<HTMLDivElement>(null);
+  const marker=React.useRef<HTMLSpanElement>(null);
+  const ids=rail.visible.map(v=>v.id).join(",");
+  React.useLayoutEffect(()=>{
+    const host=root.current!, cursor=marker.current!;
+    const nav=host.querySelector("nav")!;
+    const active=host.querySelector<HTMLButtonElement>('[aria-current="page"]');
+    const position=(instant=false)=>{
+      if(!active){cursor.hidden=true;return;}
+      const box=host.getBoundingClientRect(), item=active.getBoundingClientRect();
+      const clip=nav.getBoundingClientRect();
+      const visible=!nav.contains(active)||(item.top>=clip.top-1&&item.bottom<=clip.bottom+1);
+      if(instant||cursor.hidden)cursor.style.transition="none";
+      cursor.hidden=!visible;
+      cursor.style.transform="translateY("+((item.top-box.top)*host.offsetHeight/box.height)+"px)";
+      if(cursor.style.transition){void cursor.offsetHeight;cursor.style.removeProperty("transition")}
+    };
+    position();
+    const sync=()=>position(true);
+    nav.addEventListener("scroll",sync,{passive:true});
+    const observer=new ResizeObserver(()=>position());
+    observer.observe(host);
+    observer.observe(nav);
+    return ()=>{nav.removeEventListener("scroll",sync);observer.disconnect()};
+  },[current,ids]);
+  return <div className="rail" ref={root}>
+    <button aria-current={!current?"page":undefined} title="小组件首页" aria-label="小组件首页" className={!current?"selected":""} onClick={home}>
       <LayoutGrid/>
     </button>
     <nav className="railEntries" aria-label="侧边栏">
@@ -91,6 +116,7 @@ export function SideRail({rail,current,home,settings}: {
           {...holdSort(id,"y",rail.reorder,"rail")} onClick={run}><Icon/></button>)}
     </nav>
     <button aria-label="设置" title="设置" onClick={settings}><Settings/></button>
+    <span ref={marker} className="railMarker" aria-hidden="true"/>
   </div>;
 }
 

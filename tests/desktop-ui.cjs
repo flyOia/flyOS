@@ -35,6 +35,7 @@ function mock(event,op,arg) {
   actions.push({op,arg});
   switch(op){
     case "init": return boot;
+    case "developer":return {items:[],sandbox:true,updating:false};
     case "stats": return {cpu:[0,0],free:10,ram:100};
     case "activity":return runs;
     case "maaPolicy":{
@@ -106,6 +107,40 @@ async function check(){
   const body=()=>evaluate("document.body.innerText");
   const width=()=>evaluate("document.querySelector('.pluginShelf').scrollWidth - document.querySelector('.pluginShelf').clientWidth");
   await win.loadFile(path.join(built,"index.html"));
+  await wait(element(".rail"));
+  const railPositions=()=>evaluate(`Array.from(document.querySelectorAll(".rail button"),b=>{
+    const r=b.getBoundingClientRect(),svg=b.querySelector("svg").getBoundingClientRect();
+    return [b.ariaLabel,...[r.x,r.y,r.width,r.height,svg.width,svg.height].map(Math.round)];
+  })`);
+  await evaluate("window.testRail=document.querySelector('.rail'); true");
+  const initial=await railPositions();
+  for (const page of ["FlClash 网络看板","插件管理","开发者中心","小组件首页"]){
+    await named(page);
+    assert.equal(await evaluate("window.testRail===document.querySelector('.rail')"),true,page);
+    assert.deepEqual(await railPositions(),initial,page);
+    assert.equal(await evaluate("document.querySelector('.rail [aria-current=page]')?.ariaLabel"),page);
+  }
+  assert.equal(new Set(initial.map(row=>row.at(-1))).size,1,JSON.stringify(initial));
+  await delay(250);
+  const aligned=await evaluate(`(()=>{
+    const marker=document.querySelector(".railMarker").getBoundingClientRect();
+    const selected=document.querySelector(".rail [aria-current=page]").getBoundingClientRect();
+    return Math.abs(marker.top-selected.top)<1 && Math.abs(marker.left-selected.left)<1;
+  })()`);
+  assert.ok(aligned,"选中背景应和入口对齐");
+  assert.ok(await evaluate(`(()=>{
+    const parent=document.createElement("div");
+    parent.style.cssText="height:50px;width:100px;overflow:auto";
+    parent.innerHTML='<nav style="width:80px;height:28px;overflow-x:auto;overflow-y:hidden"><span style="display:block;width:600px">标签</span></nav><div style="height:200px"></div>';
+    document.querySelector(".paperHome").append(parent);
+    const bar=parent.firstChild;
+    const wheel=deltaY=>bar.firstChild.dispatchEvent(new WheelEvent("wheel",{bubbles:true,cancelable:true,deltaY}));
+    wheel(55);
+    const forward=bar.scrollLeft;
+    wheel(-17);
+    const ok=forward>0&&bar.scrollLeft<forward&&!parent.scrollTop&&getComputedStyle(bar).scrollbarWidth==="none";
+    parent.remove();return ok;
+  })()`));
   await named("插件管理");
   await wait(element(".pluginCard"));
   assert.equal(await evaluate("document.querySelectorAll('.pluginCard').length"),plugins.length+1);

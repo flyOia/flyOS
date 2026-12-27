@@ -1,12 +1,7 @@
 .workspace {width:100%; height:100%; display:flex; min-height:0;}
 .workspace .paperRoot.workspaceRail {flex:none; width:64px;}
 .workspace .workspaceContent {min-width:0; flex:1; height:100%; overflow:auto;}
-.workspace .workspaceRail .linear {background:#f8f8f3}
-.workspace .workspaceRail .linear .rail {padding:16px 0; width:100%;gap:clamp(8px,1.5vh,18px)}
-.workspace .workspaceRail .linear .rail .railEntries {gap:clamp(6px,1.3vh,16px)}
-.workspace .workspaceRail .linear .rail button {height:40px;}
-.workspace .workspaceRail .linear svg {width:21px;height:21px}
-.workspace .workspaceRail .linear .rail button:first-child {margin-bottom:0}
+.workspace>.paperRoot:not(.workspaceRail) {min-width:0;flex:1}
 .pluginShelf {height:100%;overflow:auto;scrollbar-width:thin;line-height:1.55;background:#faf9f4;container-type:inline-size}
 .pluginWrap {max-width:1280px;margin:auto;padding:20px clamp(18px,4cqw,58px) 42px}
 .pluginShelf :is(h1,h2,h3,p,dl,dd) {margin:0}

@@ -1,0 +1,29 @@
+import {useEffect} from "react";
+
+// Leave vertical scrolling and touchpad inertia to Chromium. Only translate a
+// vertical wheel gesture if its innermost scroll surface is horizontal.
+export function usePointerScroll(){
+  useEffect(()=>{
+    const wheel=(event:WheelEvent)=>{
+      if(event.defaultPrevented||event.ctrlKey||event.metaKey||event.shiftKey||
+        !event.deltaY||Math.abs(event.deltaX)>=Math.abs(event.deltaY))return;
+      for(const el of event.composedPath()){
+        if(!(el instanceof HTMLElement))continue;
+        if(el.matches("select,input[type=range],.coverStage"))return;
+        const vertical=el.scrollHeight>el.clientHeight+1;
+        const horizontal=el.scrollWidth>el.clientWidth+1;
+        if(!vertical&&!horizontal)continue;
+        const css=getComputedStyle(el);
+        if(vertical&&/auto|scroll/.test(css.overflowY))return;
+        if(!horizontal||!/auto|scroll/.test(css.overflowX))continue;
+        if(!event.cancelable)return;
+        event.preventDefault();
+        const unit=event.deltaMode===1?16:event.deltaMode===2?el.clientWidth:1;
+        el.scrollBy({left:event.deltaY*unit,behavior:"instant"});
+        return;
+      }
+    };
+    document.addEventListener("wheel",wheel,{passive:false});
+    return ()=>document.removeEventListener("wheel",wheel);
+  },[]);
+}
