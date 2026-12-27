@@ -6,7 +6,7 @@ import "./mobile.css";
 type Grant = { id: string; digest: string; actions: string[] };
 type Plugin = Grant & { name: string };
 type Device = {
-  id: string; name: string; createdAt: number; expiresAt: number; grants: Grant[];
+  id: string; name: string; createdAt: number; expiresAt: number | null; grants: Grant[]; revision: number;
 };
 type Status = {
   origin: string; port: number; running: boolean; error?: string; issues: string[];
@@ -17,11 +17,12 @@ type Request =
   | { op: "status" | "cancel" }
   | { op: "configure"; origin: string; port: number }
   | { op: "pair"; grants: Grant[] }
+  | { op: "updateDevice"; id: string; grants: Grant[]; expiresAt:number|null; revision:number }
   | { op: "revoke"; id: string };
 type Controls = { status: Status; busy: boolean; send: (arg: Request) => void };
 
 const formatDate = new Intl.DateTimeFormat("zh-CN", {
-  month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
+  year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
 });
 
 function actionName(action: string) {
@@ -35,7 +36,7 @@ function permissions(grants: Grant[], plugins: Plugin[]) {
   return grants.map(({ id, digest, actions }) => {
     const plugin = plugins.find(p => p.id === id);
     if (!plugin) return id + "（暂不可用）";
-    if (plugin.digest !== digest) return plugin.name + "（已更新，需重新配对）";
+    if (plugin.digest !== digest) return plugin.name + "（已更新，请重新选择）";
     return plugin.name + "（" + (actions.length ? actions.map(actionName).join("、") : "只读") + "）";
   }).join("、");
 }
@@ -77,17 +78,17 @@ function Configuration({ status, busy, send, cancel, sandbox }: Controls & { can
   );
 }
 
-function NewPairing({ status: { plugins }, busy, send }: Controls) {
-  const [selection, select] = useState<Grant[]>(() => plugins.map(({ id, digest }) => ({ id, digest, actions: [] })));
+function activeGrants(plugins:Plugin[],selection:Grant[]) {
   // A new version of a plugin needs explicit selection, even if its ID is unchanged.
-  const grants = plugins.flatMap(({ id, digest, actions }) => {
+  return plugins.flatMap(({ id, digest, actions }) => {
     const current = selection.find(p => p.id === id && p.digest === digest);
     return current ? [{ id, digest, actions: current.actions.filter(a => actions.includes(a)) }] : [];
   });
-  return <>
-    <h3>配对新设备</h3>
-    <small>选择手机可以查看的插件。远程操作需要单独勾选。</small>
-    {plugins.map(({ id, digest, name, actions }) => {
+}
+function GrantFields({plugins,busy,grants,select}:{
+  plugins:Plugin[];busy:boolean;grants:Grant[];select:(value:Grant[])=>void;
+}) {
+  return <>{plugins.map(({ id, digest, name, actions }) => {
       const grant = grants.find(p => p.id === id);
       const others = grants.filter(p => p.id !== id);
       return <div key={id}>
@@ -105,7 +106,16 @@ function NewPairing({ status: { plugins }, busy, send }: Controls) {
           </label>
         ))}
       </div>;
-    })}
+    })}</>;
+}
+
+function NewPairing({ status: { plugins }, busy, send }: Controls) {
+  const [selection, select] = useState<Grant[]>(() => plugins.map(({ id, digest }) => ({ id, digest, actions: [] })));
+  const grants = activeGrants(plugins,selection);
+  return <>
+    <h3>配对新设备</h3>
+    <small>仅对新二维码生效。设备默认授权 30 天，已配对的手机请在下方单独设置。</small>
+    <GrantFields {...{plugins,busy,grants,select}}/>
     <button className="primary" disabled={busy || !grants.length} onClick={() => send({ op: "pair", grants })}>
       <QrCode/>生成一次性二维码
     </button>
@@ -131,6 +141,37 @@ function PairingCode({ status, busy, send, now }: Controls & { now: number }) {
   </div>;
 }
 
+function localDate(t:number) {
+  return new Date(t-new Date(t).getTimezoneOffset()*60000).toISOString().slice(0,16);
+}
+function DeviceEditor({device,plugins,busy,send}:{device:Device;plugins:Plugin[];busy:boolean;send:Controls["send"]}){
+  const [selection,select]=useState(device.grants);
+  const [permanent,longTerm]=useState(device.expiresAt===null);
+  const [date,change]=useState(()=>localDate(device.expiresAt??Date.now()+30*86400000));
+  const grants=activeGrants(plugins,selection);
+  const expiresAt=permanent?null:device.expiresAt&&date===localDate(device.expiresAt)?device.expiresAt:Date.parse(date);
+  const invalid=!permanent&&(!Number.isFinite(expiresAt)||expiresAt<=Date.now());
+  const [saved,mark]=useState(false);
+  return <details className="mobileGrants">
+    <summary>编辑设备权限</summary>
+    <div>
+      <label className="mobileCheck"><input type="checkbox" disabled={busy} checked={permanent}
+        onChange={e=>longTerm(e.target.checked)}/>长期有效，直到手动撤销</label>
+      {!permanent&&<label>到期时间（电脑本地时间）
+        <input type="datetime-local" disabled={busy} value={date} onChange={e=>change(e.target.value)}/></label>}
+      {invalid&&<small role="alert">请选择将来的到期时间</small>}
+      <GrantFields {...{plugins,busy,grants,select}}/>
+      {selection.length!==grants.length&&<small>当前不可用或已换版的插件不会保留旧授权，请核对后保存。</small>}
+      {!grants.length&&<small>保存后该手机将看不到任何插件。</small>}
+      <button className="primary" disabled={busy||invalid} onClick={()=>{
+        mark(true);
+        send({op:"updateDevice", id:device.id, revision:device.revision, expiresAt, grants});
+      }}>保存权限</button>
+      {saved&&busy&&<small role="status">正在保存…</small>}
+    </div>
+  </details>;
+}
+
 function Devices({ status: { devices, plugins }, busy, send }: Controls) {
   const [revoking, select] = useState("");
   return <section>
@@ -144,8 +185,9 @@ function Devices({ status: { devices, plugins }, busy, send }: Controls) {
             {device.id === revoking ? "取消" : "撤销"}
           </button>
         </div>
-        <small>{formatDate.format(device.createdAt)} 配对 · {formatDate.format(device.expiresAt)} 到期</small>
-        <small>{permissions(device.grants, plugins)}</small>
+        <small>{formatDate.format(device.createdAt)} 配对 · {device.expiresAt===null?"长期有效":formatDate.format(device.expiresAt)+" 到期"}</small>
+        <small>{permissions(device.grants, plugins)||"未共享插件"}</small>
+        <DeviceEditor key={device.revision} {...{device,plugins,busy,send}}/>
         {device.id === revoking && <button className="mobileWarning" disabled={busy}
           onClick={() => send({ op: "revoke", id: device.id })}>确认撤销并断开设备</button>}
       </div>
@@ -156,6 +198,7 @@ function Devices({ status: { devices, plugins }, busy, send }: Controls) {
 export function MobileSettings({ now, sandbox, children }: { now: number; sandbox:boolean; children:React.ReactNode }) {
   const [status, setStatus] = useState<Status>();
   const [editing, edit] = useState(false);
+  const [savedId,savedDevice] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [connectionError, setConnectionError] = useState("");
@@ -166,6 +209,7 @@ export function MobileSettings({ now, sandbox, children }: { now: number; sandbo
     if (pending.current && (poll || pending.current.op !== "status")) return;
     pending.current = arg;
     if (!poll) {
+      savedDevice("");
       setBusy(true);
       setError("");
     }
@@ -175,6 +219,7 @@ export function MobileSettings({ now, sandbox, children }: { now: number; sandbo
       setStatus(next);
       setConnectionError("");
       if (arg.op === "configure") edit(false);
+      if (arg.op === "updateDevice") savedDevice(arg.id);
     } catch (err) {
       if (pending.current !== arg) return;
       const message = err instanceof Error
@@ -232,6 +277,7 @@ export function MobileSettings({ now, sandbox, children }: { now: number; sandbo
             ? <small>尚无可共享的数据。请到插件管理启用支持手机看板的插件，如 AI 额度或学习通作业。</small>
             : !editing && <NewPairing {...controls}/>}
       </section>}
+      {savedId&&status.devices.some(d=>d.id===savedId)&&<small className="mobileOnline" role="status">设备权限已保存</small>}
       <Devices {...controls}/>
     </>}
   </div>;

@@ -18,7 +18,7 @@ function createEvents(catalog) {
     if (!client) return;
     if (res.destroyed || res.writableEnded) return forget(res);
     const { device } = client;
-    if (device.expiresAt <= Date.now()) return disconnect(device.id, "expired");
+    if (device.expiresAt !== null && device.expiresAt <= Date.now()) return disconnect(device.id, "expired");
     if (client.drain) return;
     if (res.writableNeedDrain) {
       // One callback per slow connection, no queued snapshots. Re-read the
@@ -63,7 +63,14 @@ function createEvents(catalog) {
     send(res, "state");
   }
 
-  return { open, publish, disconnect };
+  function update(device) {
+    for (const [res, client] of clients) {
+      if (client.device.id !== device.id) continue;
+      client.device = device;
+      send(res,"state");
+    }
+  }
+  return { open, publish, disconnect, update };
 }
 
 function createMobile({ directory, sampleFor, refresh, handlers = new Map(), cover, sandbox = false }) {
@@ -141,6 +148,11 @@ function createMobile({ directory, sampleFor, refresh, handlers = new Map(), cov
         if (!server?.listening) throw Error("请先启动手机看板服务");
         devices.issue(catalog.authorize(arg.grants));
         break;
+      case "updateDevice": {
+        const grants = Array.isArray(arg.grants) && !arg.grants.length ? [] : catalog.authorize(arg.grants);
+        events.update(devices.update(arg.id, grants, arg.expiresAt, arg.revision));
+        break;
+      }
       case "cancel": devices.cancel(); break;
       case "revoke": revoke(arg.id); break;
       default: throw Error("未知的手机看板操作");

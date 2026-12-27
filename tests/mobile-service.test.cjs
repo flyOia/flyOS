@@ -801,3 +801,74 @@ test("HTTPS 延迟退出响应到重新配对之后，旧会话失效且新 Cook
   assert.equal((await request("/api/state", null, oldCookie)).status, 401);
   assert.equal(status().devices.length, 1);
 });
+
+test("已配对设备即时变更操作和到期日，不更换二维码或丢失防重记录",async t=>{
+  const charger=read(path.join(root,"packages/charger-monitor"));
+  let calls=0;
+  const {bridge,home,sync,pair,request,status,issue}=await setup(t,new Map([
+    ["charger-monitor:reserve",async()=>{calls++;return {ok:true,outcome:"applied"}}]
+  ]));
+  sync(charger,demo);
+  const initial=await pair([grant(charger)]), other=await pair([grant(demo)]);
+  const {cookie,json:{device:{id}}}=initial;
+  const stream=await request("/api/events",null,cookie);
+  t.after(stream.close);
+  await stream.event("state");
+  issue([grant(demo)]);
+  const before=status().pairing;
+  const update=(grants,expiresAt)=>bridge.command({op:"updateDevice",id,grants,expiresAt});
+  const action={id:charger.id,action:"reserve",payload:{},requestId:"first-queue"};
+  const granted=[grant(charger,["reserve"])];
+  assert.equal((await request("/api/action",action,cookie)).status,403);
+  for(const invalid of [0,-1,NaN,Infinity,undefined,"2099"])
+    assert.throws(()=>update(granted,invalid));
+  assert.throws(()=>update([grant(charger,["launch"])],null));
+  assert.throws(()=>update([{...granted[0],digest:"replaced"}],null));
+  update(granted,null);
+  const live=await stream.event("state");
+  assert.deepEqual(live.plugins[0].actions,["reserve"]);
+  assert.equal(live.device.expiresAt,null);
+  assert.deepEqual(status().pairing,before);
+  assert.deepEqual((await request("/api/state",null,other.cookie)).json,other.json);
+  const extended=await request("/api/state",null,cookie);
+  assert.match(extended.headers["set-cookie"][0],/HttpOnly; Secure; SameSite=Strict; Max-Age=31536000/);
+  assert.equal((await request("/api/state",null,extended.cookie)).status,200);
+  assert.equal((await request("/api/action",action,cookie)).status,200);
+  const saved=createDevices(path.join(home,host.id));
+  assert.deepEqual(saved.authenticate(cookie).grants,granted);
+  assert.equal(saved.authenticate(cookie).expiresAt,null);
+  const until=Date.now()+86400000;
+  update([grant(charger)],until);
+  assert.deepEqual((await stream.event("state")).plugins[0].actions,[]);
+  assert.equal((await request("/api/action",{...action,requestId:"new-queue"},cookie)).status,403);
+  assert.equal(status().devices.find(d=>d.id===id).expiresAt,until);
+  update(granted,null);
+  assert.equal((await request("/api/action",action,cookie)).status,409);
+  assert.equal(calls,1);
+  bridge.command({op:"revoke",id});
+  assert.equal((await request("/api/state",null,extended.cookie)).status,401);
+  assert.throws(()=>update(granted,null));
+});
+
+test("长期设备跨过默认三十天，更改期限和过期重启不能恢复访问",t=>{
+  const dir=temporary(t);
+  t.mock.timers.enable({apis:["Date"],now:1780000000000});
+  const devices=createDevices(dir);
+  devices.configure("https://mobile.test",17880);
+  devices.issue([grant(demo)]);
+  assert.equal(devices.pairing().expiresAt-Date.now(),120000);
+  const {device,key}=devices.pair(devices.pairing().url.split("=")[1],"mock");
+  const cookie=sessionCookie(key);
+  devices.update(device.id,[grant(demo)],null,0);
+  const longCookie=devices.renewal(cookie);
+  t.mock.timers.tick(31*86400000);
+  const restored=createDevices(dir);
+  assert.equal(restored.authenticate(longCookie).id,device.id);
+  assert.throws(()=>restored.update(device.id,[],null,0));
+  restored.update(device.id,[],Date.now()+60000,1);
+  assert.deepEqual(restored.authenticate(longCookie).grants,[]);
+  t.mock.timers.tick(60000);
+  assert.equal(restored.authenticate(cookie),null);
+  assert.equal(createDevices(dir).authenticate(longCookie),null);
+  assert.throws(()=>restored.update(device.id,[],null));
+});

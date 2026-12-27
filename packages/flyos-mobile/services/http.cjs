@@ -93,7 +93,11 @@ function createRouter({ devices, catalog, refresh, handlers, events, revoke, act
     if (!device) return fail(res, 401, "请在电脑端重新配对");
 
     if (method === "GET") {
-      if (url === "/api/state") return json(res, 200, catalog.snapshot(device));
+      if (url === "/api/state") {
+        const renewal = devices.renewal(headers.cookie);
+        if (renewal) res.setHeader("Set-Cookie",renewal);
+        return json(res, 200, catalog.snapshot(device));
+      }
       if (url === "/api/events") return events.open(device, res);
       const art = cover?.();
       if (art && url === art.url)
@@ -142,8 +146,9 @@ function createRouter({ devices, catalog, refresh, handlers, events, revoke, act
       // No raw business responses, local paths or exception details leave the host.
     }
     if (!active() || res.destroyed) return;
-    if (!devices.authenticate(headers.cookie)) return fail(res, 401, "设备授权已失效");
-    if (!catalog.access(device, id)?.actions.includes(action)) return fail(res, 403, "操作授权已失效");
+    const current = devices.authenticate(headers.cookie);
+    if (!current || current.id !== device.id) return fail(res, 401, "设备授权已失效");
+    if (current.revision !== device.revision || !catalog.access(current, id)?.actions.includes(action)) return fail(res, 403, "操作授权已失效");
     return json(res, 200, ok ? { ok, requestId, outcome } : { ok, requestId, error: "未确认成功，请核对当前状态" });
   }
 

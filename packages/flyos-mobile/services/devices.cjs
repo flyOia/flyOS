@@ -4,6 +4,8 @@ const { randomBytes, randomUUID, createHash } = require("node:crypto");
 
 const PAIR_MS = 2 * 60_000;
 const SESSION_SECONDS = 30 * 86400;
+const valid = d => (d.expiresAt === null && d.permanent === true) ||
+  (Number.isSafeInteger(d.expiresAt) && d.expiresAt > Date.now());
 const COOKIE = "__Host-flyos-mobile";
 const secret = () => randomBytes(32).toString("base64url");
 const hash = value => createHash("sha256").update(value).digest("hex");
@@ -32,12 +34,12 @@ function createDevices(directory, sandbox = false, canRedeem = () => true) {
   if (fs.existsSync(file)) {
     const saved = JSON.parse(fs.readFileSync(file, "utf8"));
     config = configuration(saved.origin, saved.port, sandbox);
-    devices = saved.devices.filter(d => d.expiresAt > Date.now());
+    devices = saved.devices.filter(valid);
   }
 
   // Commit the next device list atomically before accepting a new cookie.
   function save(next, settings = config) {
-    next = next.filter(d => d.expiresAt > Date.now());
+    next = next.filter(valid);
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     const tmp = file + ".tmp";
     fs.writeFileSync(tmp, JSON.stringify({ ...settings, devices: next }), { mode: 0o600 });
@@ -95,17 +97,48 @@ function createDevices(directory, sandbox = false, canRedeem = () => true) {
     return { device, key, replacedId: previous?.id };
   }
 
-  function authenticate(cookie = "") {
-    const key = cookie.split(/;\s*/).find(item => item.startsWith(COOKIE + "="))?.slice(COOKIE.length + 1);
-    if (!key || !/^[A-Za-z0-9_-]{43}$/.test(key)) return null;
-    const digest = hash(key);
-    return devices.find(d => d.hash === digest && d.expiresAt > Date.now());
+  function credential(cookie = "") {
+    for (const item of cookie.split(/;\s*/)) {
+      const split = item.indexOf("=");
+      const name = item.slice(0,split), key = item.slice(split+1);
+      if (!(name === COOKIE || name.startsWith(COOKIE+"-")) || !/^[A-Za-z0-9_-]{43}$/.test(key || "")) continue;
+      const digest = hash(key);
+      const device = devices.find(d => d.hash === digest && valid(d));
+      if (device && (name === COOKIE || name === COOKIE+"-"+device.id)) return {device,key};
+    }
+  }
+
+  const authenticate = cookie => credential(cookie)?.device || null;
+
+  // The original cookie may expire in 30 days. Never let a late renewal
+  // overwrite the shared cookie of a later pairing in another tab.
+  function renewal(cookie) {
+    const current = credential(cookie);
+    if (!current) return;
+    const {device,key} = current;
+    if (device.expiresAt !== null && device.expiresAt <= device.createdAt + SESSION_SECONDS * 1000) return;
+    const ttl = device.expiresAt === null ? 365*86400 :
+      Math.min(365*86400, Math.ceil((device.expiresAt-Date.now())/1000));
+    return sessionCookie(key, COOKIE+"-"+device.id, ttl);
+  }
+
+  function update(id, grants, expiresAt, revision) {
+    const current = devices.find(d => d.id === id && valid(d));
+    if (!current) throw Error("该设备已失效，请重新配对");
+    if (revision !== undefined && revision !== (current.revision || 0))
+      throw Error("设备权限已有变化，请重新编辑");
+    if (expiresAt !== null && (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now() ||
+        !Number.isFinite(new Date(expiresAt).getTime()))) throw Error("请选择将来的到期时间");
+    const updated = {...current, grants, expiresAt, permanent: expiresAt === null,
+      revision:(current.revision || 0) + 1};
+    save(devices.map(d => d === current ? updated : d));
+    return updated;
   }
 
   // Reserve before dispatch. Keep IDs for the life of the authorization so a
   // later request cannot evict a still-replayable ID. Never store payloads.
   function reserve(device, requestId) {
-    if (device.recent.includes(requestId)) return false;
+    if (!devices.includes(device) || !valid(device) || device.recent.includes(requestId)) return false;
     const updated = { ...device, recent: [...device.recent, requestId] };
     save(devices.map(d => d.id === updated.id ? updated : d));
     return true;
@@ -113,16 +146,16 @@ function createDevices(directory, sandbox = false, canRedeem = () => true) {
 
   return {
     get config() { return config; },
-    list: () => devices.filter(d => d.expiresAt > Date.now()).map(({ id, name, createdAt, expiresAt, grants }) =>
-      ({ id, name, createdAt, expiresAt, grants })),
-    configure, issue, pairing, reviewPairing, pair, authenticate, reserve,
+    list: () => devices.filter(valid).map(({ id, name, createdAt, expiresAt, grants, revision=0 }) =>
+      ({ id, name, createdAt, expiresAt, grants, revision })),
+    configure, issue, pairing, reviewPairing, pair, authenticate, reserve, update, renewal,
     cancel() { pending = null; },
     revoke(id) { save(devices.filter(d => d.id !== id)); },
   };
 }
 
-function sessionCookie(key) {
-  return COOKIE + "=" + key + "; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=" + SESSION_SECONDS;
+function sessionCookie(key, name=COOKIE, ttl=SESSION_SECONDS) {
+  return name + "=" + key + "; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=" + ttl;
 }
 
 module.exports = { createDevices, sessionCookie };
