@@ -1,14 +1,14 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <style>
-*{box-sizing:border-box}body{margin:0;background:#fffefa;color:#323330;font:15px/1.4 "Segoe UI","Microsoft YaHei UI",sans-serif;scrollbar-width:thin;scrollbar-color:#c7cabe transparent}
-section+section{border-top:1px solid #e6e6df;margin-top:9px;padding-top:8px}
+*{box-sizing:border-box}body{margin:0;background:#fffefa;color:#323330;font:15px/1.4 "Segoe UI","Microsoft YaHei UI",sans-serif}
+section+section{border-top:1px solid #e6e6df;margin-top:5px;padding-top:5px}
 header,footer{display:flex;justify-content:space-between;align-items:center;gap:5px}
-header{min-height:30px;font-weight:600}strong{font:23px Georgia}small,footer,.note{color:#78796f;font-size:12px;font-weight:400}
+header{min-height:24px;font-weight:600}strong{font:21px Georgia;font-variant-numeric:tabular-nums}small,footer,.note{color:#676960;font-size:12px;line-height:1.25;font-weight:400}
 small{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.track{height:4px;border-radius:5px;background:#eaece5;margin:4px 0 6px}
+.track{height:4px;border-radius:5px;background:#eaece5;margin:2px 0 3px}
 .track i{display:block;background:#596d56;border-radius:inherit;height:100%}
 .low strong{color:#af502a}.low i{background:#c86a43}
-svg{width:100%;height:40px;display:block;margin-top:5px;cursor:crosshair}
+svg{width:100%;height:clamp(20px,calc(50vh - 69px),40px);display:block;margin-top:2px;cursor:crosshair}
 footer{font-size:11px;font-variant-numeric:tabular-nums}.plot{position:relative}
 output{position:absolute;right:0;top:1px;background:#3d473b;color:#fffefa;border-radius:5px;font-size:12px;padding:3px 7px;pointer-events:none}
 </style>
@@ -26,6 +26,15 @@ function stamp(t){
  const d=new Date(t);
  return (d.getMonth()+1)+"/"+d.getDate()+" "+pad(d.getHours())+":"+pad(d.getMinutes());
 }
+function unit(row){
+ if(row.manual)return "";
+ const code=row.currency||row.unit;
+ if(code==="USD"||code==="$")return "$";
+ if(code==="CNY"||code==="¥"||code==="￥")return "¥";
+ if(!code && (row.id==="deepseek"||row.name==="DeepSeek"))return "¥";
+ return "";
+}
+const format=(value,currency)=>currency?currency+value.toFixed(2):value+"%";
 function trend(section,points,currency){
  if(!points || points.length<2)return;
  const first=points[0][0],last=points.at(-1)[0];
@@ -52,7 +61,7 @@ function trend(section,points,currency){
  svg.onmousemove=e=>{
    const box=svg.getBoundingClientRect(),x=(e.clientX-box.left)*200/box.width;
    const i=xy.reduce((k,p,j)=>Math.abs(x-p[0])<Math.abs(x-xy[k][0])?j:k,0);
-   tip.textContent=stamp(points[i][0])+" · "+(currency?currency+points[i][1].toFixed(2):points[i][1]+"%");tip.hidden=false;
+   tip.textContent=stamp(points[i][0])+" · "+format(points[i][1],currency);tip.hidden=false;
  };
  svg.onmouseleave=()=>tip.hidden=true;
  const axis=node(section,"footer");node(axis,"span",stamp(first));node(axis,"span",stamp(last));
@@ -64,13 +73,13 @@ function render(data){
    const box=node(main,"section"),head=node(box,"header");
    node(head,"span",r.name);
    if(!Number.isFinite(r.value)){node(head,"small",r.notice||"暂无数据");continue}
-   if(r.currency){
-     node(head,"strong",r.currency+r.value.toFixed(2));
+   const currency=unit(r);
+   node(head,"strong",format(r.value,currency));
+   if(currency){
      if(r.detail)node(box,"div",r.detail,"note");
-     if(data.chart)trend(box,r.history,r.currency);
+     if(data.chart)trend(box,r.history,currency);
      continue;
    }
-   node(head,"strong",r.value+"%");
    if(r.value<=data.threshold)box.className="low";
    const bar=node(box,"div",undefined,"track");node(bar,"i").style.width=r.value+"%";
    const note=[r.manual?"手动":"",data.reset&&r.reset?stamp(r.reset)+" 重置":""].filter(Boolean).join(" · ");

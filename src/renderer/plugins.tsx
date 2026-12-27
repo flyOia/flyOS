@@ -171,6 +171,7 @@ export function PluginCenter({
                 review={target.runtimeReview} active={target.active} info={info}
                 blocked={!!(activeTask||target.approvalUnavailable||target.invalid||target.updating||
                   target.runtimePending||target.canRevoke||working.includes(target.id))}/>}
+              {target.id==="ai-quota"&&!target.aiQuota&&<p className="pluginAlert" role="status">已安装的额度面板与当前宿主不匹配。请在开发者中心核对并更新 AI 额度插件，再复核授权。</p>}
               {target.aiQuota&&quotaSettings}
               {target.id==="flyos-mobile"&&target.active&&mobileSettings}
               {target.service&&<button aria-pressed={target.service.active}
