@@ -72,7 +72,7 @@ function sample(id, fallback={}, now=Date.now()){
     case "codex": return {label:"Codex 周额度剩余",value:72,note:"模拟额度"};
     case "deepseek": return {widgets:{weekly,panel:{weekly}}};
     case "ai-quota":return {sources:["codex","deepseek"],values:[72,61],
-      rows:[{name:"Codex",value:72},{name:"DeepSeek",value:61}],threshold:20};
+      rows:[{name:"Codex",value:72},{id:"deepseek",name:"DeepSeek",value:61,currency:"¥"}],threshold:20};
     case "flclash":return {widgets:{quota:{label:"订阅用量",value:24,count:7,mode:"rule",up:24576,down:296960,used:24*2**30,total:100*2**30,stamp:"08:40",note:"24 / 100 GiB · 模拟连接"}}};
     case "dorm-ddns":return {widgets:{summary:{label:"DDNS",normal:3,abnormal:0,total:3,pending:0,last_success:time,
       subdomains_available:true,subdomains_expired:false,last_success_text:"08:40",root_message:"已同步",

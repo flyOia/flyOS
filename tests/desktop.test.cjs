@@ -129,3 +129,24 @@ test("日常版清理示例并保留自定义快捷项，沙盒不会默认引�
   assert.equal(old.entries[0].icon,"personal");
   assert.equal(old.entries[0].target,"app.exe");
 });
+
+test("额度面板的余额与曲线使用同一种货币，手动百分比和 Codex 不受影响",()=>{
+  const html=require("../src/main/plugins.cjs").read(path.resolve("packages/ai-quota")).widgets[0].html;
+  const element=tag=>({tag,children:[],style:{},append(el){this.children.push(el)},replaceChildren(){this.children=[]},
+    setAttribute(){},getBoundingClientRect(){return {left:0,width:200}}});
+  const root=element("main"),parent={};
+  let receive;
+  require("node:vm").runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1],{
+    document:{querySelector:()=>root,createElement:element,createElementNS:(_,tag)=>element(tag)},
+    window:{addEventListener(_,fn){receive=fn}},parent});
+  for(const [row,label] of [[{name:"Codex",value:72},"72%"],[{name:"DeepSeek",manual:true,value:20},"20%"],
+    [{name:"DeepSeek",value:33.04},"¥33.04"],[{id:"deepseek",value:0,unit:"CNY"},"¥0.00"],
+    [{id:"deepseek",value:120.5,currency:"USD"},"$120.50"]]){
+    receive({source:parent,data:{type:"fly:data",data:{chart:true,rows:[{...row,history:[[1,0],[2,row.value]]}]}}});
+    const box=root.children[0],plot=box.children.find(n=>n.className==="plot");
+    assert.equal(box.children[0].children[1].textContent,label);
+    assert.equal(box.children.some(n=>n.className==="track"),label.endsWith("%"));
+    plot.children[0].onmousemove({clientX:200});
+    assert.ok(plot.children[1].textContent.endsWith(" · "+label));
+  }
+});
