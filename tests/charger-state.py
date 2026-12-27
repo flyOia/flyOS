@@ -10,11 +10,30 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages/charger-monitor/app"))
 import gui_server as gui
 import monitor
+import history
 
 SITES = [{"name": "ABC", "key": "a", "idle": 1, "total": 2, "busy": 1}]
 CONFIG = {"endpoint": {"url": "https://example.invalid"},
           "stage2": {"headers": {"Authorization": "Bearer demo"}},
           "watch": [{"id": "a"}], "armed_cooldown_seconds": 3600}
+
+
+class StationHistory(unittest.TestCase):
+    def test_station_forecasts_follow_their_own_series(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(history, "DB_PATH", str(Path(tmp) / "history.db")), \
+             patch.object(history.wait_time, "forecast", side_effect=lambda db, key, now: {"a":None, "b":{"low":3}}[key]):
+            self.assertEqual(history.query()["series"], [])
+            self.assertEqual(history.record(SITES + [{"key":"b","name":"B","idle":0,"busy":2,"total":2}]), 2)
+            self.assertEqual(history.record([dict(SITES[0], idle=2, busy=0)]), 1)
+            single = history.query(keys=["a"])["series"]
+            self.assertEqual([p[1] for p in single[0]["points"]], [1, 2])
+            self.assertIsNone(single[0]["forecast"])
+            grouped = {item["key"]:item for item in history.query()["series"]}
+            self.assertEqual(grouped["a"], single[0])
+            self.assertEqual(grouped["b"]["last"], 0)
+            self.assertEqual(grouped["b"]["forecast"], {"low":3})
+            self.assertEqual(history.query(keys=["absent"])["series"], [])
 
 
 class ChargerState(unittest.TestCase):
