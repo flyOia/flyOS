@@ -11,6 +11,7 @@ function singleTaskWarning(type){
    return '当前有 '+items.length+' 条'+(key==='Fight'?'刷理智':'同类')+'配置，MAA 远程单项执行要求恰好 1 条。请打开MAA，在目标任务的右键菜单中选择「单次运行」。'
  }catch{return ''}
 }
+const denied=(reason,message)=>Object.assign(Error(message),{reason})
 const execute=require('node:util').promisify(require('node:child_process').execFile)
 const shellDir=process.env.ProgramFiles&&require('node:path').join(process.env.ProgramFiles,'YXArkNights-12.0','shell')
 async function run(file,args,timeout=4000){
@@ -143,22 +144,25 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
  const api=async ({type,known}={},token=null,verify)=>{
    const original=generation
    if(type?.startsWith("LinkStart")&&owner&&owner!==token)throw Error("自动队列已占用 MAA")
-   if(!allowed())throw Error('请先启用 MAA 插件')
+   if(!allowed())throw denied('auth','请先启用 MAA 插件')
    if(captured&&Date.now()-captured>600000){image='';imageId='';captured=0}
    const check=type?.startsWith("LinkStart") ? token?.check ?? captureGrant() : null
    const warning=singleTaskWarning(type)
    if(warning)throw Error(warning)
    if(type==='launchVm'){await launch();type=''}
    if(type&&(type.startsWith('LinkStart')||type==='CaptureImageNow')){
+     // An in-flight dashboard probe can predate the worker's ADB handshake.
+     // Wait for it, then sample again. Never retry LinkStart itself.
+     if(type.startsWith('LinkStart')&&checking)await checking
      await probe()
-     if(vm!=='ready')throw Error('模拟器尚未连接，指令未下发')
+     if(vm!=='ready')throw denied('vm','模拟器尚未连接，指令未下发')
      // A debug frame may have started writing during the asynchronous probe.
      // Recheck before registration. The handler also checks before handing it out.
-     if(verify&&!await verify())throw Error("MAA 授权或本轮参数已变化")
+     if(verify&&!await verify())throw denied("auth","MAA 授权已变化")
    }else if(Date.now()-checked>2500)probe()
    const online=refresh()
    if(type){
-     if(original!==generation||!allowed())throw Error("MAA 未通过授权校验")
+     if(original!==generation||!allowed())throw denied("auth","MAA 未通过授权校验")
      if(!types.includes(type)||!online)throw Error('MAA 未连接或指令无效')
      if(type.startsWith("LinkStart")&&owner&&owner!==token)throw Error("自动队列已占用 MAA")
      if(history.some(t=>pending(t)&&(t.type===type||(type.startsWith('LinkStart')&&t.type.startsWith('LinkStart')))))throw Error('已有任务等待回执')
@@ -185,7 +189,8 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
  }
  api.reserve=()=>{
    refresh()
-   if(!allowed()||error)throw Error(error||'MAA 插件不可用')
+   if(!allowed())throw denied('auth','MAA 插件不可用')
+   if(error)throw denied('remote',error)
    if(owner||running())throw Error("已有 MAA 任务正在执行")
    const original=generation
    const token=owner={check:captureGrant()}
@@ -193,7 +198,7 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
    return {
      async request(op,verify){
        if(owner!==token)throw Error("任务已释放")
-       if(original!==generation&&op!=="status")throw Error("MAA 授权已变化")
+       if(original!==generation&&op!=="status")throw denied("auth","MAA 授权已变化")
        const online=refresh()
        if(op==="online")return online
        if(op==="heartbeat"){

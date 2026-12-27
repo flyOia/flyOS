@@ -8,6 +8,13 @@ const { setTimeout: delay } = require("node:timers/promises");
 const { names } = require("./maa-plan.cjs");
 const vm = require("./maa-remote.cjs");
 
+const failures = {
+  auth: "MAA 授权已变化或校验未通过，请在插件管理中复核",
+  target: "关卡、版本或任务参数已变化，请重新选择",
+  vm: "MuMu 或 ADB 未就绪，未下发",
+  remote: "MAA 远程连接不可用，请检查远程服务和连接状态",
+  heartbeat: "MAA 远程队列忙或心跳未确认，未下发",
+};
 function windows({ layout, remote, reports }) {
   const cwd = path.join(layout.plugins, "maa");
   function options() {
@@ -26,8 +33,10 @@ function windows({ layout, remote, reports }) {
       { ...options(), timeout: 45000 });
   }
   async function run(round, { progress, claim, confirm, signal }) {
-    if (!remote) throw Error("MAA 远程服务未配置");
-    const lease = remote.reserve();
+    if (!remote) return {state:"failed", reason:"remote"};
+    let lease;
+    try { lease = remote.reserve(); }
+    catch (error) { return {state:"failed", reason:error?.reason === "auth" ? "auth" : "remote"}; }
     try {
       const proc = spawn("python", ["-B", "-X", "utf8", path.join(__dirname, "maa-daily.py")],
         { ...options(), stdio: ["pipe", "pipe", "ignore"] });
@@ -46,7 +55,12 @@ function windows({ layout, remote, reports }) {
       if (signal.aborted) abort();
       else signal.addEventListener("abort", abort, { once: true });
       async function verified() {
-        if (!signal.aborted && await confirm() && !signal.aborted) return true;
+        try {
+          if (!signal.aborted && await confirm() && !signal.aborted) return true;
+        } catch (error) {
+          if (error?.reason === "target") throw error;
+          throw Object.assign(Error(), {reason:"auth"});
+        }
         if (signal.aborted) cancelledAtCheck = true;
         return false;
       }
@@ -56,13 +70,13 @@ function windows({ layout, remote, reports }) {
         if (op === "recruitScan")
           return !!(round.daily && reports?.canScanRecruitment?.() && await verified() && reports.canScanRecruitment());
         if (op === "claim") {
-          if (!await verified()) throw Error("MAA 任务已失效");
+          if (!await verified()) throw Object.assign(Error(), {reason:"auth"});
           claim();
           progress("等待 MuMu 12 和 ADB");
           return true;
         }
         if (op === "confirm" || op === "start" || op === "heartbeat") {
-          if (!await verified()) throw Error("MAA 授权或本轮参数已变化");
+          if (!await verified()) throw Object.assign(Error(), {reason:"auth"});
           if (op === "confirm") return true;
         }
         if (op === "online") progress("连接 MAA");
@@ -92,7 +106,11 @@ function windows({ layout, remote, reports }) {
           }
           let reply;
           try { reply = { result: await request(op) }; }
-          catch { reply = { error: "授权、远程状态或本轮参数已变化" }; }
+          catch (error) {
+            const reason = Object.hasOwn(failures,error?.reason) ? error.reason :
+              op === "heartbeat" ? "heartbeat" : "remote";
+            reply = { reason, error: failures[reason] };
+          }
           if (proc.stdin.writable) proc.stdin.write(JSON.stringify(reply) + "\n");
         }
         if ((await exit) !== 0 || !result) return { state: "unknown" };

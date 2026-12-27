@@ -135,7 +135,23 @@ env["time"].sleep = advance
 first = event("TaskChainStart")
 done = event("TaskChainCompleted")
 final = event("AllTasksCompleted", finished_tasks=[11])
-verify("success", [first, done, final])
+for warm in [False, True]:
+    events.clear()
+    verify("success", [first, done, final])
+    assert events == ([] if warm else ["launch"])
+for operation, reason in [("confirm", "auth"), ("heartbeat", "heartbeat"), ("start", "vm"),
+                          ("confirm", "target"), ("online", "remote"), ("status", "remote")]:
+    def reject(op):
+        if op == operation:
+            raise env["RequestError"]({"error": reason, "reason": reason})
+        return request(op)
+    env["ask"] = reject
+    count = calls.count("start")
+    callbacks = []
+    execute()
+    assert receipts[-1][:3] == ("unknown" if operation=="status" else "failed", None, reason)
+    assert calls.count("start") == count + int(operation=="status")
+env["ask"] = request
 verify("success", [first, done, event("TaskChainStart", 22, "Infrast")],
        [event("TaskChainError", pid=12), event("TaskChainCompleted", 22, "Infrast"),
         event("AllTasksCompleted", 22, "Infrast", finished_tasks=[11, 22])])

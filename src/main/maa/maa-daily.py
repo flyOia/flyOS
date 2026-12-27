@@ -16,12 +16,18 @@ def save(*args):
             if attempt==5:raise
             time.sleep(.1)
 
+class RequestError(RuntimeError):
+    def __init__(self, reply):
+        super().__init__(reply["error"])
+        self.reason = reply.get("reason", "remote")
+
+
 def ask(op):
     print("fly:"+op,flush=True)
     line=sys.stdin.readline()
-    if not line:raise RuntimeError("flyOS 远程服务已退出")
+    if not line:raise RequestError({"error":"flyOS 远程服务已退出"})
     reply=json.loads(line)
-    if reply.get("error"):raise RuntimeError(reply["error"])
+    if reply.get("error"):raise RequestError(reply)
     return reply["result"]
 
 def finish(result, stats=None, reason=None, recruitment=None):
@@ -108,6 +114,7 @@ def execute():
     worker.status=status=dict(lines=[],started=time.time(),tasks=[])
     failed=False
     phase="config"
+    dispatched=False
     try:
         custom=ask("custom")
         for _ in range(30):
@@ -167,7 +174,8 @@ def execute():
             if not alive(pid):raise ValueError("MAA 已退出")
             if time.monotonic()>until:raise ValueError("MAA 远程接口未上线，未下发任务")
             time.sleep(2)
-        if ask("heartbeat")!="无远程任务":raise ValueError("MAA 远程队列忙或心跳未确认")
+        if ask("heartbeat")!="无远程任务":
+            raise RequestError({"reason":"heartbeat", "error":"MAA 远程队列忙或心跳未确认"})
         checkpoint()
         ask("confirm")
         if custom:
@@ -202,6 +210,7 @@ def execute():
         checkpoint()
         phase="daily"
         task=ask("start")
+        dispatched=True
         save("已提交远程 LinkStart · "+task[:8])
         started=time.monotonic()
         receipt=False
@@ -259,9 +268,12 @@ def execute():
     except InterruptedError:
         save("未完成 · 已停止",False)
         finish("stopped")
+    except RequestError as e:
+        save("未完成 · "+str(e),False)
+        # A lost status response after acceptance cannot establish failure.
+        finish("unknown" if dispatched else "failed", None, e.reason)
     except Exception as e:
         save("未完成 · "+str(e)[:160],False)
-        if isinstance(e,RuntimeError):phase="auth"
         if isinstance(e,ValueError) and phase=="custom":phase="target"
         finish("failed" if failed or phase not in ("daily","custom") else "unknown",None,phase)
     finally:lock.close()

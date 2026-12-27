@@ -29,7 +29,8 @@ const reasons = {
   custom: "自选任务缺少完整回执，请检查电脑端日志",
   daily: "日常任务缺少完整回执，请检查电脑端日志",
   target: "版本、关卡或任务未通过 MaaCore 检查，已中止",
-  auth: "请求未通过授权或执行条件检查",
+  auth: "MAA 授权已变化或校验未通过，请在插件管理中复核",
+  heartbeat: "MAA 远程队列忙或心跳未确认，未下发",
 };
 function summary({ id, title, source, status, step, started, submitted, ended, detail, closed, cleanup, report }) {
   return { id, title, source, status, step, started, submitted, ended, detail, closed, cleanup, report };
@@ -441,9 +442,13 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
         if (round.steps) Object.assign(round, { version: details.version, overlay: details.overlay });
         const confirm = async () => {
           if (timedOut || (!verified() && !await waitForWrite()) || signal.aborted) return false;
-          const now = choices(true);
-          plan(payload, now, row.source === "手机");
-          return round.daily || (details.version === now.version && details.overlay === now.overlay);
+          if (round.daily) return true; // Immutable daily payload, no custom stage catalog.
+          try {
+            const now = choices(true);
+            plan(payload, now, row.source === "手机");
+            if (details.version === now.version && details.overlay === now.overlay) return true;
+          } catch { /* Only return a classified error to the worker. */ }
+          throw Object.assign(Error("自选任务参数已变化"), {reason:"target"});
         };
         enteredRunner = true;
         const result = await runner.run(round, {
