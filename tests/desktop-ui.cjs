@@ -15,6 +15,7 @@ app.on("quit",()=>{
     try{fs.rmSync(directory,{recursive:true,force:true});}catch{/* Windows may hold the session lock. */}
   }
 });
+const agenda=require("../src/main/agenda.cjs")({home:directory,notify:()=>assert.fail("Unexpected reminder")});
 const built = path.resolve(process.env.FLYOS_TEST_UI_DIR || "dist");
 const widgets = [{key:"metric",name:"信息",template:"metric",size:"1x1"}];
 const plugins = [
@@ -35,6 +36,7 @@ function mock(event,op,arg) {
   actions.push({op,arg});
   switch(op){
     case "init": return boot;
+    case "agenda":return agenda.command(arg);
     case "developer":return {items:[],sandbox:true,updating:false};
     case "stats": return {cpu:[0,0],free:10,ram:100};
     case "activity":return runs;
@@ -79,6 +81,13 @@ async function check(){
     config:{version:2,entries:[
       {id:"url",name:"网址",kind:"app",target:"https://example.invalid/"},
       {id:"old",name:"旧入口",kind:"plugin",plugin:"mobile-demo",key:"demo"}]}};
+  const now=Date.now();
+  boot.samples.homework={widgets:{board:{at:now/1000,rows:[
+    {title:"实验报告",course:"物理实验",group:"未交",due:now/1000+1800},
+    {title:"本周阅读",course:"现代文学",group:"未交",due:now/1000+2*86400},
+    {title:"单元作业",course:"数学",group:"未交",due:now/1000-2*86400},
+  ]}}};
+  boot.tasks=[{id:"auto",at:"08:00",target:"plugins/maa/daily.py",enabled:true}];
   ipcMain.handle("fly",mock);
   const evaluate=src=>win.webContents.executeJavaScript(src);
   const wait=async src=>{
@@ -105,6 +114,75 @@ async function check(){
   const width=()=>evaluate("document.querySelector('.pluginShelf').scrollWidth - document.querySelector('.pluginShelf').clientWidth");
   await win.loadFile(path.join(built,"index.html"));
   await wait(element(".rail"));
+  const homeLayout=()=>evaluate(`[".banner",".darktop",".darkweek",".duo",".aiPanel",".darkbottom",".launchColumn"].map(css=>{
+    const r=document.querySelector(css).getBoundingClientRect();return [r.x,r.y,r.width,r.height].map(Math.round);
+  })`);
+  const before=await homeLayout();
+  await named("本月日历");
+  await wait(element(".agGrid.ag-month"));
+  const gridOK=()=>evaluate(`(()=>{
+    const boxes=[...document.querySelectorAll('.agCell')].map(b=>b.getBoundingClientRect());
+    return boxes.length>=28 && boxes[0].width>60 && boxes[0].x===boxes[7].x &&
+      boxes[7].top>boxes[0].bottom && boxes[6].y===boxes[0].y;
+  })()`);
+  assert.ok(await gridOK(),"月历必须按星期显示七列");
+  await click(".agTop .agPrimary");
+  await capture("editor");
+  await evaluate(`(()=>{
+    const input=document.querySelector(".agendaEditor input");
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(input,"小组讨论");
+    input.dispatchEvent(new Event("input",{bubbles:true}));
+  })()`);
+  await click(".agendaEditor .agPrimary");
+  await wait(element(".agTimeline .agTick"));
+  await capture("month");
+  const dropped=await evaluate(`(async()=>{
+    const transfer=new DataTransfer();
+    const event=(name,el)=>el.dispatchEvent(new DragEvent(name,{dataTransfer:transfer,bubbles:true,cancelable:true}));
+    const from=document.querySelector(".agTimeline li[draggable=true]");
+    const to=document.querySelector(".agCell:not([data-outside]):not([data-chosen])");
+    event("dragstart",from);
+    await new Promise(r=>setTimeout(r,60));
+    event("dragover",to);event("drop",to);event("dragend",from);
+    return to.querySelector("button").ariaLabel.slice(0,10);
+  })()`);
+  await delay(180);
+  assert.equal(agenda.command({op:"list"})[0].day,dropped);
+  assert.ok(await gridOK());
+  await capture("moved");
+  await click(".agSegments button:nth-child(2)");
+  assert.equal(await evaluate("document.querySelectorAll('.agGrid.ag-week .agCell').length"),7);
+  await click(".agSegments button:last-child");
+  assert.equal(await evaluate("document.querySelectorAll('.agHours>div').length"),24);
+  await named("每日任务");
+  await wait(element(".agFilters"));
+  assert.equal(await evaluate("document.querySelectorAll('.agGrid.ag-month').length"),0);
+  assert.match(await body(),/小组讨论/);
+  assert.match(await body(),/已逾期/);
+  assert.match(await body(),/MAA · 日常任务/);
+  await named("完成 小组讨论");
+  assert.equal(agenda.command({op:"list"}).length,1);
+  await capture("tasks");
+  await click(".agFilters button:nth-child(3)");
+  assert.equal(await evaluate("document.querySelectorAll('.agTimeline .agTick').length"),0);
+  await click(".agAuto summary");
+  await wait(element(".dailyTask"));
+  await named("本月日历");
+  await wait(element(".agTimeline .agTick[aria-pressed=true]"));
+  await click(".agSegments button:first-child");
+  await named("编辑 小组讨论");
+  await click(".agendaEditor .agDanger");
+  await click(".agendaEditor .agDanger");
+  assert.equal(agenda.command({op:"list"}).length,0);
+  win.setContentSize(740,700);
+  await delay(130);
+  assert.ok(await evaluate("document.querySelector('.agLayout').scrollWidth<=document.querySelector('.agLayout').clientWidth+1"));
+  assert.ok(await gridOK());
+  await capture("narrow-month");
+  win.setContentSize(1360,900);
+  await named("小组件首页");
+  await delay(150);
+  assert.deepEqual(await homeLayout(),before);
   const railPositions=()=>evaluate(`Array.from(document.querySelectorAll(".rail button"),b=>{
     const r=b.getBoundingClientRect(),svg=b.querySelector("svg").getBoundingClientRect();
     return [b.ariaLabel,...[r.x,r.y,r.width,r.height,svg.width,svg.height].map(Math.round)];

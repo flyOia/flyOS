@@ -766,7 +766,7 @@ async function pick(options) {
   const r = await dialog.showOpenDialog(win, options);
   return r.filePaths[0];
 }
-let alerts, daily, dailyTimer, quick;
+let alerts, daily, dailyTimer, agenda, quick;
 const preferences=p.join(home,"actions.json");
 const prefs=load(preferences,{});
 let desktopEvents;
@@ -983,6 +983,7 @@ async function action(op, arg) {
       savePreferences();
       bindQuick();
       return shortcuts;
+    case "agenda": return agenda.command(arg);
     case "dailyPick":
       return pick({title:"选择每天启动的程序或脚本",properties:["openFile"],
         filters:[{name:"程序或脚本",extensions:["exe","lnk","bat","cmd","py","pyw","ps1"]}]});
@@ -1480,6 +1481,7 @@ else {
     notice=require("./codex-notice.cjs")({home,notify:alerts.post,sandbox:sandbox||test});
     notice.sync(!!enabled(registry.codex));
     if(!test&&!sandbox)services=bundled.manager(home,prefs,savePreferences,alerts.post);
+    agenda=require("./agenda.cjs")({home,notify:alerts.post});
     daily=require("./daily.cjs")({home,send,logDir:test?null:layout.logs,report:alerts.post,
       lookup:(target,key)=>p.resolve(target).toLowerCase()===maaTarget.toLowerCase()?maaQueue?.dailyReceipt(key):null,
       run:(target,due)=>{
@@ -1520,6 +1522,7 @@ else {
       }
       const schedule=()=>{
         finishMaaSetup();
+        agenda.tick();
         daily.tick().catch(err=>daily.audit("调度异常",null,err.message));
       };
       schedule();

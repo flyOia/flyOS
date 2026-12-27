@@ -1,0 +1,161 @@
+.agenda {
+  --paper:#fffefa; --soft:#f2f3eb; --line:#e3e5dc; --muted:#656c61;
+  --green:#4d6448; --ease:cubic-bezier(.23,1,.32,1);
+  height:100%; display:flex; flex-direction:column; min-width:0; color:#30362e;
+  background:var(--paper); font:15px/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif;
+  font-variant-numeric:tabular-nums; container-type:inline-size;
+}
+.agenda :is(h1,h2,p,ol) {margin:0}
+.agenda :is(button,input,select) {font:inherit;color:inherit;min-width:0;border-radius:8px}
+.agenda :is(button,summary) {gap:6px;padding:8px 11px;cursor:pointer}
+.agenda button {transition:background-color .16s ease,color .16s ease}
+.agenda button:active {background:#dfe6d7}
+.agenda :is(input,select) {padding:8px 10px;background:var(--paper);border:1px solid #d9ddd1;accent-color:var(--green)}
+.agenda small {font:13px/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif;color:var(--muted)}
+.agenda svg {height:18px;width:18px}
+.agenda h1 {font-size:23px;letter-spacing:-.03em;font-weight:650}
+.agenda h2 {font-size:17px;display:flex;align-items:center;gap:8px;font-weight:600}
+.agenda h2 small {margin-left:auto}
+.agTop,.agTools,.agPicker,.agSegments,.agFilters,.agRow,.agLegend,.agLegend span,.agAlert,.agAuto summary {
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+}
+.agTop {padding:16px clamp(16px,3.2cqw,50px);border-bottom:1px solid var(--line);gap:8px}
+.agTop h1 {margin-right:auto}
+.agTop>button:first-child {padding-left:6px}
+.agenda .agPrimary {background:var(--green);color:#fffefa;padding-inline:15px}
+.agenda .agPrimary:hover {background:#3e5539}
+.agLayout {flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) clamp(288px,28cqw,420px)}
+.agMain,.agSide {min-width:0;overflow:auto;overscroll-behavior:contain}
+.agMain {padding:24px clamp(18px,3.2cqw,52px) 36px;display:flex;flex-direction:column}
+.agMain>* {flex:none}
+.agSide {background:#fafaf5;padding:30px clamp(18px,2.2cqw,34px);border-left:1px solid var(--line)}
+.agSide>h2:not(:first-child),.agAuto {margin-top:32px;padding-top:24px;border-top:1px solid var(--line)}
+.agSide>small {display:block;margin-top:10px}
+.agTools,.agFilters,.agRow {justify-content:space-between}
+.agTools {margin-bottom:18px}
+.agPicker {gap:2px}
+.agPicker label {position:relative;font-weight:600;font-size:20px;text-align:center;min-width:132px}
+.agPicker input {position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.agPicker input::-webkit-calendar-picker-indicator {position:absolute;inset:0;width:100%;height:100%;cursor:pointer}
+.agPicker label:focus-within {outline:2px solid var(--green);border-radius:4px}
+.agPicker button {padding:8px}
+.agPicker button:last-child {border:1px solid var(--line);font-size:14px;margin-left:6px;padding:5px 12px}
+.agSegments {padding:3px;gap:2px;border-radius:10px;background:var(--soft)}
+.agSegments button {padding:6px 15px;font-size:14px;color:#575f51;border-radius:7px}
+.agSegments button[aria-pressed=true] {color:#34482c;background:var(--paper);box-shadow:0 1px 4px #363b2921}
+.agLegend {font-size:13px;color:var(--muted);gap:18px;margin-bottom:15px}
+.agLegend span {gap:6px}
+.agLegend i {width:8px;height:8px;border-radius:50%;background:var(--tone)}
+.agenda [data-type=personal] {--tone:#496842;--tint:#e8efdf}
+.agenda [data-type=homework] {--tone:#975129;--tint:#f9eadc}
+.agenda [data-type=auto] {--tone:#3c6081;--tint:#e5edf5}
+.agGrid {
+  display:grid;grid-template-columns:repeat(7,minmax(0,1fr));grid-template-rows:35px;
+  grid-auto-rows:minmax(92px,1fr);gap:1px;background:var(--line);
+  border:1px solid var(--line);border-radius:13px;overflow:clip;flex:1 0 auto;
+}
+.agWeekday {display:grid;place-items:center;background:#f8f8f3;color:#5d6558;font-size:13px}
+.agCell {min-width:0;background:var(--paper);transition:background-color 160ms ease}
+.agCell[data-outside] {background:#f8f8f4;color:#797d73}
+.agCell[data-chosen] {background:#f1f5eb;box-shadow:inset 0 0 0 1.5px #6a855c}
+.agCell button {width:100%;height:100%;flex-direction:column;justify-content:flex-start;align-items:stretch;
+  padding:6px;gap:4px;background:transparent;border-radius:2px;font-size:14px;text-align:left}
+.agCell button:focus-visible {outline-offset:-2px}
+.agCell time {display:grid;place-items:center;width:26px;height:26px;flex:none;border-radius:50%}
+.agCell[data-today] time {color:white;background:var(--green)}
+.agCell small {margin-left:0;font-size:12px;line-height:17px;color:#58674e}
+.agCell button:hover {background:#637b5010}
+.agEvent {font-size:12px;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  background:var(--tint);color:var(--tone);border-radius:5px;padding:2px 5px;display:block;max-width:100%}
+.agenda [draggable=true] {cursor:grab}
+.agenda [data-over=true] {background:#e4eed7;outline:2px dashed #587447;outline-offset:-3px}
+.agGrid.ag-week .agCell {overflow:auto;overscroll-behavior:contain}
+.agGrid.ag-week .agEvent {white-space:normal;overflow-wrap:anywhere;padding:7px}
+.agGrid.ag-week .agCell button {gap:8px}
+.agHours {display:flex;flex-direction:column}
+.agHours>div {border-top:1px solid var(--line);display:grid;grid-template-columns:72px minmax(0,1fr);min-height:52px}
+.agHours button {align-self:start;color:var(--muted);font-size:13px}
+.agHours>div>div {padding:8px;display:grid;gap:4px;min-width:0}
+.agHours .agEvent {font-size:14px;padding:5px 10px}
+.agGrid.ag-strip {flex:0 0 auto;grid-template-rows:26px auto;border:0;gap:4px;background:none;overflow:visible}
+.ag-strip .agCell {border-radius:10px}
+.ag-strip .agCell button {align-items:center;gap:5px;padding:9px 0;border-radius:10px}
+.ag-strip .agWeekday {background:none}
+.ag-strip time {font-size:18px;width:32px;height:32px}
+.agenda button small {margin-left:0}
+.agProgress {display:grid;gap:5px;min-width:135px;color:var(--green);font-size:13px}
+.agProgress progress {height:6px;width:100%;accent-color:var(--green);border:0}
+.agProgress progress::-webkit-progress-bar {background:#e5eadf;border-radius:4px}
+.agProgress progress::-webkit-progress-value {background:var(--green);border-radius:4px;transition:background-color .2s ease}
+.agFilters {padding:20px 0;border-top:1px solid var(--line);margin:22px 0 4px}
+.agFilters select {font-size:14px}
+.agTimeline {list-style:none;padding:0;margin-top:8px!important}
+.agTimeline li {display:grid;grid-template-columns:44px 22px minmax(0,1fr) auto;gap:10px;align-items:start;padding:17px 0}
+.agTimeline li+li {border-top:1px solid var(--line)}
+.agTimeline time {font-size:13px;line-height:24px;color:#666d61}
+.agTimeline strong,.agDue span {display:block;overflow-wrap:anywhere;font-weight:550}
+.agTimeline small,.agDue small {display:block;margin-top:4px;overflow-wrap:anywhere}
+.agTimeline small span {color:var(--tone)}
+.agTimeline .agDone strong {text-decoration:line-through;color:#71776b}
+.agTimeline .agTick,.agSource {display:grid;place-items:center;height:21px;width:21px;border-radius:50%;color:var(--tone);padding:0}
+.agTick {border:1.5px solid var(--tone)!important}
+.agTick[aria-pressed=true] {background:var(--tone);color:white}
+.agTimeline .agTick svg {width:14px;stroke-width:2.4}
+.agTimeline .agEdit {color:#6c7163;padding:4px}
+.agDue {width:100%;text-align:left;justify-content:space-between;gap:12px;margin-top:8px}
+.agDue svg {color:#7d846e}
+.agBlank {display:flex;gap:6px;flex-direction:column;align-items:center;padding:36px 0;color:var(--muted);font-size:14px}
+.agBlank svg {width:28px;height:28px;stroke-width:1.4}
+.agBlank button,.agLink {color:var(--green);font-weight:600}
+.agCounts {display:grid;grid-template-columns:repeat(3,1fr);text-align:center;margin:16px 0;font-size:13px;color:var(--muted)}
+.agCounts strong {display:block;color:#384f36;font:26px/1.5 Georgia,serif}
+.agCounts button {display:grid;padding:6px 2px;gap:2px}
+.agCounts button[aria-pressed=true] {background:#e7ecdf}
+.agAssignments {max-height:31vh;overflow:auto;overscroll-behavior:contain}
+.agCounts button:last-child strong,.agenda .agDanger {color:#a44928}
+.agAuto summary {list-style:none;font-weight:600;padding:8px 0}
+.agAuto summary small {margin-left:auto}
+.agAuto>div {display:grid;gap:10px;padding-top:12px}
+.agAuto button {background:#eef0e7}
+.agAuto .line {flex-wrap:wrap;gap:6px}
+.agAuto .dailyTask {min-width:0}
+.agAuto .dailyTask input {padding-inline:5px}
+.agenda .agAlert {color:#8a4528;background:#fff0de;padding:10px 4cqw}
+.agendaEditor {background:var(--paper);color:inherit;border:none;border-radius:17px;box-shadow:0 15px 54px #2e361f2e;
+  width:min(462px,94vw);padding:24px;max-height:92vh}
+.agendaEditor::backdrop {background:#24291e55}
+.agendaEditor form,.agFields {display:grid;gap:18px}
+.agFields {grid-template-columns:repeat(2,minmax(0,1fr))}
+.agendaEditor label {display:grid;gap:6px;font-size:14px;color:#535b4b}
+.agendaEditor input,.agendaEditor select {font-size:15px;color:#272c23;width:100%}
+.agendaEditor [role=alert] {color:#994320}
+.agendaEditor .agPrimary {margin-left:auto}
+.agSaved {position:fixed;bottom:18px;left:50%;transform:translateX(-50%);border-radius:10px;
+  background:#3d5037;color:white;font-size:14px;padding:9px 16px;pointer-events:none}
+.agSaved:empty {display:none}
+@media(prefers-reduced-motion:no-preference){
+  .agGrid,.agTimeline,.agendaEditor[open],.agSaved:not(:empty) {
+    transition:opacity .16s var(--ease),transform .16s var(--ease);
+    @starting-style {opacity:.75;transform:translateY(3px)}
+  }
+  .agSaved:not(:empty) {transform:translateX(-50%)}
+}
+@container(max-width:950px){
+  .agLayout {grid-template-columns:minmax(0,1fr);display:block;overflow:auto}
+  .agSide,.agMain {overflow:visible;padding:20px}
+  .agSide {border-left:0;border-top:1px solid var(--line)}
+  .agGrid.ag-week {min-height:280px}
+}
+@container(max-width:540px){
+  .agTop {gap:3px;padding:10px}
+  .agTop button {padding:6px;font-size:13px}
+  .agTop h1 {font-size:18px}
+  .agTop svg {width:15px}
+  .agMain,.agSide {padding:14px}
+  .agCell button {padding:4px 2px}
+  .agEvent,.agCell small {font-size:11px}
+  .agSegments button {padding:5px 10px}
+  .agPicker label {font-size:17px;min-width:106px}
+  .agGrid {grid-auto-rows:minmax(76px,1fr)}
+}
+@media(max-width:460px){.agFields {grid-template-columns:1fr}}
