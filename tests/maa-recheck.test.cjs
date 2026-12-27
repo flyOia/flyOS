@@ -130,6 +130,41 @@ for (const mode of ["protected","revoked","timeout"]) {
 }
 
 // Use the production request handler with a mock transport and emulator.
+// The heartbeat / dashboard can still be waiting for an older boot probe
+// when the worker has already confirmed sys.boot_completed.
+test("下发前不复用启动中的旧探测，重新确认 ADB 后才登记一次", async t=>{
+  const home=fixture(t).home;
+  const file=path.resolve(__dirname,"../src/main/maa/maa-remote.cjs"),load=createRequire(file);
+  const stale=Promise.withResolvers();
+  let handler,calls=0;
+  const ctx=vm.createContext({module:{exports:{}},Buffer,process:{env:{ProgramFiles:home}},
+    require:key=>key==="node:http"?{createServer:fn=>{handler=fn;return {on(){},listen(){}}}}:
+      key==="./maa-records.cjs"?{begin:()=>null}:load(key),
+    next:()=>++calls===1?stale.promise:Promise.resolve("ready")});
+  vm.runInContext(fs.readFileSync(file,"utf8")+"\ninspect=next",ctx);
+  const cfg={user:"mock",device:"mock",port:0};
+  const api=ctx.module.exports(cfg,()=>true,()=>()=>"allow");
+  async function poll(){
+    const req=Object.assign(require("node:stream").Readable.from([Buffer.from(JSON.stringify(cfg))]),
+      {method:"POST",url:"/maa/getTask",headers:{}});
+    let tasks;
+    await handler(req,{writeHead(){},end:s=>{tasks=JSON.parse(s).tasks}});
+    return tasks;
+  }
+  await poll();
+  await api();
+  const lease=api.reserve();
+  let checks=0;
+  const start=lease.request("start",()=>{checks++;return true});
+  stale.resolve("boot");
+  const id=await start;
+  assert.equal(calls,2);
+  assert.equal(checks,1);
+  assert.deepEqual(await poll(),[{id,type:"LinkStart"}]);
+  assert.deepEqual(await poll(),[]);
+  lease.release();
+});
+
 // No loopback server, real account or native application is involved.
 for(const mode of ["ready","partial","revoked","edited","reauthorized","expired"]){
   test("领取 LinkStart 时按原授权复核且不重复下发 · "+mode,async t=>{
