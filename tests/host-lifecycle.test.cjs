@@ -1499,3 +1499,56 @@ test("手机目录重建仍能读回作业最近成功样本，停用后清除�
   catalog.sync([]);
   assert.equal(catalog.snapshot(device).plugins.length,0);
 });
+
+for(const id of ["ai-quota","charger-monitor"]){
+  for(const mode of ["host","verified","disabled","rollback"]){
+    test("原生插件迁移到当前宿主 · "+id+" "+mode,async t=>{
+      const h=host(t,{id,prepare:({live,layout})=>{
+        const old=id==="ai-quota"?"overview.html":"app/history.py";
+        fs.appendFileSync(path.join(live,old),"\nlegacy\n");
+        write(layout.data(id),"handoff.json",{since:800,cooldown:42});
+      }});
+      if(mode==="disabled")h.run('saveApproval("'+id+'",false);scan()');
+      const info=()=>h.run('list().find(p=>p.id==="'+id+'")');
+      const current=read(sources(id));
+      const meta=mode==="verified"?h.publish():(await h.dev({op:"versions"})).host;
+      assert.equal(meta?.digest,current.digest);
+      assert.equal(info().nativeMismatch,true);
+      assert.equal(info().active,false);
+      assert.equal(info().sidebar,false);
+      assert.equal(info().aiQuota,false);
+      assert.equal(info().widgets.length,0);
+      assert.ok(info().problem.includes("宿主附带版"));
+      fs.appendFileSync(path.join(h.src,"mobile/public/index.html"),"\n<!-- changed -->");
+      await assert.rejects(h.change(h.publish()),/宿主/);
+      assert.equal(h.prompts(),0);
+      if(mode==="rollback"){
+        const rename=fs.renameSync;
+        let failed=false;
+        t.mock.method(fs,"renameSync",(from,to)=>{
+          if(!failed&&to===path.join(h.layout.system,"enabled.json")&&read(h.live).digest===current.digest){
+            failed=true;
+            throw Error("模拟切换失败");
+          }
+          return rename(from,to);
+        });
+        await assert.rejects(h.change(meta));
+        assert.ok(failed);
+        assert.equal(read(h.live).digest,h.old.digest);
+        assert.equal(info().active,false);
+        assert.equal((await h.dev({op:"versions"})).status.phase,"rolledBack");
+      }else{
+        await h.change(meta);
+        assert.equal(read(h.live).digest,current.digest);
+        assert.equal(info().nativeMismatch,false);
+        assert.equal(info().active,mode!=="disabled");
+        if(id==="charger-monitor")assert.equal(info().sidebar,mode!=="disabled");
+        const [old]=(await h.dev({op:"versions"})).backups;
+        assert.equal(old.digest,h.old.digest);
+        await assert.rejects(h.change({...old,rollback:true}),/宿主/);
+      }
+      assert.equal(h.prompts(),1);
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(h.layout.data(id),"handoff.json"))),{since:800,cooldown:42});
+    });
+  }
+}

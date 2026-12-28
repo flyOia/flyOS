@@ -435,8 +435,13 @@ function publishPlugins(onlyMaa) {
     send({ plugins: list(), errors });
   }
 }
+// Keep the old approval for the migration transaction, but never use a
+// mismatched native adapter for sampling, rendering or executing actions.
+const nativeMismatch=a=>!!a?.digest && (a.id==="ai-quota"||a.id==="charger-monitor") &&
+  !fixtures.compatible(pins,a);
+const repairHint="插件与当前宿主不匹配，请在开发者中心的版本管理中安装宿主附带版";
 function enabled(a) {
-  return approved(a)&&!paused.has(a.id)&&!(a.id==="maa"&&checkingMaa);
+  return approved(a)&&!nativeMismatch(a)&&!paused.has(a.id)&&!(a.id==="maa"&&checkingMaa);
 }
 function widgetsFor(a) {
   if(a.id==="flclash" && trustedNetwork()){
@@ -457,8 +462,9 @@ function list() {
     id: a.id,
     name: a.name,
     version: a.version,
+    nativeMismatch:nativeMismatch(a),
     active: !!enabled(a), approvalUnavailable:!!approvalIssue, runtimePending:!!a.runtimePending, updating:switching(a.id),
-    problem:(a.id==="maa"&&maaRecoveryIssue)||a.problem||"",invalid:!!a.invalid||(a.id==="maa"&&!!maaRecoveryIssue),canRevoke:a.id==="maa"&&!!allowed.maa&&!enabled(a)&&!paused.has("maa"),
+    problem:(a.id==="maa"&&maaRecoveryIssue)||a.problem||(nativeMismatch(a)?repairHint:""),invalid:!!a.invalid||(a.id==="maa"&&!!maaRecoveryIssue),canRevoke:a.id==="maa"&&!!allowed.maa&&!enabled(a)&&!paused.has("maa"),
     runtimeReview:a.id==="maa"?runtimeReview(a):undefined,
     service:enabled(a)?services?.state(a):undefined,
     defaultShortcut:!!a.meta?.defaultShortcut,
@@ -588,6 +594,7 @@ function changeMaaPolicy(request){
 }
 async function approve(a,change) {
   assertMutable(a?.id);
+  if(nativeMismatch(a))throw Error(repairHint);
   if(a?.runtimePending)throw Error("插件正在复核，暂时无法更改授权");
   if(!a||a.invalid)throw Error(a?.problem||"插件未通过校验");
   const options = {
@@ -1189,7 +1196,7 @@ function createDeveloper(){
     releaseSchedules();
   }
   return require("./devkit/center.cjs").createCenter({
-    layout,root,registry:()=>registry,enabled:approved,approved:id=>!!allowed[id],
+    layout,root,registry:()=>registry,enabled:approved,nativeMismatch,approved:id=>!!allowed[id],
     getMaaPolicy:()=>baseline?.maaPolicy,
     canRecover:()=>approvalState==="ready",requireApprovals,approvalIssue:()=>approvalIssue,
     interval,memory:id=>memory[id],audit:maaAudit,business,
@@ -1224,11 +1231,13 @@ function createDeveloper(){
         // An older installation can be authorized but already blocked by
         // the host. Repair it without ever executing that older copy.
         priorMobileMismatch=active&&priorDigest!==source.digest&&!!mobileIssue;
-      }else if(active&&["ai-quota","flclash","charger-monitor"].includes(id)){
+      }else if(["ai-quota","charger-monitor"].includes(id)||(active&&id==="flclash")){
         const source=plugins.read(fixtures.sources(id));
+        const oldCompatible=fixtures.compatible(pins,{id,nativeDigest:priorNativeDigest});
+        const repair=!rollback && id!=="flclash" && digest===source.digest && digest===pins[id]?.digest;
         if(!fixtures.compatible(pins,source)||!fixtures.compatible(pins,{id,nativeDigest})||
-           !fixtures.compatible(pins,{id,nativeDigest:priorNativeDigest}))
-          throw Error("更新或回退所需的原生服务与宿主不兼容，请先准备匹配的宿主构建");
+           (!oldCompatible&&!repair))
+          throw Error("更新或回退所需的原生服务与宿主不兼容，请安装匹配的宿主附带版");
       }
       const result=await dialog.showMessageBox(win,{
         type:"question",buttons:["取消",rollback?"确认回退":"确认更新"],defaultId:0,cancelId:0,
@@ -1308,6 +1317,8 @@ function createDeveloper(){
         checkedMaa={digest:a.digest,data,ms:Date.now()-started};
         return data;
       }
+      if(restoring && nativeMismatch(a))
+        return {message:"已恢复原安装和数据。原生插件与当前宿主不匹配，仍暂停运行。"};
       if(active&&!enabled(registry[id]))throw Error("服务授权未恢复");
       if(!active)return;
       if(id==="charger-monitor"){

@@ -18,6 +18,8 @@ function save(file,value){
   fs.renameSync(file+".tmp",file);
 }
 function check(value,message){ if(!value)throw Error(message); }
+const bundledRepair = id => ["flyos-mobile","charger-monitor","ai-quota"].includes(id);
+
 function validate(dir, id, maaPolicy) {
   const a=read(dir,{maaPolicy});
   check(slug(id)&&a.id===id,"更新包 ID 不匹配");
@@ -195,11 +197,11 @@ function createVersions({layout, root, busy, pause, resume, activate, enabled, c
         }
       }catch{ /* Keep the recovery list visible when the live tree is unreadable. */ }
     }
-    if(id==="flyos-mobile"){
+    if(bundledRepair(id)){
       try{
         const host=validate(sources(id),id);
         result.host={id,key:"host",version:host.version,digest:host.digest,dataVersion:host.dataVersion,
-          note:"使用当前宿主自带的手机服务，保留已配对设备和设置。"};
+          note:id==="flyos-mobile"?"使用当前宿主自带的手机服务，保留已配对设备和设置。":"使用当前宿主自带的版本，保留本机数据与停用偏好。"};
       }catch{result.host=null}
     }
     return result;
@@ -224,7 +226,7 @@ function createVersions({layout, root, busy, pause, resume, activate, enabled, c
   function candidate(id,key,rollback,digest){
     // Repair a mismatched installation using the fixed, trusted host tree.
     // This path never interprets a user-supplied path or loads backup code.
-    if(id==="flyos-mobile"&&key==="host"&&!rollback){
+    if(bundledRepair(id)&&key==="host"&&!rollback){
       const a=validate(sources(id),id);
       check(a.digest===digest,"宿主版本已变化，请重新复核");
       safePackage(a);

@@ -31,7 +31,7 @@ function present(plugin) {
   return {...plugin, Icon, category:groups[category], summary};
 }
 function badge(p) {
-  return p.approvalUnavailable?"授权暂不可读":p.updating?"更新中":p.runtimePending?"复核中":p.active?"已启用":p.invalid?"校验失败":p.problem?"需要授权":"已停用";
+  return p.approvalUnavailable?"授权暂不可读":p.updating?"更新中":p.runtimePending?"复核中":p.nativeMismatch?"需更新插件":p.active?"已启用":p.invalid?"校验失败":p.problem?"需要授权":"已停用";
 }
 function PluginIcon({plugin:p}) {
   const Icon=p.Icon;
@@ -96,6 +96,8 @@ export function PluginCenter({
     } finally {pending(ids=>ids.filter(id=>id!==p.id));}
   }
   function toggleButton(p){
+    if(p.nativeMismatch)return <button className="pluginSwitch primary" disabled={p.approvalUnavailable||p.updating}
+      aria-label={"修复 "+p.name} onClick={()=>develop(p.id)}><CodeXml/>修复</button>;
     const run=activity.runs.find(r=>r.id===p.id);
     const action=p.approvalUnavailable?"等待恢复":p.updating?"更新中":p.runtimePending?"复核中":run?.stopping==="now"?"正在中止":run?.stopping==="after"?"完成后停用":
       working.includes(p.id)?"处理中…":p.invalid?"校验失败":p.active?"停用":p.problem?"重新授权":"启用";
@@ -161,7 +163,7 @@ export function PluginCenter({
           </div>
           <div className="pluginOptions">
             {target.id===":quick"?quickSettings:<>
-              {!target.active&&!target.approvalUnavailable&&<div className="pluginBlank"><Power/>
+              {!target.active&&!target.approvalUnavailable&&!target.nativeMismatch&&<div className="pluginBlank"><Power/>
                 <strong>{target.runtimePending?"正在等待运行数据写入完成":target.updating?"正在验证版本":target.invalid?"请先修复校验错误":"启用插件后可使用相关功能"}</strong>
                 <small>{target.runtimePending||target.updating?"复核完成前暂停业务操作。":"请先核实来源。插件脚本可能访问当前账户的文件和网络。"}</small>
               </div>}
@@ -171,7 +173,6 @@ export function PluginCenter({
                 review={target.runtimeReview} active={target.active} info={info}
                 blocked={!!(activeTask||target.approvalUnavailable||target.invalid||target.updating||
                   target.runtimePending||target.canRevoke||working.includes(target.id))}/>}
-              {target.id==="ai-quota"&&!target.aiQuota&&<p className="pluginAlert" role="status">已安装的额度面板与当前宿主不匹配。请在开发者中心核对并更新 AI 额度插件，再复核授权。</p>}
               {target.aiQuota&&quotaSettings}
               {target.id==="flyos-mobile"&&target.active&&mobileSettings}
               {target.service&&<button aria-pressed={target.service.active}
