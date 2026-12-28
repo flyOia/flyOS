@@ -9,11 +9,14 @@ const result={hired:[{stars:3,name:"示例甲"},{stars:3},{stars:4,name:"示例�
   pending:[{slot:4,stars:5,tags:["支援","治疗"]},{slot:2,stars:5,tags:["资深干员"]},
     {slot:4,stars:6,tags:["高级资深干员"]},{slot:2,stars:5,tags:["资深干员"]}],
   unread:0,uncertain:false};
-test("Python 公招按本轮进程、任务和招募位归属，模拟识别和撤权",()=>{
+function observations(){
   const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith("FLYOS_")));
   const output=execFileSync(process.platform==="win32"?"python":"python3",["-B","-X","utf8",path.join(__dirname,"maa-recruit.py")],
     {env:{...env,PYTHONOPTIMIZE:""},encoding:"utf8",timeout:15000,windowsHide:true});
-  const view=report(JSON.parse(output));
+  return JSON.parse(output);
+}
+test("Python 公招按本轮进程、任务和招募位归属，模拟识别和撤权",()=>{
+  const view=report(observations().incomplete);
   assert.equal(view.earned,"未确认");
   assert.equal(view.unread,2);
   assert.equal(view.uncertain,true);
@@ -55,15 +58,16 @@ function setup(t){
   fs.writeFileSync(file,log);
   return {dir,layout,open,posts,posters,file,allowed,advance(){now+=6100},auth(value){auth=value}};
 }
-for(const scenario of ["live","resume","unknown","duplicate"]){
+for(const scenario of ["live","resume","unknown","duplicate","refresh"]){
   test("公招日常落盘、重启、桌面预览和自动图片内容一致 · "+scenario,async t=>{
+    const data=scenario==="refresh"?observations().refresh:result;
     const h=setup(t),s=h.open();
     const queue=createQueue({layout:h.layout,remote:{},reports:s,allowed:h.allowed,runner:{
       async run(_job,ctx){
         ctx.claim();h.advance();
         if(scenario==="resume")h.auth(false);
         if(scenario==="duplicate")fs.appendFileSync(h.file,"\n"+fs.readFileSync(h.file));
-        return {state:scenario==="unknown"?"unknown":"success",recruitment:result};
+        return {state:scenario==="unknown"?"unknown":"success",recruitment:data};
       },async shutdown(){return true}
     }});
     await queue.submit({daily:true});await queue.stop("drain");
@@ -77,8 +81,15 @@ for(const scenario of ["live","resume","unknown","duplicate"]){
       assert.ok(!run.recruitment);
       assert.doesNotMatch(h.posts[0].body,/示例甲|高级资深干员/);
     }else{
-      assert.deepEqual(run.recruitment,report(result));
-      assert.match(h.posts[0].body,/3★ × 2.*4★ × 1[\s\S]*2 号位.*资深干员[\s\S]*4 号位.*高级资深干员/);
+      assert.deepEqual(run.recruitment,report(data));
+      if(scenario==="refresh"){
+        assert.deepEqual(run.recruitment.pending.map(r=>r.slot),[4]);
+        assert.equal(run.recruitment.unread,1);
+        assert.match(h.posts[0].body,/已招募　未确认[\s\S]*4 号位[\s\S]*部分记录无法核实/);
+        assert.doesNotMatch(h.posts[0].body,/2 号位|示例甲/);
+      }else{
+        assert.match(h.posts[0].body,/3★ × 2.*4★ × 1[\s\S]*2 号位.*资深干员[\s\S]*4 号位.*高级资深干员/);
+      }
       assert.ok(h.posts[0].image);
       assert.deepEqual(h.posters[0].recruitment,run.recruitment);
       await restart.action({op:"preview",id:run.id});

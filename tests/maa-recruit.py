@@ -380,4 +380,60 @@ with tempfile.TemporaryDirectory() as root:
         tracker.poll()
         send(orphan)
         tracker.poll()
-        print(json.dumps(tracker.result()))
+        incomplete_view = tracker.result()
+
+    # Refresh is a new boundary even without the next slot or a usable payload.
+    refresh_name = "RecruitTagsRefreshed"
+    for boundary in (action("RecruitRefreshConfirm"), action("RecruitRefreshConfirm", kind="SubTaskCompleted"),
+                     incomplete(refresh_name, {}), incomplete(refresh_name, None), incomplete(refresh_name, "absent"),
+                     "[Px42] Assistant::append_callback | SubTaskCompleted {\"details\":"):
+        view, count = across_callbacks(boundary)
+        assert count == 1 and view["unread"] == 1 and not view["hired"] and view["uncertain"], (boundary, count, view)
+
+    # Foreign refreshes cannot interrupt two valid frames from our chain.
+    for source in ({"pid":11}, {"task":22}, {"uuid":"other"}):
+        view, count = across_callbacks(incomplete(refresh_name, None, **source))
+        assert count == 2 and len(view["hired"]) == 1 and not view["uncertain"]
+
+    # Only invalidate an unambiguous position. Repeated refresh indications
+    # still allow the next result without a new detection header.
+    for details in ("absent", None, [], {}, 0):
+        tracker = recruit.Recruitment(42, app, None, lambda: False)
+        tracker.begin()
+        send(slot(4), result(6), slot(2), result(5))
+        for source in ({"pid":11}, {"task":22}, {"uuid":"other"}):
+            send(incomplete(refresh_name, details, **source))
+        assert [r["slot"] for r in tracker.result()["pending"]] == [2,4]
+        send(incomplete(refresh_name, details), incomplete(refresh_name, details))
+        view = tracker.result()
+        assert [r["slot"] for r in view["pending"]] == [4], (details, view)
+        send(result(6))
+        assert [(r["slot"], r["stars"]) for r in tracker.result()["pending"]] == [(2,6),(4,6)]
+
+    # A previous slot's tags must not make a later, unlocated refresh
+    # authoritative. A new location is required after a corrupt callback.
+    for interrupted in (action("RecruitFinish"), "[Px42] Assistant::append_callback | SubTaskExtraInfo {"):
+        tracker = recruit.Recruitment(42, app, None, lambda: False)
+        tracker.begin()
+        send(slot(4), result(6), interrupted, event(what=refresh_name), result(5))
+        view = tracker.result()
+        assert view["uncertain"] and [(r["slot"], r["stars"]) for r in view["pending"]] == [(4,6)], view
+        send(slot(2), result(5))
+        assert [r["slot"] for r in tracker.result()["pending"]] == [2,4]
+
+    # No trustworthy new position. Keep the verified offers, end capture
+    # and let the host and Bark renderer flag the unconfirmed settlement.
+    tracker = recruit.Recruitment(42, app, None, lambda: True)
+    tracker.begin()
+    send(slot(4), result(6), slot(2), result(5), incomplete(refresh_name, None))
+    tracker.begin()
+    send(action("RecruitFinish"), action("RecruitFinish", kind="SubTaskCompleted"))
+    with patch.object(recruit, "crop", return_value="panel") as capture, patch.object(
+            recruit, "recognize", side_effect=lambda frames: [["示例甲"] for _ in frames]):
+        tracker.poll()
+        send(event(what=refresh_name), result(5))
+        tracker.poll()
+        refresh_view = tracker.result()
+        assert capture.call_count == 1 and refresh_view["uncertain"] and not refresh_view["hired"]
+        assert [row["slot"] for row in refresh_view["pending"]] == [4]
+    print(json.dumps({"incomplete":incomplete_view, "refresh":refresh_view}))
