@@ -45,6 +45,11 @@ def finish(result, stats=None, reason=None, recruitment=None):
     print("fly:result:"+json.dumps({"state":result,"stats":stats,"reason":reason,
                                     "recruitment":recruitment}),flush=True)
 
+def stage(name):
+    # Progress only: unlike ask(), a stage must not consume a reply.
+    print("fly:stage:"+name, flush=True)
+
+
 def checkpoint():
     if ask("cancel"):raise InterruptedError("已取消")
 
@@ -148,8 +153,10 @@ def execute():
             status['tasks']=labels(t)
             save('已读取勾选 · '+'、'.join(status['tasks']))
         checkpoint()
+        stage("claim")
         ask("claim")
         phase="vm"
+        stage("emulator")
         if vm()['is_process_started']:
             save('接入已打开的方舟 MuMu · 实例 0')
         else:
@@ -174,9 +181,11 @@ def execute():
             if time.time()>=noted:save('等待 ADB 就绪 · 已等待 %d 秒'%int(time.time()-wait_start));noted=time.time()+30
         else:raise ValueError('模拟器未就绪，请检查 MuMu 更新提示或 ADB')
         checkpoint()
+        stage("adbReady")
         save("Android 和 ADB 已就绪 · 等待 %d 秒，复核本轮授权" % int(time.time()-wait_start))
         ask("confirm")
         phase="remote"
+        stage("online")
         p,pid=session()
         save('已连接原版 MAA · PID '+str(pid))
         save("等待 MAA 远程接口上线")
@@ -186,14 +195,17 @@ def execute():
             if not alive(pid):raise ValueError("MAA 已退出")
             if time.monotonic()>until:raise ValueError("MAA 远程接口未上线，未下发任务")
             time.sleep(2)
+        stage("heartbeat")
         save("远程接口已上线 · 等待心跳")
         if ask("heartbeat")!="无远程任务":
             raise RequestError({"reason":"heartbeat", "error":"MAA 远程队列忙或心跳未确认"})
         checkpoint()
+        stage("beforeStart")
         save("心跳已确认 · 下发前复核")
         ask("confirm")
         if custom:
             phase="custom"
+            stage("custom")
             save("执行本轮自选任务")
             result,stats=maa_core.execute(p,adb,data/'core',custom,ask)
             msg={"success":"已完成","failed":"执行失败","unknown":"未确认完成","stopped":"已停止"}[result]
@@ -223,8 +235,10 @@ def execute():
                 failed = failed or batch.failed
         checkpoint()
         phase="daily"
+        stage("register")
         ask("start")
         dispatched=True
+        stage("waiting")
         save("已登记远程 LinkStart · 等待领取")
         claimed=False
         started=time.monotonic()
@@ -258,11 +272,13 @@ def execute():
             if not receipt:
                 state=ask("status")
                 if state=="已回执":
+                    if not claimed:stage("execution")
                     receipt=True
                     receipt_at=time.monotonic()
                     save("已收到 MAA 远程回执")
                 elif state=="已下发":
                     if not claimed:
+                        stage("execution")
                         save("MAA 已领取 LinkStart · 等待 %d 秒" % int(time.monotonic()-started))
                         claimed=True
                 elif state in TERMINAL:
@@ -293,9 +309,10 @@ def execute():
         save("未完成 · 已停止",False)
         finish("stopped")
     except RequestError as e:
-        save("未完成 · "+str(e),False)
+        note = TERMINAL["未收到回执"][2] if dispatched else str(e)
+        save("未完成 · "+note,False)
         # A lost status response after acceptance cannot establish failure.
-        finish("unknown" if dispatched else "failed", None, e.reason)
+        finish("unknown" if dispatched else "failed", None, "noReceipt" if dispatched else e.reason)
     except Exception as e:
         save("未完成 · "+str(e)[:160],False)
         if isinstance(e,ValueError) and phase=="custom":phase="target"

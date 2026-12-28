@@ -5,7 +5,7 @@ const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { setTimeout: delay } = require("node:timers/promises");
 const { catalog, sandboxCatalog, plan } = require("./maa-plan.cjs");
-const { windows, simulated } = require("./maa-runner.cjs");
+const { windows, simulated, stages: runnerStages } = require("./maa-runner.cjs");
 const { normalizeRecruitment } = require("./maa-recruit.cjs");
 const { statistics, validCombatStats } = require("./maa-records.cjs");
 const storage = require("./queue-state.cjs");
@@ -414,7 +414,7 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
       // Retain accepted IDs, but never execute work owned by the old one.
       const verified = () => !signal.aborted && !writeFault && recheck() &&
         generation() === job.generation && digest() === approved;
-      let timedOut = false, enteredRunner = false;
+      let timedOut = false, enteredRunner = false, stage;
       async function waitForWrite() {
         const previous = row.step;
         const deadline = performance.now() + waitLimit;
@@ -459,6 +459,7 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
         const result = await runner.run(round, {
           signal, progress, confirm, claim: () => { claimed = true; },
         });
+        if (Object.hasOwn(runnerStages,result?.stage)) stage=runnerStages[result.stage];
         row.status = Object.hasOwn(states, result?.state) ? states[result.state] : states.unknown;
         if (result?.detail === "另一份 MAA 正在运行") row.detail = result.detail;
         if (Object.hasOwn(reasons, result?.reason)) row.detail = reasons[result.reason];
@@ -484,6 +485,10 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
       }
       if (timedOut) row.detail = "MAA 运行文件复核超时，本轮未下发";
       row.ended = Date.now();
+      if(stage&&(row.status===states.failed||row.status===states.unknown)) {
+        const elapsed = Math.max(0,Math.floor((row.ended-row.started)/1000));
+        row.detail = [stage+"（本轮 "+elapsed+" 秒）",row.detail||"执行器未返回完整结果"].join(" · ");
+      }
       // The execution receipt and the original opt-in are one durable unit.
       // Waiting for a new admission, closing MuMu or sending Bark all come later.
       let ticket;

@@ -157,7 +157,7 @@ for operation, reason in [("confirm", "auth"), ("heartbeat", "heartbeat"), ("sta
     count = calls.count("start")
     callbacks = []
     execute()
-    assert receipts[-1][:3] == ("unknown" if operation=="status" else "failed", None, reason)
+    assert receipts[-1][:3] == ("unknown" if operation=="status" else "failed", None, "noReceipt" if operation=="status" else reason)
     assert calls.count("start") == count + int(operation=="status")
 env["ask"] = request
 verify("success", [first, done, event("TaskChainStart", 22, "Infrast")],
