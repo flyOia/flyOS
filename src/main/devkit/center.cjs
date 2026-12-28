@@ -46,12 +46,13 @@ function createCenter(options) {
   const revision=new Map(),pages=new Map(),watches=[];
   let watched=false;
   const row=a=>{
-    const sample=memory(a.id), active=!!enabled(a);
+    const nativeMismatch=!!options.nativeMismatch?.(a);
+    const sample=memory(a.id), active=!!enabled(a)&&!nativeMismatch;
     const error=failures(a.id)||a.problem||sampleError(a.id,sample?.data)||(sample?.refreshFailed?"刷新失败":"");
     const period=interval(a)||60;
     const status=options.approvalIssue?.()?"授权暂不可读":health({id:a.id,active,pending:a.runtimePending||options.synchronizing?.(a.id),authorized:approved(a.id),invalid:a.invalid,sample,
       offline:options.online?.()===false,interval:period,failed:!!error});
-    return {id:a.id,name:a.name,version:a.version,active,health:status,error:classify(error),
+    return {id:a.id,name:a.name,version:a.version,active,nativeMismatch,health:nativeMismatch?"需更新插件":status,error:classify(error),
       ms:sample?.ms,time:a.id==="flclash"&&error?sample?.lastSuccess?.time:sample?.time,interval:period,revision:revision.get(a.id),digest:a.digest};
   };
   function watch(){

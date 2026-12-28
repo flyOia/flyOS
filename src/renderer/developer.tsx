@@ -10,7 +10,7 @@ const tabs=["运行诊断","双端预览","版本管理","Codex 交接"];
 const scenarios=["正常","空数据","电脑离线","登录失效","加载中","刷新失败"];
 
 type Row={id:string;name:string;health:string;version:string;digest?:string;time?:number;ms?:number;error?:string;
-  active:boolean;interval:number;revision?:{number:number;hint:string}};
+  active:boolean;nativeMismatch?:boolean;interval:number;revision?:{number:number;hint:string}};
 type Release={id:string;key:string;installed?:boolean;version:string;time:number;digest:string;dataVersion:number;note:string;checks?:string[]};
 type Snapshot={items:Row[];sandbox:boolean;updating:boolean};
 type Detail=Row&{manifest?:any;reading?:string;diagnostic:string;versions:any;history:any[];handoff:string;preview?:any;
@@ -123,7 +123,7 @@ function Versions({d,sandbox,busy,run}:{d:Detail;sandbox:boolean;busy:boolean;ru
   const command=(r:Release,rollback:boolean)=>run({op:"change",key:r.key,digest:r.digest,rollback});
   function release(r:Release,rollback=false) {
     const same=r.installed??(d.digest===r.digest), match=d.manifest?.dataVersion===r.dataVersion;
-    const compatible=d.id!=="flyos-mobile"||r.digest===v.host?.digest;
+    const compatible=(!d.nativeMismatch&&d.id!=="flyos-mobile")||r.digest===v.host?.digest;
     return <div className="devRelease" key={r.key}>
       <div><strong>{r.version}</strong> · <small>{r.key==="host"?"当前宿主":clock(r.time)}</small><code>{r.digest.slice(0,16)}</code>
         <p>{r.note||"未填写版本说明"}</p>{r.checks&&<small>{r.checks.join(" · ")}</small>}
@@ -135,6 +135,11 @@ function Versions({d,sandbox,busy,run}:{d:Detail;sandbox:boolean;busy:boolean;ru
   return <>
     <h3>当前安装</h3><p>版本 {d.version} · {d.active?"已启用":"未启用"}</p><code className="devDigest">{d.digest||"未通过校验"}</code>
     {v.status&&<p role="status" className={["failed","rolledBack","unconfirmed"].includes(v.status.phase)?"devError":"devHint"}>{v.status.message}</p>}
+    {["charger-monitor","ai-quota"].includes(d.id)&&<>
+      <h3>宿主附带版</h3>
+      {d.nativeMismatch&&<p className="devError">当前安装与宿主不匹配，已暂停使用。安装附带版前会备份原件和本机数据。</p>}
+      {v.host?release(v.host):<p className="devError">找不到匹配的附带版本，请检查宿主安装。</p>}
+    </>}
     {d.id==="flyos-mobile"&&<>
       <h3>手机服务与宿主版本</h3>
       <p>手机服务只运行随当前宿主提供的代码。安装副本与宿主不一致时，可以在这里修复。备份需要对应的宿主版本才能运行。</p>
@@ -169,6 +174,12 @@ export function DeveloperCenter({initialId,onBack}:{initialId?:string;onBack:()=
   const [detail,set]=useState<Detail|null>(null),[error,warn]=useState(""),[busy,lock]=useState(false);
   const [key,widget]=useState(""),[nonce,reload]=useState(0);
   const current=summary.items.find(p=>p.id===id);
+  const initialSelection=useRef(initialId);
+  useEffect(()=>{
+    if(!current||!initialSelection.current)return;
+    if(current.id===initialSelection.current&&current.nativeMismatch)open(2);
+    initialSelection.current=undefined;
+  },[current]);
   const next=()=>reload(i=>i+1);
   useEffect(()=>{
     let done=false,timer;
