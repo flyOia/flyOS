@@ -302,3 +302,82 @@ with tempfile.TemporaryDirectory() as root:
         {"level":6, "tags":["防护", "防护"]}, {"level":5, "tags":["近战位"]}]})
     assert chosen["stars"] == 5 and chosen["tags"] == ["近战位"]
     assert not recruit.highest({"tags":[" ", "防护"], "result":[{"level":5, "tags":["防护"]}]})
+
+    # Only a fresh location lets an incomplete result invalidate an offer.
+    def incomplete(what, details, **source):
+        prefix, raw = event(what=what, **source).split("SubTaskExtraInfo ", 1)
+        msg = json.loads(raw)
+        if details == "absent":
+            del msg["details"]
+        else:
+            msg["details"] = details
+        return prefix + "SubTaskExtraInfo " + json.dumps(msg)
+
+    for callback in ("RecruitResult", "RecruitTagsDetected"):
+        for details in ("absent", None, [], 0, "invalid", {}):
+            tracker = recruit.Recruitment(42, app, None, lambda: False)
+            tracker.begin()
+            send(slot(2), result(5), slot(4), result(6), slot(2))
+            for source in ({"pid":11}, {"task":22}, {"uuid":"other"}):
+                send(incomplete(callback, details, **source))
+            view = tracker.result()
+            assert not view["uncertain"] and [row["slot"] for row in view["pending"]] == [2, 4]
+            send(incomplete(callback, details))
+            view = tracker.result()
+            assert view["uncertain"] and [row["slot"] for row in view["pending"]] == [4], (callback, details, view)
+            send(result(5))
+            assert [row["slot"] for row in tracker.result()["pending"]] == [4]
+            send(slot(2), result(5), incomplete(callback, details))
+            assert [row["slot"] for row in tracker.result()["pending"]] == [2, 4]
+
+    # A new settlement can have a missing start, a malformed sequence or
+    # only an error. Neither screen is sufficient to identify a hire alone.
+    def across_callbacks(*between):
+        capture_tracker = recruit.Recruitment(42, app, None, lambda: True)
+        capture_tracker.begin()
+
+        def callbacks(*lines):
+            for line in lines:
+                capture_tracker.observe(line, (13, "Recruit"), "sample")
+
+        callbacks(action("RecruitFinish"), action("RecruitFinish", kind="SubTaskCompleted"))
+        with patch.object(recruit, "crop", return_value="frame") as capture, patch.object(
+                recruit, "recognize", side_effect=lambda frames: [["示例甲"] for _ in frames]):
+            capture_tracker.poll()
+            callbacks(*between)
+            capture_tracker.poll()
+            return capture_tracker.result(), capture.call_count
+
+    orphan = action("RecruitFinish", 2, "SubTaskCompleted")
+    for boundary in (orphan, event("SubTaskStart", details={"task":"RecruitFinish"}),
+                     action("RecruitFinish", 2, "SubTaskError"),
+                     *(action("RecruitFinish", n, kind) for n in (None, True, 0, "2", 101)
+                       for kind in ("SubTaskStart", "SubTaskCompleted"))):
+        view, count = across_callbacks(boundary)
+        assert count == 1 and not view["hired"] and view["uncertain"], (boundary, count, view)
+
+    # Repeated callbacks, foreign results and a legitimate second group.
+    view, count = across_callbacks(action("RecruitFinish"), action("RecruitFinish", 1, "SubTaskCompleted"),
+                                   event("SubTaskCompleted", task=14, details={"task":"RecruitFinish", "exec_times":2}))
+    assert count == 2 and view["hired"] == [{"name":"示例甲", "stars":3}] and not view["uncertain"]
+    view, count = across_callbacks(action("RecruitFinish", 2), orphan)
+    assert count == 2 and view["unread"] == 2 and not view["hired"] and not view["uncertain"]
+    view, count = across_callbacks(orphan, orphan, action("RecruitFinish", 2), orphan)
+    assert count == 1 and view["unread"] == 2 and not view["hired"] and view["uncertain"]
+
+    view, count = across_callbacks(action("RecruitFinish", 2), orphan, action("RecruitFinish", 1, "SubTaskCompleted"))
+    assert count == 1 and not view["hired"] and view["uncertain"]
+    view, count = across_callbacks(incomplete("RecruitResult", None))
+    assert count == 1 and not view["hired"] and view["uncertain"]
+
+    # Pass both failure paths to the actual report renderer.
+    tracker = recruit.Recruitment(42, app, None, lambda: True)
+    tracker.begin()
+    send(slot(2), result(5), slot(4), result(6), slot(2), incomplete("RecruitResult", None),
+         action("RecruitFinish"), action("RecruitFinish", kind="SubTaskCompleted"))
+    with patch.object(recruit, "crop", return_value="frame"), patch.object(
+            recruit, "recognize", side_effect=lambda frames: [["示例甲"] for _ in frames]):
+        tracker.poll()
+        send(orphan)
+        tracker.poll()
+        print(json.dumps(tracker.result()))

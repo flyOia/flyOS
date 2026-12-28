@@ -224,13 +224,18 @@ class Recruitment:
                 return
             if type(msg.get("taskid")) is not int or (uuid and msg.get("uuid") and msg["uuid"] != uuid):
                 return
-            info = msg.get("details")
+            what, info = msg.get("what"), msg.get("details")
+            # A tag callback still marks a visit if its payload was lost.
+            # Handle it like empty tags after checking the task and device.
             if not isinstance(info, dict):
-                return
-            what, step = msg.get("what"), info.get("task")
+                if event != "SubTaskExtraInfo" or what not in ("RecruitTagsDetected", "RecruitResult", "RecruitError"):
+                    return
+                info = {}
+            step = info.get("task")
             if step == "RecruitFinish" and msg.get("subtask") == "ProcessTask":
                 number = info.get("exec_times")
-                if type(number) is not int or not 1 <= number <= 100:
+                if event == "SubTaskError" or type(number) is not int or not 1 <= number <= 100:
+                    self.current = None
                     self.uncertain = True
                     return
                 key = (task[0], number)
@@ -238,7 +243,15 @@ class Recruitment:
                     self.groups[key] = []
                     self.current = key
                     self.until = time.monotonic()+3.5
-                elif event == "SubTaskCompleted" and key in self.groups:
+                elif key not in self.groups or (self.current is not None and key != self.current):
+                    # Never extend an older capture across a missed start or
+                    # an out-of-order callback. A lone completion counts once
+                    # as unread and a late start cannot reopen that group.
+                    self.current = None
+                    self.uncertain = True
+                    if event == "SubTaskCompleted":
+                        self.groups.setdefault(key, [])
+                elif event == "SubTaskCompleted":
                     self.completed.add(key)
                 return
             action = event in ("SubTaskStart", "SubTaskCompleted")
@@ -248,6 +261,7 @@ class Recruitment:
                 self.slot_tags = None
                 return
             if what == "RecruitError" or (action and step == "RecruitConfirm"):
+                self.current = None
                 self.pending.pop(self.slot, None)
                 self.slot = self.slot_tags = None
                 return
