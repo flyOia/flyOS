@@ -3,7 +3,7 @@ const {test}=require("node:test");
 const assert=require("node:assert/strict");
 const fs=require("node:fs"),os=require("node:os"),path=require("node:path");
 const create=require("../src/main/agenda.cjs");
-const {dayKey,shift,shiftMonth,span,occurs,entriesFor,homeworkRows}=require("../src/main/agenda-model.mjs");
+const {dayKey,shift,shiftMonth,span,occurs,dayAfterSave,entriesFor,homeworkRows}=require("../src/main/agenda-model.mjs");
 
 function fixture(t){
   const home=fs.mkdtempSync(path.join(os.tmpdir(),"flyos-agenda-"));
@@ -426,3 +426,39 @@ for(const mode of ["truncated","locked","resume-in-minute","both-blocked","overl
     assert.equal(posts.length,1);
   });
 }
+
+for(const [rule,origin,day] of [
+  ["daily","2026-12-29","2027-01-02"],
+  ["weekly","2026-09-21","2027-01-04"],
+  ["monthly","2026-12-31","2027-03-31"],
+  ["weekday","2026-12-25","2027-01-04"],
+]){
+  test("编辑重复日程保持当前发生日和完成记录 · "+rule,t=>{
+    const {command,open}=fixture(t);
+    const [created]=command({...first,repeat:rule,day:origin});
+    const [before]=command({op:"complete",id:created.id,revision:created.revision,day,done:true});
+    const change={...before,op:"edit",title:"改名",at:"11:20",lead:30};
+    command(change);
+    const selected=dayAfterSave(day,change,before);
+    assert.equal(selected,day);
+    const rows=open().command({op:"list"});
+    assert.equal(rows.length,1);
+    assert.equal(rows[0].day,origin);
+    assert.deepEqual(rows[0].done,[day]);
+    const [entry]=entriesFor(selected,rows,[],[],day);
+    assert.equal(entry.title,"改名");
+    assert.equal(entry.at,"11:20");
+    assert.equal(entry.done,true);
+  });
+}
+test("改期、新建或当前日期不再适用时跟随新日期，勾选和删除不跳页",()=>{
+  const day="2027-01-04",original={...first,day:"2026-09-21",repeat:"weekly"};
+  const edit={...original,op:"edit"};
+  assert.equal(dayAfterSave(day,{...edit,repeat:"daily"},original),day);
+  assert.equal(dayAfterSave(day,{...edit,repeat:"none"},original),original.day);
+  assert.equal(dayAfterSave(day,{...edit,repeat:"monthly"},original),original.day);
+  assert.equal(dayAfterSave(day,{...edit,day:"2026-12-28"},original),"2026-12-28");
+  assert.equal(dayAfterSave(day,{...edit,day:"2027-01-09",repeat:"none"},{...original,repeat:"none"}),"2027-01-09");
+  assert.equal(dayAfterSave(day,first),first.day);
+  for(const op of ["delete","complete"])assert.equal(dayAfterSave(day,{op,day:original.day},original),day);
+});
