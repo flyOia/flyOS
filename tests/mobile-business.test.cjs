@@ -640,3 +640,38 @@ test("作业采样用原快照时点恢复倒计时，去掉误记成截止的�
   assert.equal(rows["独立截止"].due,at+12345);
   assert.equal(fs.readFileSync(file,"utf8"),raw);
 });
+
+test("带逗号的倒计时按快照跨日，日历、手机首页与详情沿用相同截止顺序",async t=>{
+  const base=temporary(t),live=path.join(base,"plugins/homework");
+  fs.cpSync(plugin("homework").dir,live,{recursive:true});
+  const file=path.join(base,"data/plugins/homework/snapshot.json");
+  fs.mkdirSync(path.dirname(file),{recursive:true});
+  const start=new Date(2026,11,28,23,30),at=start.getTime()/1000;
+  const time="剩余 1 天，2 小时 30 分钟";
+  const due=new Date(2026,11,30,2).getTime()/1000;
+  const raw=JSON.stringify({at,rows:[
+    {title:"跨日",status:"未交",time,due:null},
+    {title:"较早",status:"未交",due:new Date(2026,11,30,1).getTime()/1000},
+    {title:"已有准确值",status:"未交",time,due:due-12},
+    {title:"已有完整倒计时",status:"未交",time,due},
+  ]});
+  fs.writeFileSync(file,raw);
+  const data=await require("../src/main/plugins.cjs").sample(read(live));
+  const {homeworkRows,entriesFor}=require("../src/main/agenda-model.mjs");
+  const items=homeworkRows(data.widgets.board,start);
+  const item=items.find(r=>r.title==="跨日");
+  assert.deepEqual([item.day,item.at,item.status],["2026-12-30","02:00","待提交"]);
+  assert.equal(entriesFor("2026-12-29",[],items,[],"2026-12-28").length,0);
+  assert.equal(entriesFor("2026-12-30",[],items,[],"2026-12-28").length,4);
+  const summary=projection("homework",data);
+  assert.deepEqual(summary.titles,["较早","已有准确值","跨日","已有完整倒计时"]);
+  assert.deepEqual(summary.deadlines,[due-3600,due-12,due,due]);
+  assert.ok(!JSON.stringify(summary).includes(time));
+  const {send,elements}=card("homework");
+  for(const detail of [false,true]){
+    send(summary,detail);
+    const titles=elements.assignments.children.map(row=>row.children[1].textContent);
+    assert.deepEqual(titles,summary.titles.slice(0,detail?4:2));
+  }
+  assert.equal(fs.readFileSync(file,"utf8"),raw);
+});

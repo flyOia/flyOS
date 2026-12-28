@@ -24,6 +24,7 @@ END_BEFORE = re.compile(r"(?<![已未])(?:截止|截至|到期|结束)(?:时间|
 END_AFTER = re.compile(r"\s*(?:截止|到期|结束)(?!时间|日期|[：:\s]*20\d\d)")
 REMAINING = re.compile(r"剩余(?:时间)?[：:\s]*")
 UNIT = re.compile(r"(\d{1,6})\s*(天|小时|分钟|分|秒)\s*")
+SEPARATOR = re.compile(r"[,，、]\s*")
 SECONDS = {"天":86400, "小时":3600, "分钟":60, "分":60, "秒":1}
 
 
@@ -62,7 +63,10 @@ def deadline_details(text, now):
         pos, seconds = left.end(), 0
         while part := UNIT.match(text, pos):
             seconds += int(part[1]) * SECONDS[part[2]]
-            pos = part.end()
+            # Only step over one separator between adjacent units. The next
+            # match is anchored, so a separate label ends this countdown.
+            separator = SEPARATOR.match(text, part.end())
+            pos = separator.end() if separator else part.end()
         if pos > left.end() and timestamp(now + seconds):
             info["due"] = now + seconds
     return info

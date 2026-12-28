@@ -111,3 +111,21 @@ test("同日按时刻再按仅日期排列，跨日与未定项在后，同值�
   assert.deepEqual(phone.deadlineHints,["","2026-03-08","2026-03-08","",""]);
   assert.equal(rows[0].title,"未定");
 });
+
+for(const separator of ["，",",","、"]){
+  test("跨日倒计时接受相邻时长之间的分隔符 "+separator,()=>checkLabels(`
+start=datetime(2026,12,28,23,30).timestamp()
+assert deadline("剩余 1 天${separator}2 小时 30 分钟", start)==datetime(2026,12,30,2).timestamp()
+assert deadline("发布时间 2026-12-10 09:00，剩余时间：1天 ${separator} 2小时、30分, 4秒",start)==start+95404
+assert deadline("剩余 0天${separator} 0小时${separator} 30分钟",start)==datetime(2026,12,29,0).timestamp()
+assert deadline("剩余 0 秒",start)==start
+`));
+}
+test("倒计时遇到无关文字、非法时长或连续分隔符停止，并尊重明确的截止文案",()=>checkLabels(`
+for tail in ("开放 2 小时", "发布 7 天", "已用 1 天", "2 次，开放 8 小时", "，2 小时", "-2 小时", "1.5 小时"):
+    assert deadline("剩余 1 天，"+tail,now)==now+86400, tail
+assert deadline("剩余，2 小时",now) is None
+assert deadline("剩余 1 天，2 小时，已截止",now) is None
+assert deadline("截止时间 2026-12-30 18:00，剩余 1天，2小时",now)==datetime(2026,12,30,18).timestamp()
+assert deadline_details("截止日期 2026-12-30，剩余 1天，2小时",now)["dueDay"]=="2026-12-30"
+`));
