@@ -468,10 +468,7 @@ export function Paper({
                     <Plus />
                   </Tool>
                 </h2>
-                <div className="applist" onWheel={e=>{
-                  const bar=e.currentTarget;
-                  if(!e.deltaX && bar.scrollWidth>bar.clientWidth)bar.scrollLeft+=e.deltaY;
-                }}>
+                <div className="applist">
                   {apps.map((a, i) => {
                     const Icon =
                       (
