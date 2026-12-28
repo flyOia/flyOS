@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const vm = require("node:vm");
-const { execFileSync } = require("node:child_process");
+const { spawnSync } = require("node:child_process");
 const { createBusiness, projection } = require("../src/main/business.cjs");
 const { demoStations } = require("../src/main/charger.cjs");
 const { read } = require("../src/main/plugins.cjs");
@@ -165,13 +165,29 @@ test("沙盒限制手机端口，加载旧配置时也校验", t=>{
   assert.throws(()=>createDevices(base,true));
 });
 
-test("充电站选站过滤、冷却恢复、乱序授权响应和预测样本检查", t=>{
-  const base=temporary(t);
-  const python=process.platform==="win32"?"python":"python3";
-  execFileSync(python,["-B","-X","utf8",path.join(__dirname,"mobile-charger.py")],{
-    env:{...process.env,FLYOS_ROOT:base,FLYOS_CHARGER_DATA:base},timeout:10000,windowsHide:true,
+for (const [group, title] of Object.entries({
+  queue:"选站过滤、冷却防重和登录拒绝", access:"授权按设备和范围恢复",
+  ordering:"乱序授权响应不覆盖新状态", forecast:"预测样本和间隔", recovery:"冷却不可读时保留状态",
+})) {
+  test("充电站"+title,t=>{
+    const base=temporary(t);
+    const python=process.platform==="win32"?"python":"python3";
+    const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith("FLYOS_")));
+    const started=Date.now();
+    const child=spawnSync(python,["-B","-X","utf8",path.join(__dirname,"mobile-charger.py"),group],{
+      env:{...env,PYTHONOPTIMIZE:"",FLYOS_ROOT:base,FLYOS_CHARGER_DATA:base},
+      timeout:30000,encoding:"utf8",windowsHide:true,
+    });
+    const stages=(child.stderr||"").split(/\r?\n/).filter(line=>line.startsWith("[charger] "));
+    const checkpoints=stages.filter(line=>!line.startsWith("[charger] replace-busy "));
+    if(stages.at(-1)?.startsWith("[charger] replace-busy "))checkpoints.push(stages.at(-1));
+    t.diagnostic(group+" total_ms="+(Date.now()-started)+" "+(checkpoints.join(" ")||"waiting for imports"));
+    if(child.error)throw child.error;
+    assert.equal(child.status,0,child.stderr);
+    assert.ok(stages.some(line=>line.startsWith("[charger] "+group+" ")));
+    assert.match(stages.at(-1),/^\[charger\] done elapsed_ms=\d+ retries=\d+$/);
   });
-});
+}
 
 test("仅沙盒允许复核手机服务后重载，日常服务维持固定授权", t => {
   const { mobileBridge } = require("../src/main/mobile.cjs");

@@ -64,6 +64,38 @@ class ChargerState(unittest.TestCase):
         with patch.object(monitor, "collect", return_value=response):
             monitor.run_round(gui.load_cfg(), monitor.load_state())
 
+    def test_file_replacement_backoff_and_exhaustion(self):
+        # Keep the Windows contention cases deterministic, including their
+        # cumulative waiting time, without slowing down the normal suite.
+        replace = os.replace
+        for name, save, target, value in [
+            ("queue", gui.save_cfg, Path(gui.CFG_PATH), CONFIG),
+            ("cooldown", monitor.save_state, self.file, {"ABC": 13}),
+        ]:
+            for blocked in (11, 12):
+                with self.subTest(name=name, blocked=blocked):
+                    target.write_bytes(b"{}")
+                    attempts = 0
+
+                    def busy(source, dest):
+                        nonlocal attempts
+                        attempts += 1
+                        if attempts <= blocked:
+                            raise PermissionError("mock holder")
+                        return replace(source, dest)
+
+                    with patch.object(os, "replace", busy), patch("time.sleep") as sleep:
+                        if blocked == 12:
+                            with self.assertRaises(PermissionError):
+                                save(value)
+                            self.assertEqual(target.read_bytes(), b"{}")
+                        else:
+                            save(value)
+                            self.assertEqual(gui.load_cfg() if name == "queue" else monitor.load_state(), value)
+                    self.assertEqual(attempts, 12)
+                    self.assertEqual([c.args[0] for c in sleep.call_args_list], [0.04*i for i in range(1,12)])
+                    self.assertFalse(list(target.parent.glob("*.tmp")))
+
     def test_denial_survives_read_error_and_stop(self):
         self.arm(True)
         self.file.write_text('{"_login_required":["sites"],"ABC":13}', encoding="utf8")
