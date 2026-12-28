@@ -23,7 +23,7 @@ const dragType="application/x-flyos-personal-event";
 const eventKey=(r:any)=>r.type+"-"+r.id;
 
 type Reminder={id:string;revision:string;day:string;title:string;at:string;state:"pending"|"unknown"|"unregistered"};
-function ReminderWarnings({items}:{items:Personal[]}){
+function ReminderWarnings({items,readOnly,onStatus}:{items:Personal[];readOnly:boolean;onStatus:(value:boolean)=>void}){
   const [warnings,show]=useState<Reminder[]>([]);
   const [error,warn]=useState("");
   const [busy,lock]=useState(false);
@@ -31,8 +31,11 @@ function ReminderWarnings({items}:{items:Personal[]}){
   async function refresh(){
     const token=++request.current;
     try{
-      const rows=await call({op:"reminders"});
-      if(token===request.current)show(rows);
+      const status=await call({op:"reminders",withStatus:true});
+      if(token===request.current){
+        show(status.warnings);
+        onStatus(status.readOnly);
+      }
     }catch{
       if(token===request.current)warn("提醒记录暂时无法读取，请核对日程文件。");
     }
@@ -43,7 +46,7 @@ function ReminderWarnings({items}:{items:Personal[]}){
     return ()=>{clearInterval(timer);request.current++};
   },[items]);
   async function act(row:Reminder,op:string){
-    if(busy)return;
+    if(busy||readOnly)return;
     lock(true);warn("");
     try{await call({op,id:row.id,revision:row.revision,day:row.day})}
     catch{warn("此提醒无法处理，请核对日程和收件箱。")}
@@ -53,8 +56,8 @@ function ReminderWarnings({items}:{items:Personal[]}){
   return <div className="agReminders" aria-live="polite">
     {warnings.map(r=><div key={r.id+r.day} className="agAlert">
       <span>{r.title} · {r.day} {r.at} · {r.state==="unregistered"?"提醒登记失败，请解除日程文件占用后重试":r.state==="pending"?"提醒未写入收件箱":"提醒是否已入箱尚未确认，请先核对，系统不会重发"}</span>
-      {r.state!=="unknown"&&<button disabled={busy} onClick={()=>act(r,"retryReminder")}>重试提醒</button>}
-      <button disabled={busy} onClick={()=>act(r,"dismissReminder")}>已知晓</button>
+      {r.state!=="unknown"&&<button disabled={busy||readOnly} onClick={()=>act(r,"retryReminder")}>重试提醒</button>}
+      <button disabled={busy||readOnly} onClick={()=>act(r,"dismissReminder")}>已知晓</button>
     </div>)}
     {error&&<div className="agAlert">{error}<button onClick={()=>{warn("");void refresh()}}>重新读取</button></div>}
   </div>;
@@ -120,7 +123,9 @@ export function AgendaCenter({page,now,tasks,dailyIssue,homework,openPage,home,a
   const [assignmentFilter,filterAssignments]=useState("全部");
   const [draft,edit]=useState<Personal|null>(null);
   const [error,warn]=useState(""),[busy,setBusy]=useState(false);
-  const [ready,loaded]=useState(false);
+  const [loadedOnce,loaded]=useState(false);
+  const [readOnly,setReadOnly]=useState(false);
+  const ready=loadedOnce&&!readOnly;
   const saving=useRef(false);
   const [hover,dragTo]=useState("");
   const [moving,drag]=useState<Personal|null>(null);
@@ -150,8 +155,8 @@ export function AgendaCenter({page,now,tasks,dailyIssue,homework,openPage,home,a
     if(saving.current)return;
     saving.current=true;setBusy(true);warn("");
     try{
-      const next=await call(arg);
-      setPersonal(next);loaded(true);
+      const next=await call({...arg,withStatus:true});
+      setPersonal(next.items);setReadOnly(next.readOnly);loaded(true);
       if(arg.op!=="list"){
         edit(null);confirmMove(null);
         if(arg.day&&arg.op!=="complete")select(arg.day);
@@ -171,7 +176,7 @@ export function AgendaCenter({page,now,tasks,dailyIssue,homework,openPage,home,a
     warn("");edit({title:"",day,at,repeat:"none",lead:null});
   }
   function dragProps(item?:Personal){
-    if(!item)return {};
+    if(!item||!ready)return {};
     return {draggable:!busy,onDragStart:(e:React.DragEvent)=>{
       e.dataTransfer.setData(dragType,item.id!);e.dataTransfer.effectAllowed="move";drag(item);
     },onDragEnd:()=>{drag(null);dragTo("")}};
@@ -202,11 +207,11 @@ export function AgendaCenter({page,now,tasks,dailyIssue,homework,openPage,home,a
       className={r.done?"agDone":""} {...dragProps(r.item)}>
       <time>{r.late&&r.day!==day?r.day.slice(5):r.at||(r.type==="auto"?"未记录":"全天")}</time>
       {r.item?<button className="agTick" aria-pressed={r.done} aria-label={(r.done?"撤回完成 ":"完成 ")+r.title}
-        disabled={busy} onClick={()=>save({op:"complete",id:r.id,revision:r.item.revision,day,done:!r.done})}>
+        disabled={!ready||busy} onClick={()=>save({op:"complete",id:r.id,revision:r.item.revision,day,done:!r.done})}>
         {r.done&&<Check/>}</button>:<i className="agSource">{r.type==="homework"?<BookOpen/>:<Timer/>}</i>}
       <div><strong>{r.title}</strong><small><span className={r.late?"agDanger":""}>{r.status}</span>
         {r.note&&" · "+r.note}</small></div>
-      {r.item&&<button className="agEdit" aria-label={"编辑 "+r.title} onClick={()=>{warn("");edit(r.item)}}><Pencil/></button>}
+      {r.item&&<button className="agEdit" disabled={!ready||busy} aria-label={"编辑 "+r.title} onClick={()=>{warn("");edit(r.item)}}><Pencil/></button>}
     </li>)}</ol>;
   }
   const picker=<div className="agPicker">
@@ -223,10 +228,14 @@ export function AgendaCenter({page,now,tasks,dailyIssue,homework,openPage,home,a
       <button onClick={()=>openPage(calendar?"daily":"month")}>{calendar?<ListTodo/>:<CalendarDays/>}{calendar?"每日任务":"本月日历"}</button>
       <button className="agPrimary" disabled={!ready||busy} onClick={()=>create()}><Plus/>新建日程</button>
     </div>
-    <ReminderWarnings items={personal}/>
+    {readOnly&&<div role="alert" className="agAlert">
+      备用提醒记录无法读取，日程暂为只读。请保留并检查 agenda-pending.json，恢复后核对未发送的提醒。
+      <button disabled={busy} onClick={()=>save({op:"list"})}><RefreshCw/>重新读取日程</button>
+    </div>}
+    <ReminderWarnings items={personal} readOnly={readOnly} onStatus={setReadOnly}/>
     {error&&!draft&&<div role="alert" className="agAlert">{error}<button onClick={()=>save({op:"list"})}><RefreshCw/>重新读取</button></div>}
     {move&&<div role="alert" className="agAlert">整组日程改从 {move.day} {move.at} 开始，完成记录将重置。
-      <button onClick={()=>confirmMove(null)}>取消</button><button disabled={busy} onClick={()=>save({...move,op:"edit"})}>确认移动</button></div>}
+      <button onClick={()=>confirmMove(null)}>取消</button><button disabled={!ready||busy} onClick={()=>save({...move,op:"edit"})}>确认移动</button></div>}
     <div className="agLayout">
       <section className="agMain">
         <div className="agTools">{picker}

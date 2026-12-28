@@ -47,18 +47,24 @@ function decodeDeferred(bytes){
 module.exports=function createAgenda({home,notify,now=()=>new Date(),enqueue=(_key,title,body)=>notify(title,body),received=()=>false}){
   const store=createListStore(home,"agenda.json",decode);
   const fallback=createListStore(home,"agenda-pending.json",decodeDeferred);
-  let rows, deferred;
+  let rows, deferred=[], readOnly=false;
   function defer(entries){
     if(!entries.length)return;
     deferred.push(...entries);
     // Keep the in-memory copy if the entire profile is temporarily unwritable.
-    try{fallback.save(deferred)}catch{}
+    if(!readOnly)try{fallback.save(deferred)}catch{}
   }
   const problem="个人日程无法读取或保存。请检查 agenda.json 和 agenda-pending.json，恢复后重新读取。";
   function load(){
     try {
       rows=store.load();
-      deferred??=fallback.load();
+      // An unreadable backup must not hide the primary calendar. Keep any
+      // unsaved attempts in memory until both stores can be reconciled.
+      try{
+        const saved=fallback.load();
+        deferred=deferred.concat(saved);
+        readOnly=false;
+      }catch{readOnly=true}
       const byId=new Map(rows.map(row=>[row.id,row]));
       deferred=deferred.filter(d=>{
         const row=byId.get(d.id);
@@ -77,7 +83,7 @@ module.exports=function createAgenda({home,notify,now=()=>new Date(),enqueue=(_k
     // removed. Old fallback entries are harmless after a crash (see load).
     if(deferred.length){
       deferred=[];
-      try{fallback.save([])}catch{}
+      if(!readOnly)try{fallback.save([])}catch{}
     }
   }
   function confirmed(row,delivery){
@@ -118,14 +124,16 @@ module.exports=function createAgenda({home,notify,now=()=>new Date(),enqueue=(_k
     if(op==="reminders"){
       if(!rows)load();
       const blocked=new Set(deferred.map(d=>d.key));
-      return rows.flatMap(row=>(row.deliveries||[]).map(d=>({
+      const warnings=rows.flatMap(row=>(row.deliveries||[]).map(d=>({
         id:row.id,revision:row.revision,day:d.day,title:row.title,at:row.at,
         state:blocked.has(d.key)?"unregistered":d.state==="sending"?"unknown":d.state,
       })));
+      return input.withStatus?{warnings,readOnly}:warnings;
     }
     if(op==="list")load();
     else {
       if(!rows)throw Error(problem);
+      if(readOnly)throw Error("日程暂为只读，请恢复 agenda-pending.json 后重新读取。");
       const version=randomUUID();
       if(op==="add"){
         persist([...rows,{...fields(input),id:randomUUID(),revision:version,done:[]}]);
@@ -164,7 +172,8 @@ module.exports=function createAgenda({home,notify,now=()=>new Date(),enqueue=(_k
         }
       }
     }
-    return rows.map(({reminded,deliveries,...row})=>row);
+    const items=rows.map(({reminded,deliveries,...row})=>row);
+    return input.withStatus?{items,readOnly}:items;
   }
 
   // The deadline can fall on a different day than the reminder. Compare
@@ -172,7 +181,7 @@ module.exports=function createAgenda({home,notify,now=()=>new Date(),enqueue=(_k
   function tick(){
     const unregistered=new Map();
     try {
-      if(!rows)load();
+      if(!rows||readOnly)load();
       const clock=now(), today=dayKey(clock);
       const days=[today,shift(today,1),shift(today,2)];
       // Collect the full minute before writing the first intent. If a
@@ -191,6 +200,21 @@ module.exports=function createAgenda({home,notify,now=()=>new Date(),enqueue=(_k
               at:row.at,lead:row.lead,start:row.day,repeat:row.repeat});
           break;
         }
+      }
+      if(readOnly){
+        // Never replace the failed backup or send while reconciliation is
+        // blocked. Persist only unattempted delivery metadata in the healthy
+        // primary file, so the warning also survives a restart mid-outage.
+        if(unregistered.size||deferred.length){
+          for(const row of rows){
+            const entry=unregistered.get(row.id);
+            if(entry)(row.deliveries??=[]).push({
+              day:entry.day,key:randomUUID().replaceAll("-",""),state:"pending",
+            });
+          }
+          persist(rows);
+        }
+        return;
       }
       // Once storage recovers, keep late items in the primary list for
       // explicit retry. Do not dispatch reminders beyond the due minute.
