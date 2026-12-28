@@ -1,4 +1,4 @@
-import os, json, time, math
+import os, json, time, math, re
 from pathlib import Path
 from datetime import datetime
 
@@ -16,6 +16,41 @@ def read(name):
         return json.loads((ROOT / name).read_text(encoding='utf8'))
     except (OSError, ValueError):
         return {}
+
+def deadline_details(text, now):
+    """Keep a date without a time separate. Never anchor unknown work to today."""
+    text = text if isinstance(text, str) else ""
+    info = {"due": None, "dueDay": None, "overdue": bool(re.search(r"已(?:截止|过期|逾期|结束)", text))}
+    dates = list(re.finditer(r"(?<!\d)(20\d\d)[年./-](\d{1,2})[月./-](\d{1,2})日?(?!\d)", text))
+    if dates:
+        # A start/end range alone is ambiguous. Only take its explicitly labelled end.
+        match = dates[-1]
+        if len(dates)>1 and not re.search(r"截止(?:时间|日期)?[：:\s]*$", text[:match.start()]):
+            return info
+        if re.search(r"开始|发布|提交时间",text) and not re.search(r"截止|到期",text):
+            return info
+        clock = re.match(r"^[\sT]*(\d{1,2})[:：](\d{2})(?:[:：](\d{2}))?(?!\d)", text[match.end():])
+        try:
+            parts = [int(n) for n in match.groups()]
+            if clock:
+                info["due"] = datetime(*parts, *(int(n) for n in clock.groups("0"))).timestamp()
+            else:
+                info["dueDay"] = datetime(*parts).date().isoformat()
+        except (ValueError, OSError, OverflowError):
+            pass
+    elif "剩余" in text and not info["overdue"]:
+        units = {"天":86400, "小时":3600, "分钟":60, "分":60, "秒":1}
+        parts = re.findall(r"(?<!\d)(\d{1,6})\s*(天|小时|分钟|分|秒)", text.split("剩余",1)[1])
+        if parts:
+            due = now + sum(int(amount)*units[unit] for amount,unit in parts)
+            if timestamp(due):
+                info["due"] = due
+    return info
+
+
+def deadline(text, now):
+    return deadline_details(text, now)["due"]
+
 
 def category(status):
     if status in ('未交','未提交','未完成','待提交','打回重做','已打回','被打回','待重做','未做','待完成'):
@@ -70,6 +105,15 @@ def sample():
     rows = d['rows']
     for r in rows:
         r['group'] = category(r['status'])
+        if not r.get('due'):
+            # Anchor old relative labels to the original snapshot, never to a later read.
+            info = deadline_details(r.get('time'), d['at'])
+            if info['due'] is not None:
+                r['due'] = info['due']
+            if info['dueDay']:
+                r['dueDay'] = info['dueDay']
+            if info['overdue'] and r['group'] == '未交':
+                r['overdue'] = True
     rows.sort(key=lambda r:r.get('due') or 1e14)
     count = sum(r['group']=='未交' for r in rows)
     stamp = datetime.fromtimestamp(d['at']).strftime('%m/%d %H:%M')

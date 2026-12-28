@@ -32,9 +32,10 @@ fly.mount((d, state) => {
     const item = node(rows, "article"), due = d.deadlines[i] * 1000;
     node(item, "small", d.courses[i]);
     node(item, "h3", d.titles[i]);
-    const urgent = selected === "未交" && due && due - Date.now() < 86400000;
+    const hint = d.deadlineHints?.[i];
+    const urgent = d.groups[i]==="未交" && (hint==="已截止" || (due && due - Date.now() < 86400000));
     node(item, "time", due ? fly.date(due) + (urgent && due < Date.now() ? " 已到期，请复核" : " 截止")
-      : "未标明截止时间", urgent ? "warn" : "");
+      : hint==="已截止"?"已截止，请复核":hint?hint+" 截止":"未标明截止时间", urgent ? "warn" : "");
   }
   if (!visible.length) node(rows, "small", d.partial && selected !== "未交"
     ? "手机只显示部分清单，请在电脑查看这个分组。"
