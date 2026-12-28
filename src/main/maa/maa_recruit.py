@@ -225,14 +225,28 @@ class Recruitment:
             if type(msg.get("taskid")) is not int or (uuid and msg.get("uuid") and msg["uuid"] != uuid):
                 return
             what, info = msg.get("what"), msg.get("details")
+            action = event in ("SubTaskStart", "SubTaskCompleted")
+            step = info.get("task") if isinstance(info, dict) else None
+            # The refresh notification itself is sufficient, even when it
+            # carries no details. A new screen can never finish an old capture.
+            if what == "RecruitTagsRefreshed" or (action and step == "RecruitRefreshConfirm"):
+                self.current = self.slot_tags = None
+                if self.slot is None:
+                    self.uncertain = True
+                else:
+                    self.pending.pop(self.slot, None)
+                return
             # A tag callback still marks a visit if its payload was lost.
             # Handle it like empty tags after checking the task and device.
             if not isinstance(info, dict):
                 if event != "SubTaskExtraInfo" or what not in ("RecruitTagsDetected", "RecruitResult", "RecruitError"):
                     return
                 info = {}
-            step = info.get("task")
             if step == "RecruitFinish" and msg.get("subtask") == "ProcessTask":
+                # A settled operator separates completed tag groups. Retain
+                # the old offer, not its position for a subsequent refresh.
+                if self.slot_tags is not None:
+                    self.slot = self.slot_tags = None
                 number = info.get("exec_times")
                 if event == "SubTaskError" or type(number) is not int or not 1 <= number <= 100:
                     self.current = None
@@ -253,12 +267,6 @@ class Recruitment:
                         self.groups.setdefault(key, [])
                 elif event == "SubTaskCompleted":
                     self.completed.add(key)
-                return
-            action = event in ("SubTaskStart", "SubTaskCompleted")
-            if what == "RecruitTagsRefreshed" or (action and step == "RecruitRefreshConfirm"):
-                # Only an explicit refresh allows another group in the same slot.
-                self.pending.pop(self.slot, None)
-                self.slot_tags = None
                 return
             if what == "RecruitError" or (action and step == "RecruitConfirm"):
                 self.current = None
@@ -294,6 +302,9 @@ class Recruitment:
             if best and better_offer(best["stars"], best["tags"], self.pending.get(self.slot)):
                 self.pending[self.slot] = best
         except (ValueError, TypeError, AttributeError, RecursionError):
+            # A truncated callback may hide a screen or position change.
+            # Keep verified offers but require a new marker for the next one.
+            self.current = self.slot = self.slot_tags = None
             self.uncertain = True
 
     def poll(self):
