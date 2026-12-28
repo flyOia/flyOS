@@ -205,3 +205,153 @@ test("收件箱成功而日程写回中断，重启只核对原编号",t=>{
   assert.equal(fs.readdirSync(inbox).length,1);
   assert.equal(JSON.parse(fs.readFileSync(path.join(home,"agenda.json")))[0].reminded,first.day);
 });
+
+for(const mode of ["short","minute","edited","completed","deleted","writeback"]){
+  test("日程登记受阻保留同分钟的每一项 · "+mode,t=>{
+    const {home,command,service,state,posts,open}=fixture(t);
+    const [one]=command(first);
+    command({...first,title:"清单"});
+    const rename=fs.renameSync;
+    let blocked=true;
+    t.mock.method(fs,"renameSync",(from,to)=>{
+      if(blocked&&to===path.join(home,"agenda.json"))throw Object.assign(Error("busy"),{code:"EBUSY"});
+      return rename(from,to);
+    });
+    const start=state.now.getTime();
+    for(let n=0;n<(mode==="short"?1:6);n++){
+      state.now=new Date(start+10000*n);service.tick();
+      assert.equal(posts.length,0);
+      const warnings=service.command({op:"reminders"});
+      assert.equal(warnings.length,2);
+      assert.ok(warnings.every(r=>r.state==="unregistered"));
+    }
+    blocked=false;
+    if(mode==="short"){
+      service.tick();service.tick();open().tick();
+      assert.equal(posts.length,2);assert.deepEqual(service.command({op:"reminders"}),[]);
+      return;
+    }
+    state.now=new Date(start+60000);
+    if(mode==="edited"||mode==="completed"||mode==="deleted"){
+      const rows=JSON.parse(fs.readFileSync(path.join(home,"agenda.json")));
+      if(mode==="edited"){rows[0].revision="changed";rows[0].at="10:00"}
+      if(mode==="completed")rows[0].done=[first.day];
+      if(mode==="deleted")rows.shift();
+      fs.writeFileSync(path.join(home,"agenda.json"),JSON.stringify(rows));
+    }
+    const reboot=open();
+    reboot.tick();
+    assert.equal(posts.length,0);
+    const warnings=reboot.command({op:"reminders"});
+    if(mode==="edited"||mode==="completed"||mode==="deleted"){
+      assert.deepEqual(warnings.map(w=>w.title),["清单"]);
+      assert.throws(()=>reboot.command({op:"retryReminder",...one,day:first.day}));
+      return;
+    }
+    assert.equal(warnings.length,2);
+    const retry={...warnings[0],op:"retryReminder"};
+    if(mode==="writeback"){
+      blocked=true;assert.throws(()=>reboot.command(retry));blocked=false;
+      assert.equal(posts.length,0);
+      assert.equal(reboot.command({op:"reminders"}).length,2);
+    }
+    reboot.command(retry);
+    assert.throws(()=>reboot.command(retry));
+    reboot.command({...warnings[1],op:"dismissReminder"});
+    assert.equal(posts.length,1);
+    const final=open();final.tick();
+    assert.deepEqual(final.command({op:"reminders"}),[]);
+  });
+}
+
+for(const mode of ["valid","empty","unrelated","wrong-body","invalid","duplicate","missing","large"]){
+  test("核对投递原件的结构、编号和内容 · "+mode,t=>{
+    const {home,command,state}=fixture(t);
+    command(first);
+    const dir=path.join(home,"inbox");fs.mkdirSync(dir);
+    let calls=0,expected,file;
+    const firstRun=create({home,now:()=>state.now,enqueue(key,title,body){
+      calls++;
+      file=path.join(dir,key+".json");
+      expected=JSON.stringify({app:"flyOS",title,body});
+      const text={valid:expected,empty:"",unrelated:JSON.stringify({app:"other",title,body}),
+        "wrong-body":JSON.stringify({app:"flyOS",title,body:"different"}),invalid:"{",
+        duplicate:expected.replace("{",'{"app":"other",'),large:expected+" ".repeat(33000)}[mode];
+      if(text!==undefined)fs.writeFileSync(file,text);
+      throw Error("missing acknowledgement");
+    }});
+    firstRun.tick();
+    const prior=fs.existsSync(file)?fs.readFileSync(file):null;
+    const inbox=require("../src/main/agenda-inbox.cjs")(home,()=>{});
+    const reboot=create({home,now:()=>state.now,...inbox});
+    reboot.tick();reboot.tick();
+    const warnings=reboot.command({op:"reminders"});
+    assert.equal(calls,1);
+    if(mode==="valid")return assert.deepEqual(warnings,[]);
+    assert.equal(warnings[0]?.state,"unknown");
+    assert.throws(()=>reboot.command({...warnings[0],op:"retryReminder"}));
+    if(prior)assert.deepEqual(fs.readFileSync(file),prior);
+    else assert.equal(fs.existsSync(file),false);
+    fs.writeFileSync(file,expected);
+    state.now=new Date("2027-01-01T00:04:00");
+    reboot.tick();
+    assert.deepEqual(reboot.command({op:"reminders"}),[]);
+  });
+}
+
+test("同名异常文件不得被补发覆盖",t=>{
+  const {home}=fixture(t),dir=path.join(home,"inbox");
+  fs.mkdirSync(dir);
+  const key="c".repeat(32),file=path.join(dir,key+".json");
+  fs.writeFileSync(file,"{}");
+  const inbox=require("../src/main/agenda-inbox.cjs")(home,()=>{});
+  assert.throws(()=>inbox.enqueue(key,"日程提醒","测试 · 今天 14:00"));
+  assert.equal(fs.readFileSync(file,"utf8"),"{}");
+});
+
+test("登记与备用记录同时受阻时保留本次提示，恢复后跨进程可见，不迟发",t=>{
+  const {home,service,state,posts,open,command}=fixture(t);
+  command(first);
+  const rename=fs.renameSync,write=fs.writeFileSync;
+  let locked=true;
+  t.mock.method(fs,"renameSync",(from,to)=>{
+    if(locked&&to===path.join(home,"agenda.json"))throw Error("busy");
+    return rename(from,to);
+  });
+  t.mock.method(fs,"writeFileSync",(file,...args)=>{
+    if(locked&&file===path.join(home,"agenda-pending.json"))throw Error("busy");
+    return write(file,...args);
+  });
+  service.tick();
+  assert.equal(service.command({op:"reminders"})[0].state,"unregistered");
+  locked=false;state.now=new Date("2027-01-01T00:02:00");service.tick();
+  const reboot=open();
+  const [warning]=reboot.command({op:"reminders"});
+  assert.equal(warning.state,"pending");assert.equal(posts.length,0);
+  reboot.command({...warning,op:"dismissReminder"});
+  assert.deepEqual(open().command({op:"reminders"}),[]);
+});
+
+test("多项提醒中第一条写回受阻，恢复时仅第二条未登记",t=>{
+  const {home,state,command}=fixture(t);
+  command(first);command({...first,title:"第二条"});
+  const dir=path.join(home,"inbox");fs.mkdirSync(dir);
+  const createInbox=require("../src/main/agenda-inbox.cjs");
+  const open=()=>create({home,now:()=>state.now,...createInbox(home,()=>{})});
+  const rename=fs.renameSync;let writes=0;
+  t.mock.method(fs,"renameSync",(from,to)=>{
+    if(to===path.join(home,"agenda.json")&&++writes===2)throw Error("busy");
+    return rename(from,to);
+  });
+  open().tick();
+  const original=fs.readdirSync(dir);
+  assert.equal(original.length,1);
+  state.now=new Date("2027-01-01T00:04:00");
+  const reboot=open();reboot.tick();
+  const warnings=reboot.command({op:"reminders"});
+  assert.deepEqual(warnings.map(w=>w.title),["第二条"]);
+  assert.deepEqual(fs.readdirSync(dir),original);
+  reboot.command({...warnings[0],op:"retryReminder"});
+  assert.equal(fs.readdirSync(dir).length,2);
+  assert.deepEqual(open().command({op:"reminders"}),[]);
+});

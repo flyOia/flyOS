@@ -25,6 +25,7 @@ function decode(bytes){
       for(const d of item.deliveries){
         check(validDay(d.day)&&!dates.has(d.day)&&typeof d.key==="string"&&/^[a-f0-9]{32}$/.test(d.key));
         check(["pending","sending","unknown"].includes(d.state));
+        check(d.body===undefined||(typeof d.body==="string"&&d.body.length<=160));
         dates.add(d.day);
       }
     }
@@ -32,20 +33,60 @@ function decode(bytes){
   }
   return rows;
 }
+// This file only records attempts that failed *before* creating an inbox
+// item. Never use it as proof that an interrupted send can be repeated.
+function decodeDeferred(bytes){
+  const entries=parseArray(bytes);
+  for(const d of entries){
+    check(typeof d?.id==="string"&&typeof d.revision==="string"&&validDay(d.day));
+    check(validTime(d.at)&&reminders.includes(d.lead)&&validDay(d.start)&&Object.hasOwn(repeats,d.repeat));
+    check(typeof d.key==="string"&&/^[a-f0-9]{32}$/.test(d.key));
+  }
+  return entries;
+}
 module.exports=function createAgenda({home,notify,now=()=>new Date(),enqueue=(_key,title,body)=>notify(title,body),received=()=>false}){
   const store=createListStore(home,"agenda.json",decode);
-  let rows;
-  const problem="个人日程无法读取或保存。请检查 agenda.json，恢复后重新读取。";
+  const fallback=createListStore(home,"agenda-pending.json",decodeDeferred);
+  let rows, deferred;
+  function defer(entries){
+    if(!entries.length)return;
+    deferred.push(...entries);
+    // Keep the in-memory copy if the entire profile is temporarily unwritable.
+    try{fallback.save(deferred)}catch{}
+  }
+  const problem="个人日程无法读取或保存。请检查 agenda.json 和 agenda-pending.json，恢复后重新读取。";
   function load(){
-    try {rows=store.load()}
-    catch {rows=undefined;throw Error(problem)}
+    try {
+      rows=store.load();
+      deferred??=fallback.load();
+      const byId=new Map(rows.map(row=>[row.id,row]));
+      deferred=deferred.filter(d=>{
+        const row=byId.get(d.id);
+        if(!row||row.revision!==d.revision||row.at!==d.at||row.lead!==d.lead||
+           row.day!==d.start||row.repeat!==d.repeat||!occurs(row,d.day)||
+           row.done.includes(d.day)||row.reminded>=d.day||row.deliveries?.some(r=>r.day===d.day))return false;
+        (row.deliveries??=[]).push({day:d.day,key:d.key,state:"pending"});
+        return true;
+      });
+    }catch {rows=undefined;throw Error(problem)}
   }
   function persist(next){
     try {store.save(next);rows=next}
     catch {rows=undefined;throw Error(problem)}
+    // Every pending item is now in the primary file or has been explicitly
+    // removed. Old fallback entries are harmless after a crash (see load).
+    if(deferred.length){
+      deferred=[];
+      try{fallback.save([])}catch{}
+    }
   }
-  function confirmed(key){
-    try{return received(key)===true}catch{return false}
+  function confirmed(row,delivery){
+    // Legacy records have no frozen body. Accept only the two original date
+    // formats, since a reboot can occur after midnight.
+    const bodies=delivery.body?[delivery.body]:["今天",delivery.day].map(
+      date=>row.title+" · "+date+" "+row.at);
+    try{return bodies.some(body=>received(delivery.key,"日程提醒",body)===true)}
+    catch{return false}
   }
   function record(row,day,delivery){
     const next={...row,deliveries:(row.deliveries||[]).filter(d=>d.day!==day)};
@@ -54,18 +95,21 @@ module.exports=function createAgenda({home,notify,now=()=>new Date(),enqueue=(_k
     persist(rows.map(r=>r.id===row.id?next:r));
     return next;
   }
-  function deliver(row,day){
+  function deliver(row,day,registered){
     const previous=row.deliveries?.find(d=>d.day===day);
     if(previous&&previous.state!=="pending")return;
     const key=previous?.key??randomUUID().replaceAll("-","");
     // First commit the intent. An interrupted send can only be reconciled
     // by identifier, never by retrying an unconfirmed delivery.
-    const staged=record(row,day,{day,key,state:"sending"});
+    const body=row.title+" · "+(day===dayKey(now())?"今天":day)+" "+row.at;
+    const intent={day,key,state:"sending",body};
+    const staged=record(row,day,intent);
+    registered?.();
     let pending;
     try{
-      enqueue(key,"日程提醒",row.title+" · "+(day===dayKey(now())?"今天":day)+" "+row.at);
+      enqueue(key,"日程提醒",body);
     }catch(error){
-      if(!confirmed(key))pending={day,key,state:error?.notWritten===true?"pending":"unknown"};
+      if(!confirmed(row,intent))pending={...intent,state:error?.notWritten===true?"pending":"unknown"};
     }
     record(staged,day,pending);
   }
@@ -73,9 +117,10 @@ module.exports=function createAgenda({home,notify,now=()=>new Date(),enqueue=(_k
     const {op,id,revision,day}=input;
     if(op==="reminders"){
       if(!rows)load();
+      const blocked=new Set(deferred.map(d=>d.key));
       return rows.flatMap(row=>(row.deliveries||[]).map(d=>({
         id:row.id,revision:row.revision,day:d.day,title:row.title,at:row.at,
-        state:d.state==="sending"?"unknown":d.state,
+        state:blocked.has(d.key)?"unregistered":d.state==="sending"?"unknown":d.state,
       })));
     }
     if(op==="list")load();
@@ -125,28 +170,47 @@ module.exports=function createAgenda({home,notify,now=()=>new Date(),enqueue=(_k
   // The deadline can fall on a different day than the reminder. Compare
   // instants for the lead time and local calendar dates for recurrence.
   function tick(){
+    const unregistered=new Map();
     try {
       if(!rows)load();
       const clock=now(), today=dayKey(clock);
       const days=[today,shift(today,1),shift(today,2)];
-      for(let row of rows){
+      // Collect the full minute before writing the first intent. If a
+      // replacement fails, later reminders must remain visible as well.
+      const due=new Map();
+      for(const row of rows){
         if(row.lead===null)continue;
-        for(const d of row.deliveries||[]){
-          if(d.state==="sending"||d.state==="unknown"){
-            if(confirmed(d.key))row=record(row,d.day,null);
-            else if(d.state==="sending")row=record(row,d.day,{...d,state:"unknown"});
-          }
-        }
         for(const day of days){
           if(row.reminded>=day||row.done.includes(day)||!occurs(row,day))continue;
           const date=new Date(day+"T"+row.at+":00");
           const elapsed=clock.getTime()-(date.getTime()-row.lead*60000);
           if(!Number.isFinite(elapsed)||elapsed<0||elapsed>=60000)continue;
-          deliver(row,day);
+          due.set(row.id,day);
+          if(!row.deliveries?.some(d=>d.day===day))
+            unregistered.set(row.id,{id:row.id,revision:row.revision,day,
+              at:row.at,lead:row.lead,start:row.day,repeat:row.repeat});
           break;
         }
       }
-    } catch { /* A damaged or contested agenda must never block automatic tasks. */ }
+      // Once storage recovers, keep late items in the primary list for
+      // explicit retry. Do not dispatch reminders beyond the due minute.
+      if(deferred.length&&!due.size)persist(rows);
+      for(let row of rows){
+        if(row.lead===null)continue;
+        for(const d of row.deliveries||[]){
+          if(d.state==="sending"||d.state==="unknown"){
+            if(confirmed(row,d))row=record(row,d.day,null);
+            else if(d.state==="sending")row=record(row,d.day,{...d,state:"unknown"});
+          }
+        }
+        const day=due.get(row.id);
+        if(day&&!(row.reminded>=day))deliver(row,day,()=>unregistered.delete(row.id));
+      }
+    }catch{
+      // Only entries without a committed intent qualify. A failed writeback
+      // after enqueue is reconciled exclusively against the original key.
+      defer([...unregistered.values()].map(d=>({...d,key:randomUUID().replaceAll("-","")})));
+    }
   }
   return {command,tick};
 };
