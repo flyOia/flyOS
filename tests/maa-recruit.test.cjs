@@ -11,8 +11,15 @@ const result={hired:[{stars:3,name:"示例甲"},{stars:3},{stars:4,name:"示例�
   unread:0,uncertain:false};
 test("Python 公招按本轮进程、任务和招募位归属，模拟识别和撤权",()=>{
   const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith("FLYOS_")));
-  execFileSync(process.platform==="win32"?"python":"python3",["-B","-X","utf8",path.join(__dirname,"maa-recruit.py")],
-    {env:{...env,PYTHONOPTIMIZE:""},timeout:15000,windowsHide:true});
+  const output=execFileSync(process.platform==="win32"?"python":"python3",["-B","-X","utf8",path.join(__dirname,"maa-recruit.py")],
+    {env:{...env,PYTHONOPTIMIZE:""},encoding:"utf8",timeout:15000,windowsHide:true});
+  const view=report(JSON.parse(output));
+  assert.equal(view.earned,"未确认");
+  assert.equal(view.unread,2);
+  assert.equal(view.uncertain,true);
+  assert.deepEqual(view.pending.map(r=>r.slot),[4]);
+  assert.deepEqual(view.guarantees,[{stars:5,count:0},{stars:6,count:1}]);
+  assert.match(view.lines.join("\n"),/部分记录无法核实/);
 });
 test("同位只列最高保底，机会与实际获得星级分开",()=>{
   const view=report(result);
