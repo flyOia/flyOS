@@ -224,3 +224,20 @@ test("战报记录损坏时仍可查阅日常结果，不能覆盖推送设置",
   await assert.rejects(reports.action({op:"auto",value:true}));
   assert.equal(fs.readFileSync(file,"utf8"),'{"auto":');
 });
+
+for(const [reason,text] of [["grantLost","授权"],["reviewTimeout","复核超时"],["unclaimed","领取超时"],["remoteFailed","远程执行失败"],["noReceipt","未收到执行回执"]]){
+  test("模拟器收尾保留独立的日常执行原因 · "+reason,async t=>{
+    const home=temp(t);
+    let runs=0,closes=0;
+    const q=createQueue({layout:layout(home),remote:{},allowed:()=>true,runner:{
+      async run(_,ctx){runs++;ctx.claim();return {state:reason==="noReceipt"?"unknown":"failed",reason}},
+      async shutdown(){closes++;return true}
+    }});
+    await q.submit({daily:true});await q.stop("drain");
+    const row=read(home).history[0];
+    assert.equal(row.status,reason==="noReceipt"?"未确认":"失败");
+    assert.ok(row.detail.includes(text),row.detail);
+    assert.match(row.detail,/模拟器已关闭/);
+    assert.deepEqual([runs,closes],[1,1]);
+  });
+}

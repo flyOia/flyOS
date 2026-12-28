@@ -312,8 +312,13 @@ function captureMaaGrant() {
   const grant = allowed.maa, generation = maaGeneration;
   let deadline = Infinity;
   return () => {
-    if (quitting || !grant || generation !== maaGeneration || Date.now() >= deadline) return "deny";
+    const expired = () => Date.now() >= deadline ||
+      (registry.maa?.runtimeTimedOut && maaWriteStarted?.grant === grant);
+    if (quitting || !grant) return "deny";
+    if (expired()) return "timeout";
+    if (generation !== maaGeneration) return "deny";
     const valid = recheckMaa();
+    if (expired()) return "timeout";
     if (generation !== maaGeneration) return "deny";
     if (valid && allowed.maa === grant) return "allow";
     if ((registry.maa?.runtimePending && maaWriteStarted?.grant === grant) ||
@@ -402,7 +407,7 @@ function publishPlugins(onlyMaa) {
   }
   if(!enabled(registry.maa)){
     if(!suspended.has("maa")&&!(approvalTimer&&interruptedGrant)){
-      maaRemote?.revoke?.();
+      maaRemote?.revoke?.(next.maa?.runtimeTimedOut===true);
       maaReports?.revoke?.();
       releaseMaa();
     }

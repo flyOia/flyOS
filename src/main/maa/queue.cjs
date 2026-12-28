@@ -5,7 +5,7 @@ const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { setTimeout: delay } = require("node:timers/promises");
 const { catalog, sandboxCatalog, plan } = require("./maa-plan.cjs");
-const { windows, simulated } = require("./maa-runner.cjs");
+const { windows, simulated, stages: runnerStages } = require("./maa-runner.cjs");
 const { normalizeRecruitment } = require("./maa-recruit.cjs");
 const { statistics, validCombatStats } = require("./maa-records.cjs");
 const storage = require("./queue-state.cjs");
@@ -31,6 +31,11 @@ const reasons = {
   target: "版本、关卡或任务未通过 MaaCore 检查，已中止",
   auth: "MAA 授权已变化或校验未通过，请在插件管理中复核",
   heartbeat: "MAA 远程队列忙或心跳未确认，未下发",
+  grantLost: "领取前授权已变化，未下发，请在插件管理中复核",
+  reviewTimeout: "领取前复核超时，未下发",
+  unclaimed: "MAA 领取超时，未下发，请检查远程连接",
+  remoteFailed: "MAA 远程执行失败，请检查电脑端日志",
+  noReceipt: "未收到执行回执，结果未确认，请核对原轮次",
 };
 function summary({ id, title, source, status, step, started, submitted, ended, detail, closed, cleanup, report }) {
   return { id, title, source, status, step, started, submitted, ended, detail, closed, cleanup, report };
@@ -409,7 +414,7 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
       // Retain accepted IDs, but never execute work owned by the old one.
       const verified = () => !signal.aborted && !writeFault && recheck() &&
         generation() === job.generation && digest() === approved;
-      let timedOut = false, enteredRunner = false;
+      let timedOut = false, enteredRunner = false, stage;
       async function waitForWrite() {
         const previous = row.step;
         const deadline = performance.now() + waitLimit;
@@ -454,6 +459,7 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
         const result = await runner.run(round, {
           signal, progress, confirm, claim: () => { claimed = true; },
         });
+        if (Object.hasOwn(runnerStages,result?.stage)) stage=runnerStages[result.stage];
         row.status = Object.hasOwn(states, result?.state) ? states[result.state] : states.unknown;
         if (result?.detail === "另一份 MAA 正在运行") row.detail = result.detail;
         if (Object.hasOwn(reasons, result?.reason)) row.detail = reasons[result.reason];
@@ -479,6 +485,10 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
       }
       if (timedOut) row.detail = "MAA 运行文件复核超时，本轮未下发";
       row.ended = Date.now();
+      if(stage&&(row.status===states.failed||row.status===states.unknown)) {
+        const elapsed = Math.max(0,Math.floor((row.ended-row.started)/1000));
+        row.detail = [stage+"（本轮 "+elapsed+" 秒）",row.detail||"执行器未返回完整结果"].join(" · ");
+      }
       // The execution receipt and the original opt-in are one durable unit.
       // Waiting for a new admission, closing MuMu or sending Bark all come later.
       let ticket;

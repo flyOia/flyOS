@@ -8,6 +8,12 @@ const { setTimeout: delay } = require("node:timers/promises");
 const { names } = require("./maa-plan.cjs");
 const vm = require("./maa-remote.cjs");
 
+const stages = Object.freeze({
+  config:"读取任务配置", claim:"启动前复核", emulator:"等待 MuMu 12 和 ADB",
+  adbReady:"ADB 就绪后复核", online:"连接 MAA", heartbeat:"等待远程心跳",
+  beforeStart:"下发前复核", custom:"执行自选任务", register:"登记 LinkStart",
+  waiting:"等待领取", execution:"核对执行回执",
+});
 const failures = {
   auth: "MAA 授权已变化或校验未通过，请在插件管理中复核",
   target: "关卡、版本或任务参数已变化，请重新选择",
@@ -45,7 +51,7 @@ function windows({ layout, remote, reports }) {
         proc.on("close", resolve);
       });
       proc.stdin.on("error", () => {});
-      let timer, result, cancelledAtCheck = false;
+      let timer, result, cancelledAtCheck = false, stage = "config", receivedStep = false, invalid = false;
       // Give the worker time to call AsstStop / request StopTask. A killed
       // worker without an explicit receipt is always recorded as unconfirmed.
       const abort = () => { timer = setTimeout(() => proc.kill(), 35000); };
@@ -72,15 +78,12 @@ function windows({ layout, remote, reports }) {
         if (op === "claim") {
           if (!await verified()) throw Object.assign(Error(), {reason:"auth"});
           claim();
-          progress("等待 MuMu 12 和 ADB");
           return true;
         }
         if (op === "confirm" || op === "start" || op === "heartbeat") {
           if (!await verified()) throw Object.assign(Error(), {reason:"auth"});
           if (op === "confirm") return true;
         }
-        if (op === "online") progress("连接 MAA");
-        if (op === "start") progress("执行完整日常");
         if (["online", "heartbeat"].includes(op) || (round.daily && ["start", "status", "stop"].includes(op)))
           return lease.request(op, op === "start" ? verified : undefined);
         throw Error("未知操作");
@@ -94,14 +97,27 @@ function windows({ layout, remote, reports }) {
           if (op === "locked") continue;
           if (op === "busy") return { state: "failed", detail: "另一份 MAA 正在运行" };
           if (op.startsWith("result:")) {
-            result = JSON.parse(op.slice(7));
+            if (result) invalid = true;
+            try { result = JSON.parse(op.slice(7)); }
+            catch { invalid = true; }
+            continue;
+          }
+          if (op.startsWith("stage:")) {
+            const next = op.slice(6);
+            if (Object.hasOwn(stages,next)) {
+              stage = next;
+              if (!receivedStep) progress(stages[next]);
+            }
             continue;
           }
           if (op.startsWith("step:")) {
             const task = op.slice(5);
             const i = round.steps?.findIndex(s => s.type === task);
-            if (Object.hasOwn(names, task))
+            if (Object.hasOwn(names, task)) {
+              receivedStep = true;
+              if (round.daily) stage = "execution";
               progress(names[task] + (i >= 0 ? " · " + (i + 1) + " / " + round.steps.length : ""));
+            }
             continue;
           }
           let reply;
@@ -113,9 +129,9 @@ function windows({ layout, remote, reports }) {
           }
           if (proc.stdin.writable) proc.stdin.write(JSON.stringify(reply) + "\n");
         }
-        if ((await exit) !== 0 || !result) return { state: "unknown" };
+        if ((await exit) !== 0 || invalid || !result) return { state: "unknown", stage };
         if (cancelledAtCheck && result.reason === "auth") return { state: "stopped" };
-        return result;
+        return { ...result, stage };
       } finally {
         clearTimeout(watchdog);
         clearTimeout(timer);
@@ -158,4 +174,4 @@ function simulated() {
   };
 }
 
-module.exports = { windows, simulated };
+module.exports = { windows, simulated, stages };
