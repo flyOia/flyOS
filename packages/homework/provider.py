@@ -17,35 +17,65 @@ def read(name):
     except (OSError, ValueError):
         return {}
 
+DATE = re.compile(r"(?<!\d)(20\d\d)[年./-](\d{1,2})[月./-](\d{1,2})日?(?!\d)"
+                  r"(?:[\sT]*(\d{1,2})[:：](\d{2})(?:[:：](\d{2}))?(?!\d))?")
+OTHER_TIME = re.compile(r"开始|发布|提交(?:时间|日期)")
+END_BEFORE = re.compile(r"(?<![已未])(?:截止|截至|到期|结束)(?:时间|日期)?[：:为至\s]*$")
+END_AFTER = re.compile(r"\s*(?:截止|到期|结束)(?!时间|日期|[：:\s]*20\d\d)")
+REMAINING = re.compile(r"剩余(?:时间)?[：:\s]*")
+UNIT = re.compile(r"(\d{1,6})\s*(天|小时|分钟|分|秒)\s*")
+SECONDS = {"天":86400, "小时":3600, "分钟":60, "分":60, "秒":1}
+
+
+def date_value(match):
+    try:
+        value = datetime(*(int(n) for n in match.groups("0")))
+        if match[4] is not None:
+            return value.timestamp(), None
+        return None, value.date().isoformat()
+    except (ValueError, OSError, OverflowError):
+        return None, None
+
+
+def labelled_end(text, match):
+    return END_BEFORE.search(text, 0, match.start()) or END_AFTER.match(text, match.end())
+
+
 def deadline_details(text, now):
     """Keep a date without a time separate. Never anchor unknown work to today."""
     text = text if isinstance(text, str) else ""
     info = {"due": None, "dueDay": None, "overdue": bool(re.search(r"已(?:截止|过期|逾期|结束)", text))}
-    dates = list(re.finditer(r"(?<!\d)(20\d\d)[年./-](\d{1,2})[月./-](\d{1,2})日?(?!\d)", text))
-    if dates:
-        # A start/end range alone is ambiguous. Only take its explicitly labelled end.
-        match = dates[-1]
-        if len(dates)>1 and not re.search(r"截止(?:时间|日期)?[：:\s]*$", text[:match.start()]):
-            return info
-        if re.search(r"开始|发布|提交时间",text) and not re.search(r"截止|到期",text):
-            return info
-        clock = re.match(r"^[\sT]*(\d{1,2})[:：](\d{2})(?:[:：](\d{2}))?(?!\d)", text[match.end():])
-        try:
-            parts = [int(n) for n in match.groups()]
-            if clock:
-                info["due"] = datetime(*parts, *(int(n) for n in clock.groups("0"))).timestamp()
-            else:
-                info["dueDay"] = datetime(*parts).date().isoformat()
-        except (ValueError, OSError, OverflowError):
-            pass
-    elif "剩余" in text and not info["overdue"]:
-        units = {"天":86400, "小时":3600, "分钟":60, "分":60, "秒":1}
-        parts = re.findall(r"(?<!\d)(\d{1,6})\s*(天|小时|分钟|分|秒)", text.split("剩余",1)[1])
-        if parts:
-            due = now + sum(int(amount)*units[unit] for amount,unit in parts)
-            if timestamp(due):
-                info["due"] = due
+    dates = list(DATE.finditer(text))
+    ends = [m for m in dates if labelled_end(text, m)]
+    if not ends and len(dates) == 1 and not OTHER_TIME.search(text):
+        ends = dates
+    if ends:
+        # Multiple conflicting endpoints are ambiguous. Never choose one by position.
+        if len(ends) == 1:
+            info["due"], info["dueDay"] = date_value(ends[0])
+        return info
+
+    # A publication or start date may accompany an independent countdown.
+    # Stop at the first unrelated word instead of collecting later durations.
+    left = REMAINING.search(text)
+    if left and not info["overdue"]:
+        pos, seconds = left.end(), 0
+        while part := UNIT.match(text, pos):
+            seconds += int(part[1]) * SECONDS[part[2]]
+            pos = part.end()
+        if pos > left.end() and timestamp(now + seconds):
+            info["due"] = now + seconds
     return info
+
+
+def misread_start(text, due):
+    # Older snapshots could store the single publication time as a deadline
+    # when a separate "already closed" label was present. Preserve independent
+    # timestamps, including countdowns captured before the snapshot was saved.
+    if not isinstance(text, str) or not OTHER_TIME.search(text):
+        return False
+    dates = list(DATE.finditer(text))
+    return len(dates) == 1 and not labelled_end(text, dates[0]) and date_value(dates[0])[0] == due
 
 
 def deadline(text, now):
@@ -105,11 +135,10 @@ def sample():
     rows = d['rows']
     for r in rows:
         r['group'] = category(r['status'])
-        if not r.get('due'):
+        if not r.get('due') or misread_start(r.get('time'), r['due']):
             # Anchor old relative labels to the original snapshot, never to a later read.
             info = deadline_details(r.get('time'), d['at'])
-            if info['due'] is not None:
-                r['due'] = info['due']
+            r['due'] = info['due']
             if info['dueDay']:
                 r['dueDay'] = info['dueDay']
             if info['overdue'] and r['group'] == '未交':

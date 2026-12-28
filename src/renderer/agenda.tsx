@@ -140,8 +140,7 @@ export function AgendaCenter({page,now,tasks,dailyIssue,homework,openPage,home,a
     (status==="all"||r.done===(status==="done")));
   const completed=items.filter(r=>r.done).length;
   const undated=assignments.filter(r=>!r.day && (calendar||assignmentFilter==="全部"||assignmentFilter===r.status));
-  const due=assignments.filter(r=>r.pending&&r.day&&!r.late)
-    .sort((a,b)=>a.day.localeCompare(b.day)||a.at.localeCompare(b.at)).slice(0,6);
+  const due=assignments.filter(r=>r.pending&&r.day&&!r.late).slice(0,6);
   const date=atNoon(day);
   const header=calendar&&view==="month"?date.getFullYear()+" 年 "+(date.getMonth()+1)+" 月":
     calendar&&view==="week"?days[0].slice(5).replace("-","/")+" – "+days[6].slice(5).replace("-","/"):dayLabel(day);

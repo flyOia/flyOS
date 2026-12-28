@@ -2,6 +2,7 @@
 
 const path = require("node:path");
 const exec = require("node:util").promisify(require("node:child_process").execFile);
+const { homeworkTiming, compareHomework } = require("./agenda-model.mjs");
 const { normalizeSample } = require("./plugins.cjs");
 const { createCharger, demoStations } = require("./charger.cjs");
 
@@ -42,24 +43,21 @@ function projection(id, data) {
   if (id === "homework") {
     const board = data.widgets?.board || {};
     const rows = array(board.rows);
-    // Old completed assignments often sort ahead of all current deadlines.
-    // Choose the visible subset before building the parallel mobile columns.
-    const pending = rows.filter(row => row?.group === "未交");
-    const due = row => number(row?.due) ?? Infinity;
-    const assignments = rows.length <= 500 ? rows :
-      pending.sort((a,b) => due(a)-due(b)).concat(rows.filter(row => row?.group !== "未交")).slice(0,500);
+    // Choose the order once, before either the 500-row or two-item limit.
+    // Keep all projected columns aligned and count the entire snapshot.
+    const now = new Date(), pending = [], others = [];
+    for (const row of rows) {
+      const target = row?.group === "未交" ? pending : others;
+      target.push({ row, ...homeworkTiming(row,now) });
+    }
+    const assignments = pending.sort(compareHomework).concat(others.sort(compareHomework)).slice(0,500);
     return { synced: number(board.at), expired: !!board.stale,
       pending: Array.isArray(board.rows) ? pending.length : null,
-      courses: assignments.map(r => text(r?.course, 48)),
-      titles: assignments.map(r => text(r?.title, 88)),
-      deadlines: assignments.map(r => number(r?.due)),
-      deadlineHints: assignments.map(r => {
-        if(r?.group==="未交"&&r.overdue===true)return "已截止";
-        const day=r?.dueDay;
-        return typeof day==="string"&&/^20\d\d-\d\d-\d\d$/.test(day)&&Number.isFinite(Date.parse(day))&&
-          new Date(day).toISOString().slice(0,10)===day ? day : "";
-      }),
-      groups: assignments.map(r => ["未交", "待批阅", "已完成"].includes(r?.group) ? r.group : "其他"),
+      courses: assignments.map(({row}) => text(row?.course, 48)),
+      titles: assignments.map(({row}) => text(row?.title, 88)),
+      deadlines: assignments.map(({row,due}) => due ? row.due : null),
+      deadlineHints: assignments.map(({closed,due,day}) => closed ? "已截止" : due ? "" : day || ""),
+      groups: assignments.map(({row}) => ["未交", "待批阅", "已完成"].includes(row?.group) ? row.group : "其他"),
       partial: rows.length > assignments.length };
   }
   if (id === CHARGER) {

@@ -569,3 +569,58 @@ test("作业快照缺失时只取同一摘要的有效历史，兼容旧版未�
   assert.equal(after.data,null);
   assert.equal(after.updatedAt,null);
 });
+
+for(const total of [3,500,501]){
+  for(const expired of [false,true]){
+    test("手机首页与详情优先保留"+(expired?"已截止":"今日仅日期")+"作业 · "+total,()=>{
+      const now=new Date(), day=require("../src/main/agenda-model.mjs").dayKey(now);
+      const later=new Date(now.getFullYear(),now.getMonth(),now.getDate()+4,9).getTime()/1000;
+      const rows=Array.from({length:total-1},(_,i)=>({group:"未交",title:"之后"+i,due:later+i}));
+      rows.push({title:"优先",course:"样例课",group:"未交",time:"private",
+        ...(expired?{overdue:true}:{dueDay:day})});
+      const data=projection("homework",{widgets:{board:{at:100,rows}}});
+      assert.equal(data.pending,total);
+      assert.equal(data.partial,total>500);
+      assert.equal(data.groups.length,Math.min(500,total));
+      assert.equal(data.titles[0],"优先");
+      assert.equal(data.courses[0],"样例课");
+      assert.equal(data.deadlines[0],null);
+      assert.equal(data.deadlineHints[0],expired?"已截止":day);
+      assert.equal(data.titles[1],"之后0");
+      assert.ok(!JSON.stringify(data).includes("private"));
+      const {send,elements}=card("homework");
+      for(const detail of [false,true]){
+        send(data,detail);
+        const items=elements.assignments.children;
+        assert.equal(items.length,detail?Math.min(total,500):2);
+        assert.equal(items[0].children[1].textContent,"优先");
+        assert.equal(items[0].children[2].textContent,expired?"已截止，请复核":day+" 截止");
+        assert.equal(items[1].children[1].textContent,"之后0");
+      }
+    });
+  }
+}
+test("作业采样用原快照时点恢复倒计时，去掉误记成截止的发布时间",async t=>{
+  const base=temporary(t),live=path.join(base,"plugins/homework");
+  fs.cpSync(plugin("homework").dir,live,{recursive:true});
+  const file=path.join(base,"data/plugins/homework/snapshot.json");
+  fs.mkdirSync(path.dirname(file),{recursive:true});
+  const at=new Date(2026,11,27,9).getTime()/1000;
+  const raw=JSON.stringify({at,rows:[
+    {title:"倒计时",status:"未交",time:"发布时间 2026-12-01 08:00，剩余 3 天",due:null},
+    {title:"截止",status:"未交",time:"2026-12-10 18:00 发布，已截止",due:new Date(2026,11,10,18).getTime()/1000},
+    {title:"已交",status:"已提交",time:"2026-12-10 18:00 发布，已截止",due:null},
+    {title:"已同步",status:"未交",time:"剩余 1 天",due:at+86420},
+    {title:"独立截止",status:"未交",time:"2026-12-10 18:00 发布",due:at+12345},
+  ]});
+  fs.writeFileSync(file,raw);
+  const data=await require("../src/main/plugins.cjs").sample(read(live));
+  const rows=Object.fromEntries(data.widgets.board.rows.map(r=>[r.title,r]));
+  assert.equal(rows["倒计时"].due,at+259200);
+  assert.equal(rows["截止"].due,null);
+  assert.equal(rows["截止"].overdue,true);
+  assert.ok(!rows["已交"].overdue);
+  assert.equal(rows["已同步"].due,at+86420);
+  assert.equal(rows["独立截止"].due,at+12345);
+  assert.equal(fs.readFileSync(file,"utf8"),raw);
+});

@@ -34,24 +34,42 @@ export function occurs(row,day) {
     default:return day===row.day;
   }
 }
+// Share local calendar semantics with the phone projection. A date without
+// a clock stays a date, including when choosing a limited set of assignments.
+export function homeworkTiming(row,now) {
+  const due=Number.isFinite(row?.due)&&row.due>0&&row.due<32503680000 ? new Date(row.due*1000) : null;
+  const dated=typeof row?.dueDay==="string"&&/^20\d\d-\d\d-\d\d$/.test(row.dueDay)&&
+    dayKey(atNoon(row.dueDay))===row.dueDay;
+  const day=due?dayKey(due):dated?row.dueDay:null;
+  const pending=row?.group==="未交";
+  const closed=pending&&(row.overdue===true||typeof row.time==="string"&&/已(?:截止|过期|逾期|结束)/.test(row.time));
+  const late=closed||pending&&(due?due<now:!!day&&day<dayKey(now));
+  return {day,due,late,closed};
+}
+export function compareHomework(a,b){
+  if(a.late!==b.late)return a.late?-1:1;
+  if(a.day!==b.day){
+    if(!a.day||!b.day)return a.day?-1:1;
+    return a.day<b.day?-1:1;
+  }
+  // On the same day, show precise times first. Keep ties in snapshot order.
+  if(a.due==null||b.due==null)return Number(a.due==null)-Number(b.due==null);
+  return a.due-b.due;
+}
 export function homeworkRows(board,now) {
   if(!Array.isArray(board?.rows))return [];
   const today=dayKey(now);
   return board.rows.map((row,i)=>{
-    const due=Number.isFinite(row.due)&&row.due>0 ? new Date(row.due*1000) : null;
-    const dated=typeof row.dueDay==="string"&&/^20\d\d-\d\d-\d\d$/.test(row.dueDay)&&
-      dayKey(atNoon(row.dueDay))===row.dueDay;
-    const date=due?dayKey(due):dated?row.dueDay:null;
+    const {day,due,late}=homeworkTiming(row,now);
     const minutes=due?(due-now)/60000:Infinity;
     const done=["已完成","待批阅"].includes(row.group);
     const pending=row.group==="未交";
-    const late=pending&&(due?minutes<0:row.overdue===true||/已(?:截止|过期|逾期|结束)/.test(row.time||"")||!!date&&date<today);
-    const status=pending?(late?"已逾期":minutes<=1440||date===today?"即将截止":"待提交"):
+    const status=pending?(late?"已逾期":minutes<=1440||day===today?"即将截止":"待提交"):
       row.status||row.group||"状态未知";
-    return {id:"homework-"+i,type:"homework",title:row.title,day:date,
+    return {id:"homework-"+i,type:"homework",title:row.title,day,
       at:due?pad(due.getHours())+":"+pad(due.getMinutes()):"",done,pending,status,
       late,due:due?.getTime(),note:row.course||""};
-  }).sort((a,b)=>(a.due??Infinity)-(b.due??Infinity));
+  }).sort(compareHomework);
 }
 export function entriesFor(day,personal,homework,tasks,today,backlog=false){
   const entries=[];
