@@ -72,7 +72,9 @@
 .devSample .body{position:relative;inset:auto;width:100%;height:auto}
 .devSample .body header{display:flex;align-items:center;font-weight:500;flex-wrap:wrap}
 .devSample .body>b{display:block;font-size:28px;padding:15px 0}
-.devKit{padding:15px 0}.devKit progress{accent-color:var(--dev-accent)}
+.devCenter .kitOpen{background:#e9efe4}
+.devHead>.kitOpen{margin-left:auto}
+.devHead>.kitOpen+button:last-child{margin-left:0}
 .devCenter textarea{margin-top:14px;resize:vertical;min-height:90px}
 .devRelease{padding:14px 0;border-bottom:1px solid var(--dev-stroke)}
 .devRelease>div{flex:1;min-width:170px;overflow-wrap:anywhere}

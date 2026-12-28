@@ -2,6 +2,7 @@ import React, {useEffect, useRef, useState} from "react";
 import {ArrowLeft, ArrowUpRight, Check, ChevronRight, Clipboard, CodeXml, FileCode2, History,
   Monitor, PackageCheck, RefreshCw, Search, ShieldCheck, Smartphone, Terminal, TriangleAlert} from "lucide-react";
 import {Plugin} from "./widgets";
+import {ComponentGallery} from "./component-gallery";
 import "./developer.css";
 
 const call=(data:object)=>(window as any).fly.call("developer",data);
@@ -61,7 +62,7 @@ function Frame({url,event,title}:{url:string;event:object;title:string}){
   useEffect(sync,[url,event]);
   return <iframe ref={ref} sandbox="allow-scripts" title={title} src={url} onLoad={sync}/>;
 }
-function Preview({d,select}:{d:Detail;select:(k:string)=>void}){
+function Preview({d,select,showKit}:{d:Detail;select:(k:string)=>void;showKit:()=>void}){
   const [scenario,set]=useState(0),[width,size]=useState(375),[page,toggle]=useState(false);
   const mobilePane=useRef<HTMLDivElement>(null);
   useEffect(()=>{
@@ -106,14 +107,7 @@ function Preview({d,select}:{d:Detail;select:(k:string)=>void}){
       </div>
     </div>
     <details><summary>查看两端数据</summary><pre>{JSON.stringify({desktop,mobile:phone},null,2).slice(0,10000)}</pre></details>
-    <details><summary>组件库与状态示例</summary>
-      <div className="devKit"><h3>面板标题</h3><p>正文 · 使用系统字体，数字采用等宽排列。</p>
-        <div className="devTools"><button className="accent">确认操作</button><button>取消</button>
-        <Dot status="正常"/><Dot status="授权失效"/><Dot status="等待采样"/></div>
-        <progress aria-label="加载中"/><p className="devError">数据读取失败，请稍后重试。</p>
-        <code>桌面 · src/renderer/widgets.tsx<br/>手机 · {"{{fly:ui}}"} · card.css / card.js</code>
-      </div>
-    </details>
+    <button className="kitOpen" onClick={showKit}><CodeXml/>组件库与状态示例<ArrowUpRight/></button>
   </>;
 }
 
@@ -164,6 +158,12 @@ function Handoff({d}:{d:Detail}){
 }
 
 export function DeveloperCenter({initialId,onBack}:{initialId?:string;onBack:()=>void}){
+  const [gallery,showKit]=useState(false);
+  const kitButton=useRef<HTMLButtonElement>(null);
+  function closeGallery(){
+    showKit(false);
+    requestAnimationFrame(()=>kitButton.current?.focus());
+  }
   const [id,choose]=useState(initialId||""),[tab,open]=useState(0),[filter,search]=useState("");
   const [summary,show]=useState<Snapshot>({items:[],sandbox:false,updating:false});
   const [detail,set]=useState<Detail|null>(null),[error,warn]=useState(""),[busy,lock]=useState(false);
@@ -171,6 +171,7 @@ export function DeveloperCenter({initialId,onBack}:{initialId?:string;onBack:()=
   const current=summary.items.find(p=>p.id===id);
   const next=()=>reload(i=>i+1);
   useEffect(()=>{
+    if(gallery)return;
     let done=false,timer;
     async function update(){
       try{
@@ -187,13 +188,13 @@ export function DeveloperCenter({initialId,onBack}:{initialId?:string;onBack:()=
     }
     update();
     return ()=>{done=true;clearTimeout(timer)};
-  },[id,nonce]);
+  },[id,nonce,gallery]);
   useEffect(()=>{
-    if(!current)return;
+    if(gallery||!current)return;
     let live=true;
     call({op:"inspect",id,key}).then(d=>{if(live)set(d)}).catch(()=>{if(live)warn("检查插件时出错，请重新读取")});
     return ()=>{live=false};
-  },[id,key,nonce,current?.digest,current?.active,current?.revision?.number,tab===0?current?.time:0]);
+  },[id,key,nonce,gallery,current?.digest,current?.active,current?.revision?.number,tab===0?current?.time:0]);
   async function perform(data:any){
     lock(true);warn("");
     try{
@@ -204,9 +205,18 @@ export function DeveloperCenter({initialId,onBack}:{initialId?:string;onBack:()=
   }
   const d=detail?.id===id&&current?{...detail,...current}:null;
   const items=summary.items.filter(p=>(p.id+" "+p.name).toLowerCase().includes(filter.toLowerCase()));
-  return <div className="devCenter"><div className="devBody">
+  if(gallery)return <div className="devCenter" key="gallery" onKeyDown={e=>{
+    if(e.key==="Escape"){e.stopPropagation();e.preventDefault();closeGallery()}
+    else if(e.ctrlKey||e.metaKey)e.stopPropagation();
+  }}><div className="devBody kitBody">
+    <div className="devLine devHead"><button autoFocus aria-label="关闭组件库" onClick={closeGallery}><ArrowLeft/>返回开发者中心</button></div>
+    <h1><CodeXml/>组件库与状态示例</h1>
+    <ComponentGallery/>
+  </div></div>;
+  return <div className="devCenter" key="center"><div className="devBody">
     <div className="devLine devHead"><button onClick={onBack}><ArrowLeft/>返回</button>
       <span>{summary.sandbox?"开发沙盒 · 模拟服务":"日常版"}</span>
+      <button ref={kitButton} className="kitOpen" aria-label="组件库" onClick={()=>showKit(true)}><CodeXml/>组件库</button>
       <button onClick={()=>{warn("");next()}}><RefreshCw/>重新读取</button></div>
     <h1><CodeXml/>开发者中心</h1>
     {error&&<div role="alert" className="devError"><TriangleAlert/>{error}</div>}
@@ -223,7 +233,7 @@ export function DeveloperCenter({initialId,onBack}:{initialId?:string;onBack:()=
         {d.validation&&<p className="devError">{d.validation}</p>}
         {d.revision&&<p className="devHint"><FileCode2/>{d.revision.hint}</p>}
         {tab===0&&<Report d={d} busy={busy} refresh={()=>perform({op:"sample"})}/>}
-        {tab===1&&<Preview key={id} d={d} select={widget}/>}
+        {tab===1&&<Preview key={id} d={d} select={widget} showKit={()=>showKit(true)}/>}
         {tab===2&&<Versions key={id} d={d} sandbox={summary.sandbox} busy={busy} run={perform}/>}
         {tab===3&&<Handoff key={id} d={d}/>}
       </>}</section>
