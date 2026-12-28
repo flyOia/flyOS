@@ -136,7 +136,9 @@ function createRouter({ devices, catalog, refresh, handlers, events, revoke, act
     if (!devices.reserve(device, requestId))
       return json(res, 409, { ok: false, requestId, error: "请求已接收，请核对当前状态" });
 
-    let ok = false, outcome;
+    const grant = catalog.watchAction(device.id, id, action);
+    res.once("close",grant.release);
+    let ok = false, outcome, continuous;
     try {
       const adapter = handlers.get(id + ":" + action);
       const result = await adapter({ payload, requestId, deviceId: device.id });
@@ -144,11 +146,19 @@ function createRouter({ devices, catalog, refresh, handlers, events, revoke, act
       if (["queued", "applied", "launch"].includes(result?.outcome)) outcome = result.outcome;
     } catch {
       // No raw business responses, local paths or exception details leave the host.
+    } finally {
+      continuous = grant.valid();
+      res.off("close",grant.release);
+      grant.release();
     }
     if (!active() || res.destroyed) return;
     const current = devices.authenticate(headers.cookie);
     if (!current || current.id !== device.id) return fail(res, 401, "设备授权已失效");
-    if (current.revision !== device.revision || !catalog.access(current, id)?.actions.includes(action)) return fail(res, 403, "操作授权已失效");
+    // A general edit revision can change for unrelated grants or expiry alone.
+    // Bind the reply to this device, this version and its uninterrupted action.
+    const access = catalog.access(current,id);
+    if (!continuous || access?.digest !== entry.digest || !access.actions.includes(action))
+      return fail(res, 403, "操作授权已变化，请在电脑核对原操作结果，不要重复提交");
     return json(res, 200, ok ? { ok, requestId, outcome } : { ok, requestId, error: "未确认成功，请核对当前状态" });
   }
 

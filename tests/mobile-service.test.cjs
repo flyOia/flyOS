@@ -872,3 +872,54 @@ test("长期设备跨过默认三十天，更改期限和过期重启不能恢�
   assert.equal(createDevices(dir).authenticate(longCookie),null);
   assert.throws(()=>restored.update(device.id,[],null));
 });
+
+for (const scenario of ["unchanged","extend","other-plugin","other-action","other-device","rejected-edit",
+  "drop","regrant","disable-enable","replace-restore","revoked","handler-error"]) {
+  test("手机操作等待回执时核对本次授权 · "+scenario,{timeout:10000},async t=>{
+    const plugin=read(path.join(root,scenario==="other-action"?"packages/maa":"packages/charger-monitor"));
+    const action=plugin.id==="maa"?"setStage":"reserve";
+    const ready=Promise.withResolvers(),finish=Promise.withResolvers();
+    let calls=0;
+    const handlers=new Map([[plugin.id+":"+action,async()=>{
+      calls++;ready.resolve();await finish.promise;
+      if(scenario==="handler-error")throw Error("private sample");
+      return {ok:true,outcome:action==="reserve"?"applied":"queued"};
+    }],["maa:launch",async()=>{throw Error("unexpected launch")}]]);
+    const {bridge,sync,pair,request,status}=await setup(t,handlers);
+    sync(plugin,demo);
+    const grants=[grant(plugin,[action])];
+    const {cookie,json:{device:{id,expiresAt}}}=await pair(grants);
+    const operation={id:plugin.id,action,payload:{},requestId:"receipt-one"};
+    const edit=(items=grants,expiry=expiresAt,device=id)=>
+      bridge.command({op:"updateDevice",id:device,grants:items,expiresAt:expiry});
+    const pending=request("/api/action",operation,cookie);
+    await ready.promise;
+    try {
+      if(scenario==="unchanged")edit();
+      if(scenario==="extend"||scenario==="handler-error")edit(grants,null);
+      if(scenario==="other-plugin")edit([...grants,grant(demo)]);
+      if(scenario==="other-action")edit([grant(plugin,["launch",action])]);
+      if(scenario==="other-device")edit([],null,(await pair([grant(demo)])).json.device.id);
+      if(scenario==="rejected-edit")assert.throws(()=>edit([],0));
+      if(scenario==="drop"||scenario==="regrant")edit([grant(plugin)]);
+      if(scenario==="regrant")edit();
+      if(scenario==="disable-enable"){sync(demo);sync(plugin,demo)}
+      if(scenario==="replace-restore"){sync({...plugin,digest:"v2"},demo);sync(plugin,demo)}
+      if(scenario==="revoked")bridge.command({op:"revoke",id});
+    } finally {finish.resolve()}
+    const result=await pending;
+    const denied=["drop","regrant","disable-enable","replace-restore"].includes(scenario);
+    assert.equal(result.status,scenario==="revoked"?401:denied?403:200,result.text);
+    if(denied)assert.match(result.json.error,/核对/);
+    if(!denied&&scenario!=="revoked"){
+      assert.equal(result.json.requestId,operation.requestId);
+      assert.equal(result.json.ok,scenario!=="handler-error");
+      if(result.json.ok)assert.equal(result.json.outcome,action==="reserve"?"applied":"queued");
+      assert.doesNotMatch(result.text,/private sample/);
+    }
+    const duplicate=await request("/api/action",operation,cookie);
+    assert.equal(duplicate.status,scenario==="revoked"?401:scenario==="drop"?403:409);
+    assert.equal(calls,1);
+    if(scenario==="extend")assert.equal(status().devices[0].expiresAt,null);
+  });
+}

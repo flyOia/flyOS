@@ -5,6 +5,30 @@ const { readMobile, projectData } = require("./manifest.cjs");
 function createCatalog(sampleFor, handlers, cover) {
   let entries = new Map();
   let issues = [];
+  // Only in-flight requests need continuity across saves. Neither credentials
+  // nor payloads are retained. Once interrupted, the old grant cannot revive.
+  const inFlight = new Set();
+
+  function watchAction(deviceId, id, action) {
+    const entry = entries.get(id);
+    const handler = handlers.get(id + ":" + action);
+    const watch = {deviceId, entry, action, handler};
+    inFlight.add(watch);
+    return {
+      valid: () => inFlight.has(watch) && entries.get(id) === entry &&
+        handlers.get(id + ":" + action) === handler,
+      release: () => inFlight.delete(watch),
+    };
+  }
+
+  function reviewDevice(device) {
+    for (const watch of inFlight) {
+      if (watch.deviceId !== device.id) continue;
+      const grant = device.grants.find(g => g.id === watch.entry.id);
+      if (grant?.digest !== watch.entry.digest || !grant.actions.includes(watch.action))
+        inFlight.delete(watch);
+    }
+  }
 
   function actionsFor({ id, mobile }) {
     return mobile.actions.filter(action => {
@@ -32,6 +56,11 @@ function createCatalog(sampleFor, handlers, cover) {
       }
     }
     entries = next;
+    for (const watch of inFlight) {
+      const {entry, action, handler} = watch;
+      if (entries.get(entry.id) !== entry || handlers.get(entry.id + ":" + action) !== handler ||
+          !actionsFor(entry).includes(action)) inFlight.delete(watch);
+    }
     for (const id of entries.keys()) update(id);
   }
 
@@ -114,7 +143,7 @@ function createCatalog(sampleFor, handlers, cover) {
   }
 
   return {
-    sync, update, access, snapshot, authorize,
+    sync, update, access, snapshot, authorize, watchAction, reviewDevice,
     status: () => ({
       issues,
       plugins: Array.from(entries.values(), entry => ({

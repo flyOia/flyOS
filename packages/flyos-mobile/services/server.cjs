@@ -150,7 +150,9 @@ function createMobile({ directory, sampleFor, refresh, handlers = new Map(), cov
         break;
       case "updateDevice": {
         const grants = Array.isArray(arg.grants) && !arg.grants.length ? [] : catalog.authorize(arg.grants);
-        events.update(devices.update(arg.id, grants, arg.expiresAt, arg.revision));
+        const updated = devices.update(arg.id, grants, arg.expiresAt, arg.revision);
+        catalog.reviewDevice(updated);
+        events.update(updated);
         break;
       }
       case "cancel": devices.cancel(); break;
