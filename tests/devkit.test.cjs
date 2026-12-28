@@ -287,7 +287,11 @@ test("开发者中心的六份手机预览复用桌面模拟数据，交接报�
     const {data,mobile,widget}=result.preview;
     assert.ok(center.html(new URL(mobile.widget).pathname.slice(1)));
     if(id==="maa")assert.equal(data.widgets.queue.value,mobile.data.progress);
-    if(id==="ai-quota")assert.deepEqual(data.rows.map(r=>r.value),mobile.data.values);
+    if(id==="ai-quota"){
+      assert.deepEqual(data.rows.map(r=>r.value),mobile.data.values);
+      assert.deepEqual(data.rows.map(r=>r.currency||"%"),mobile.data.units);
+      assert.deepEqual(mobile.data.units,["%","¥"]);
+    }
     if(id==="charger-monitor"){
       assert.equal(widget.key,"availability");
       assert.deepEqual(data.widgets.availability.items.map(r=>r.idle),mobile.data.idle);

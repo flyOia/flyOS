@@ -201,7 +201,7 @@ export function AgendaCenter({page,now,tasks,dailyIssue,homework,openPage,home,a
       <button disabled={!ready} onClick={()=>create()}>添加待办</button></div>;
     return <ol className="agTimeline">{list.map(r=><li key={eventKey(r)} data-type={r.type}
       className={r.done?"agDone":""} {...dragProps(r.item)}>
-      <time>{r.late&&r.day!==day?r.day.slice(5):r.at||"全天"}</time>
+      <time>{r.late&&r.day!==day?r.day.slice(5):r.at||(r.type==="auto"?"未记录":"全天")}</time>
       {r.item?<button className="agTick" aria-pressed={r.done} aria-label={(r.done?"撤回完成 ":"完成 ")+r.title}
         disabled={busy} onClick={()=>save({op:"complete",id:r.id,revision:r.item.revision,day,done:!r.done})}>
         {r.done&&<Check/>}</button>:<i className="agSource">{r.type==="homework"?<BookOpen/>:<Timer/>}</i>}

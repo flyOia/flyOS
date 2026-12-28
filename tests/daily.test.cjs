@@ -236,3 +236,84 @@ test("每日任务读回同一编号的旧副本时修复显示，不覆盖另�
   assert.equal(timer.list()[0].last,undefined);
   assert.equal(f.read()[0].target,other);
 });
+
+const {entriesFor}=require("../src/main/agenda-model.mjs");
+const eventsOn=(tasks,day,today)=>entriesFor(day,[],[],tasks,today);
+test("改期与停用不会篡改当日启动回执，过去无证据的日期不补造计划",t=>{
+  const f=fixture(t),day="2026-12-23";
+  f.put([{...f.rows[0],at:"08:00",last:day,status:"已启动 08:00"}]);
+  const timer=f.open();
+  timer.edit({op:"time",at:"19:00",id:"active"});
+  const today=eventsOn(timer.list(),day,day);
+  assert.equal(today.length,1);
+  assert.equal(today[0].at,"08:00");
+  assert.deepEqual(eventsOn(timer.list(),"2026-12-01",day),[]);
+  assert.equal(eventsOn(timer.list(),"2026-12-24",day)[0].at,"19:00");
+  timer.edit({op:"toggle",id:"active"});
+  assert.equal(eventsOn(timer.list(),day,day)[0].at,"08:00");
+  assert.deepEqual(eventsOn(timer.list(),"2026-12-24",day),[]);
+  timer.close();
+});
+test("跨日重启保留每天的真实启动时间，任务修改不产生额外调度",async t=>{
+  const f=fixture(t);
+  f.put([f.rows[0]]);
+  const timer=f.open();
+  await timer.tick();
+  timer.edit({op:"time",at:"22:00",id:"active"});
+  f.advance(25*3600);
+  await timer.tick();await timer.tick();
+  timer.close();
+  const reboot=f.open(),day="2026-12-24";
+  assert.equal(eventsOn(reboot.list(),"2026-12-23",day)[0].at,"21:00");
+  assert.equal(eventsOn(reboot.list(),day,day)[0].at,"22:00");
+  assert.equal(f.calls.length,2);
+  reboot.close();
+});
+test("错过、手动补跑与失败记录使用各自时刻，已保存的日程不依赖最新设置",async t=>{
+  const f=fixture(t),day="2026-12-23";
+  f.put([{...f.rows[0],at:"19:00"}]);
+  const timer=f.open();
+  await timer.tick();
+  assert.equal(eventsOn(timer.list(),day,day)[0].status,"已错过");
+  await timer.manual(f.target,async()=>({id:"manual"}));
+  timer.edit({op:"time",at:"20:00",id:"active"});
+  const [row]=eventsOn(timer.list(),day,day);
+  assert.equal(row.at,"21:00");assert.equal(row.done,true);
+  timer.close();
+  const failed=daily({home:f.home,now:()=>new Date(2026,11,24,20,0),report(){},send(){},
+    run:async()=>{throw Error("synthetic failure")}});
+  await failed.tick();
+  failed.edit({op:"time",at:"07:00",id:"active"});
+  const [event]=eventsOn(failed.list(),"2026-12-24","2026-12-24");
+  assert.equal(event.at,"20:00");
+  assert.equal(event.done,false);
+  assert.equal(event.status,"启动失败");
+  failed.close();
+});
+
+test("历史日期只显示保存过的状态，旧失败记录不编造启动时间",t=>{
+  const f=fixture(t), today="2026-12-23";
+  f.put([{...f.rows[0],last:"2026-12-21",status:"启动失败",at:"21:00"}]);
+  const timer=f.open();
+  assert.equal(eventsOn(timer.list(),"2026-12-21",today)[0].at,"");
+  assert.deepEqual(eventsOn(timer.list(),"2026-12-22",today),[]);
+  timer.close();
+});
+test("定时历史按天限量保留，重复日期的损坏原件不覆盖",async t=>{
+  const f=fixture(t);
+  const occurrences=Array.from({length:90},(_,day)=>({
+    day:new Date(Date.UTC(2026,0,day+1)).toISOString().slice(0,10),at:"08:00",status:"已启动 08:00"
+  }));
+  f.put([{...f.rows[0],occurrences}]);
+  let timer=f.open();
+  await timer.tick();timer.close();
+  const [row]=f.read();
+  assert.equal(row.occurrences.length,90);
+  assert.equal(row.occurrences[0].day,occurrences[1].day);
+  assert.equal(row.occurrences.at(-1).day,"2026-12-23");
+  f.put([{...row,occurrences:[occurrences[0],occurrences[0]]}]);
+  const raw=fs.readFileSync(f.file,"utf8");
+  timer=f.open();assert.ok(timer.issue());
+  assert.equal(fs.readFileSync(f.file,"utf8"),raw);
+  timer.close();
+});

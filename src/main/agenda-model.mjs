@@ -64,13 +64,19 @@ export function entriesFor(day,personal,homework,tasks,today,backlog=false){
   for(const item of homework)if(item.day&&(item.day===day ||
     (backlog&&day===today&&item.late&&item.day<today)))entries.push(item);
   for(const task of tasks) {
-    if(!task.enabled&&task.last!==day)continue;
-    const recorded=task.last===day;
-    const done=recorded&&/^(手动补跑)?已启动|^已受理/.test(task.status);
+    const receipt=task.occurrences?.find(r=>r.day===day);
+    const recorded=task.last===day, missed=task.missed===day;
+    const past=day<today;
+    if(!recorded&&!missed&&(past?!receipt:!task.enabled))continue;
+    const status=recorded?task.status||"未确认":missed?"已错过":past?receipt.status:"按时启动";
+    const done=/^(?:(?:手动补跑)?已启动|已受理)/.test(status);
+    // A legacy status can contain the only known time. Never substitute
+    // the current schedule for a past launch when that evidence is missing.
+    const legacy=status.match(/^(?:手动补跑)?已启动 ((?:[01]\d|2[0-3]):[0-5]\d)$/)?.[1];
+    const at=recorded||missed||past?legacy||receipt?.at||(missed?task.at:""):task.at;
     const title=task.target.split(/[\\/]/).pop();
     const maa=/[\\/]maa[\\/]daily\.py$/i.test(task.target);
-    entries.push({id:task.id,type:"auto",title:maa?"MAA · 日常任务":title,day,at:task.at,done,
-      status:recorded?task.status:task.missed===day?"已错过":day<today?"无当日回执":"按时启动",
+    entries.push({id:task.id,type:"auto",title:maa?"MAA · 日常任务":title,day,at,done,status,
       note:maa?"MAA 执行结果见运行看板":"定时启动"});
   }
   return entries.sort((a,b)=>(a.at||"99").localeCompare(b.at||"99"));
