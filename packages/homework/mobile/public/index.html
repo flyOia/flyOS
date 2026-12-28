@@ -26,8 +26,8 @@ fly.mount((d, state) => {
     button.setAttribute("aria-pressed", String(group === selected));
     button.onclick = () => { selected = group; fly.draw(); };
   }
-  const visible = d.groups.map((_,i) => i).filter(i => d.groups[i] === (state.detail ? selected : "未交"))
-    .sort((a, b) => (d.deadlines[a] || Infinity) - (d.deadlines[b] || Infinity));
+  // The host already orders dated and closed assignments before truncation.
+  const visible = d.groups.map((_,i) => i).filter(i => d.groups[i] === (state.detail ? selected : "未交"));
   for (const i of visible.slice(0, state.detail ? 500 : 2)) {
     const item = node(rows, "article"), due = d.deadlines[i] * 1000;
     node(item, "small", d.courses[i]);
