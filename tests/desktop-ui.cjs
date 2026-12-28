@@ -121,8 +121,17 @@ async function check(){
     const r=document.querySelector(css).getBoundingClientRect();return [r.x,r.y,r.width,r.height].map(Math.round);
   })`);
   const before=await homeLayout();
+  const pending=path.join(directory,"agenda-pending.json");
+  fs.writeFileSync(pending,"[");
   await named("本月日历");
   await wait(element(".agGrid.ag-month"));
+  await wait(element(".agenda .agAlert"));
+  assert.match(await body(),/日程暂为只读/);
+  assert.ok(await evaluate("document.querySelector('.agTop .agPrimary').disabled"));
+  assert.equal(fs.readFileSync(pending,"utf8"),"[");
+  fs.writeFileSync(pending,"[]");
+  await click(".agenda .agAlert button");
+  await wait("!document.querySelector('.agTop .agPrimary').disabled && !document.querySelector('.agenda .agAlert')");
   const todayKey=await evaluate('document.querySelector(".agCell[data-today] button").ariaLabel.slice(0,10)');
   assert.match(await evaluate("document.querySelector('.agTimeline').innerText"),/MAA · 日常任务/);
   const gridOK=()=>evaluate(`(()=>{

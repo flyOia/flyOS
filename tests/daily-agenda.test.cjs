@@ -355,3 +355,74 @@ test("多项提醒中第一条写回受阻，恢复时仅第二条未登记",t=>
   assert.equal(fs.readdirSync(dir).length,2);
   assert.deepEqual(open().command({op:"reminders"}),[]);
 });
+
+for(const mode of ["truncated","locked","resume-in-minute","both-blocked","overlap","confirmed","unknown"]){
+  test("备用记录读取失败时保留日程与受影响提醒 · "+mode,t=>{
+    const {home,command,open,state,posts}=fixture(t);
+    const [one]=command(first);
+    command({...first,title:"第二条"});
+    const all=command({...first,title:"普通待办",at:"",lead:null});
+    const primary=path.join(home,"agenda.json"),file=path.join(home,"agenda-pending.json");
+    const rows=JSON.parse(fs.readFileSync(primary));
+    const backup=[{id:one.id,revision:one.revision,day:first.day,key:"a".repeat(32),
+      start:first.day,at:first.at,lead:first.lead,repeat:first.repeat}];
+    if(mode==="confirmed")rows[0].reminded=first.day;
+    if(mode==="unknown")rows[0].deliveries=[{day:first.day,key:"b".repeat(32),state:"sending"}];
+    fs.writeFileSync(primary,JSON.stringify(rows));
+    const original=mode==="truncated"?"[":mode==="overlap"?JSON.stringify(backup):"[]";
+    fs.writeFileSync(file,original);
+    let locked=true;
+    const read=fs.readFileSync,rename=fs.renameSync;
+    const busy=()=>{throw Object.assign(Error("busy"),{code:"EBUSY"})};
+    t.mock.method(fs,"readFileSync",(name,...args)=>
+      name===file&&locked&&mode!=="truncated"?busy():read(name,...args));
+    t.mock.method(fs,"renameSync",(source,dest)=>
+      dest===primary&&locked&&mode==="both-blocked"?busy():rename(source,dest));
+    const a=open();
+    assert.deepEqual(a.command({op:"list"}),all);
+    assert.equal(a.command({op:"list",withStatus:true}).readOnly,true);
+    assert.throws(()=>a.command(first),/只读/);
+    assert.throws(()=>a.command({...one,op:"delete"}),/只读/);
+    const start=state.now.getTime();
+    for(let n=0;n<(mode==="resume-in-minute"?1:6);n++){
+      state.now=new Date(start+10000*n);
+      a.tick();
+      assert.equal(posts.length,0);
+      assert.deepEqual(a.command({op:"list"}),all);
+    }
+    assert.equal(read(file,"utf8"),original);
+    const pending=a.command({op:"reminders"});
+    assert.deepEqual(a.command({op:"reminders",withStatus:true}),{readOnly:true,warnings:pending});
+    assert.equal(pending.length,mode==="confirmed"?1:2);
+    assert.throws(()=>a.command({...pending[0],op:"retryReminder"}),/只读/);
+    assert.throws(()=>a.command({...pending[0],op:"dismissReminder"}),/只读/);
+    // Restart before recovery when the primary file could store the missed minute.
+    const b=mode==="both-blocked"||mode==="resume-in-minute"?a:open();
+    if(b!==a)assert.deepEqual(b.command({op:"list"}),all);
+    locked=false;
+    if(mode==="truncated")fs.writeFileSync(file,"[]");
+    state.now=new Date(start+(mode==="resume-in-minute"?10000:60000));
+    b.tick();b.tick();
+    assert.equal(b.command({op:"list",withStatus:true}).readOnly,false);
+    const c=open();
+    c.tick();
+    if(mode==="resume-in-minute"){
+      assert.equal(posts.length,2);
+      assert.deepEqual(c.command({op:"reminders"}),[]);
+      return;
+    }
+    assert.equal(posts.length,0);
+    const warnings=c.command({op:"reminders"});
+    assert.equal(warnings.length,mode==="confirmed"?1:2);
+    if(mode==="unknown"){
+      assert.equal(warnings[0].state,"unknown");
+      assert.throws(()=>c.command({...warnings[0],op:"retryReminder"}),/安全补发/);
+    }
+    const retry={...warnings.at(-1),op:"retryReminder"};
+    c.command(retry);
+    assert.throws(()=>c.command(retry));
+    if(warnings.length===2)c.command({...warnings[0],op:"dismissReminder"});
+    assert.deepEqual(open().command({op:"reminders"}),[]);
+    assert.equal(posts.length,1);
+  });
+}
