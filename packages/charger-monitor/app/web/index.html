@@ -230,7 +230,11 @@ input::placeholder{color:#848178}
 .ranges{padding:3px;gap:1px;background:#f0efe9;border-radius:7px}
 .ranges button,.ranges button:hover{background:none;height:28px;border:none;font-size:13px;border-radius:5px}
 .ranges button.on{background:var(--sheet);color:var(--ink);box-shadow:0 1px 3px #403f351a}
-.chart{overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}
+html,body,.chart,#matches,#station {scrollbar-width:none}
+::-webkit-scrollbar {display:none}
+#matches,.chart {overscroll-behavior:contain}
+.chart{overflow-x:auto;overflow-y:hidden;touch-action:pan-x pan-y}
+.chart:focus-visible,#matches:focus-visible {outline:2px solid var(--accent);outline-offset:-2px}
 .chart svg{min-width:560px;overflow:hidden;stroke:none}
 .chart text.axis{stroke:none;fill:var(--muted);font-family:"Segoe UI","Microsoft YaHei UI",sans-serif;font-size:11px;font-weight:400}
 .chart circle{stroke:var(--sheet);stroke-width:1.4}
@@ -323,7 +327,7 @@ details{border-block:1px solid var(--line);padding:0}
    <button data-hours="72">3 天</button>
   </div>
  </div>
- <div id="chart" class="chart"></div>
+ <div id="chart" class="chart" tabindex="0" role="region" aria-label="空位趋势，左右滚动查看"></div>
  <div id="legend" class="legend"></div>
 </section>
 <section id="grid" aria-label="各电站空位"></section>
@@ -363,6 +367,16 @@ details{border-block:1px solid var(--line);padding:0}
 <div class="dialogActions"><button type="button" value="no">取消</button><button type="button" value="yes">结束排队</button></div>
 </dialog>
 <div id="toast" role="status"></div>
+<script id="chart-scroll">
+document.getElementById("chart").addEventListener("wheel",event=>{
+  const chart=document.getElementById("chart");
+  if(!event.cancelable||event.defaultPrevented||event.ctrlKey||event.metaKey||event.shiftKey||
+     !event.deltaY||Math.abs(event.deltaX)>=Math.abs(event.deltaY)||chart.scrollWidth<=chart.clientWidth+1)return;
+  event.preventDefault();
+  const unit=event.deltaMode===1?16:event.deltaMode===2?chart.clientWidth:1;
+  chart.scrollBy({left:event.deltaY*unit,behavior:"instant"});
+},{passive:false});
+</script>
 <script>
 const $ = s => document.querySelector(s);
 let STATE = { sites: [], watch: [], current: "", devices: [], auto: true };

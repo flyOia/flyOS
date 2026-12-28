@@ -235,6 +235,13 @@ async function check(){
   await named("停用 Hello");
   await named("设置 flyOS Mobile");
   await wait(element(".mobileDevice"));
+  const selectedRail=()=>evaluate("document.querySelector('.rail [aria-current=page]')?.ariaLabel");
+  assert.equal(await selectedRail(),"插件管理");
+  await click(".pluginControls [aria-pressed=false]");
+  assert.equal(await selectedRail(),"手机看板与配对");
+  await click(".pluginControls [aria-pressed=true]");
+  assert.equal(await selectedRail(),"插件管理");
+  assert.equal(await evaluate("document.querySelector('.railMarker').hidden"),false);
   await click(".pluginControls [aria-pressed=false]");
   assert.ok(await evaluate("!!document.querySelector('.rail [aria-label=手机看板与配对]')"));
   await click(".mobileGrants summary");
@@ -283,6 +290,7 @@ async function check(){
   await named("插件管理");
   await named("设置 AI 额度");
   await wait(element(".aiForm"));
+  assert.equal(await selectedRail(),"插件管理");
   assert.equal(await width(),0);
   await named("插件管理");
   await named("设置 Codex 额度");

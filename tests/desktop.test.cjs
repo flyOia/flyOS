@@ -150,3 +150,37 @@ test("额度面板的余额与曲线使用同一种货币，手动百分比和 C
     assert.ok(plot.children[1].textContent.endsWith(" · "+label));
   }
 });
+
+test("未固定和已停用页面的高亮回退，不改变顺序与固定偏好",async()=>{
+  const {railSelection}=await model;
+  const items=[{page:true},{page:"plugins"},{page:"daily"},{page:"mobile"},{id:"search"}];
+  assert.equal(railSelection(false,items),false);
+  assert.equal(railSelection(true,items),true);
+  assert.equal(railSelection("mobile",items),"mobile");
+  assert.equal(railSelection("mobile",items.slice(0,3)),"plugins");
+  assert.equal(railSelection("plugin:ai-quota",items),"plugins");
+  assert.equal(railSelection("plugin:ai-quota",[]),"settings");
+  assert.equal(railSelection("daily",items),"daily");
+  assert.deepEqual(items.map(i=>i.page),[true,"plugins","daily","mobile",undefined]);
+});
+test("充电站横向曲线滚轮可反向，保留缩放和原生水平手势",()=>{
+  const html=fs.readFileSync(path.resolve("packages/charger-monitor/app/web/index.html"),"utf8");
+  const script=html.match(/<script id="chart-scroll">([\s\S]*?)<\/script>/);
+  assert.ok(script);
+  let onWheel;
+  const chart={scrollWidth:800,clientWidth:350,scrollLeft:0,
+    addEventListener(name,fn,config){assert.equal(name,"wheel");assert.equal(config.passive,false);onWheel=fn},
+    scrollBy({left}){this.scrollLeft+=left}};
+  require("node:vm").runInNewContext(script[1],{document:{getElementById:id=>id==="chart"?chart:null}});
+  const wheel=extra=>{
+    let blocked=false;
+    onWheel({cancelable:true,deltaX:0,deltaY:60,deltaMode:0,preventDefault(){blocked=true},...extra});
+    return blocked;
+  };
+  assert.ok(wheel({}));assert.equal(chart.scrollLeft,60);
+  assert.ok(wheel({deltaY:-2,deltaMode:1}));assert.equal(chart.scrollLeft,28);
+  assert.equal(wheel({ctrlKey:true}),false);
+  assert.equal(wheel({deltaX:90}),false);
+  chart.scrollWidth=chart.clientWidth;
+  assert.equal(wheel({}),false);
+});

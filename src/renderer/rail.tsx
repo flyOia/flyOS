@@ -4,7 +4,7 @@ import {
   GripVertical, Check, Radar, Smartphone, CodeXml, Puzzle, LayoutGrid, Settings,
 } from "lucide-react";
 import {holdSort,ordered,useDisplayOrder} from "./hold-sort";
-import {railOrder} from "./desktop-model.mjs";
+import {railOrder,railSelection} from "./desktop-model.mjs";
 import "./rail.css";
 
 export type RailPage = boolean | "maa" | "network" | "audio" | "mobile" | "month" | "daily" | "plugins" | "developer" | `plugin:${string}`;
@@ -82,6 +82,7 @@ export function SideRail({rail,current,home,settings}: {
   const root=React.useRef<HTMLDivElement>(null);
   const marker=React.useRef<HTMLSpanElement>(null);
   const ids=rail.visible.map(v=>v.id).join(",");
+  const selected=railSelection(current,rail.visible);
   React.useLayoutEffect(()=>{
     const host=root.current!, cursor=marker.current!;
     const nav=host.querySelector("nav")!;
@@ -96,6 +97,11 @@ export function SideRail({rail,current,home,settings}: {
       cursor.style.transform="translateY("+((item.top-box.top)*host.offsetHeight/box.height)+"px)";
       if(cursor.style.transition){void cursor.offsetHeight;cursor.style.removeProperty("transition")}
     };
+    if(active&&nav.contains(active)){
+      const clip=nav.getBoundingClientRect(), box=active.getBoundingClientRect();
+      if(box.top<clip.top-1||box.bottom>clip.bottom+1)
+        active.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    }
     position();
     const sync=()=>position(true);
     nav.addEventListener("scroll",sync,{passive:true});
@@ -103,19 +109,20 @@ export function SideRail({rail,current,home,settings}: {
     observer.observe(host);
     observer.observe(nav);
     return ()=>{nav.removeEventListener("scroll",sync);observer.disconnect()};
-  },[current,ids]);
+  },[selected,ids]);
   return <div className="rail" ref={root}>
-    <button aria-current={!current?"page":undefined} title="小组件首页" aria-label="小组件首页" className={!current?"selected":""} onClick={home}>
+    <button aria-current={!selected?"page":undefined} title="小组件首页" aria-label="小组件首页" className={!selected?"selected":""} onClick={home}>
       <LayoutGrid/>
     </button>
     <nav className="railEntries" aria-label="侧边栏">
       {rail.visible.map(({id,title,Icon,run,page,style})=>
         <button key={id} type="button" title={title} aria-label={title}
-          aria-current={page===current?"page":undefined}
-          className={[style,page===current?"selected":""].filter(Boolean).join(" ")}
+          aria-current={page===selected?"page":undefined}
+          className={[style,page===selected?"selected":""].filter(Boolean).join(" ")}
           {...holdSort(id,"y",rail.reorder,"rail")} onClick={run}><Icon/></button>)}
     </nav>
-    <button aria-label="设置" title="设置" onClick={settings}><Settings/></button>
+    <button aria-label="设置" title="设置" aria-current={selected==="settings"?"page":undefined}
+      className={selected==="settings"?"selected":""} onClick={settings}><Settings/></button>
     <span ref={marker} className="railMarker" aria-hidden="true"/>
   </div>;
 }
