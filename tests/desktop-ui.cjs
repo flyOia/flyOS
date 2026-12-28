@@ -123,6 +123,8 @@ async function check(){
   const before=await homeLayout();
   await named("本月日历");
   await wait(element(".agGrid.ag-month"));
+  const todayKey=await evaluate('document.querySelector(".agCell[data-today] button").ariaLabel.slice(0,10)');
+  assert.match(await evaluate("document.querySelector('.agTimeline').innerText"),/MAA · 日常任务/);
   const gridOK=()=>evaluate(`(()=>{
     const boxes=[...document.querySelectorAll('.agCell')].map(b=>b.getBoundingClientRect());
     return boxes.length>=28 && boxes[0].width>60 && boxes[0].x===boxes[7].x &&
@@ -162,7 +164,10 @@ async function check(){
   assert.equal(await evaluate("document.querySelectorAll('.agGrid.ag-month').length"),0);
   assert.match(await body(),/小组讨论/);
   assert.match(await body(),/已逾期/);
-  assert.match(await body(),/MAA · 日常任务/);
+  // Moving a personal appointment to an earlier date cannot create a past
+  // occurrence of the automatic task. On day 1 the tested drop is in the future.
+  assert.equal(await evaluate("document.querySelector('.agTimeline').innerText.includes('MAA · 日常任务')"),
+    dropped>=todayKey);
   await named("完成 小组讨论");
   assert.equal(agenda.command({op:"list"}).length,1);
   await capture("tasks");
