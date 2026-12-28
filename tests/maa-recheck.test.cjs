@@ -166,7 +166,7 @@ test("下发前不复用启动中的旧探测，重新确认 ADB 后才登记一
 });
 
 // No loopback server, real account or native application is involved.
-for(const mode of ["ready","partial","revoked","edited","reauthorized","expired"]){
+for(const mode of ["ready","partial","revoked","edited","reauthorized","expired","user","unclaimed","late-revoke","early-revoke","timer"]){
   test("领取 LinkStart 时按原授权复核且不重复下发 · "+mode,async t=>{
     const h=fixture(t);
     const file=path.resolve(__dirname,"../src/main/maa/maa-remote.cjs"), load=createRequire(file);
@@ -189,6 +189,15 @@ for(const mode of ["ready","partial","revoked","edited","reauthorized","expired"
     }
     await poll();
     const lease=remote.reserve(), id=await lease.request("start");
+    if(mode==="user")await lease.request("stop");
+    if(mode==="timer"||mode==="early-revoke")remote.revoke(mode==="timer");
+    if(mode==="late-revoke"){
+      assert.deepEqual(await poll(),[{id,type:"LinkStart"}]);
+      remote.revoke();
+    }
+    if(mode==="unclaimed"){
+      vm.runInContext("Date.now=()=>"+(Date.now()+9000),ctx);
+    }
     if(mode==="revoked")fs.writeFileSync(h.grants,"{}");
     if(mode==="edited")fs.appendFileSync(path.join(h.dir,"worker.py"),"\n# changed");
     if(mode==="reauthorized"){
@@ -208,6 +217,9 @@ for(const mode of ["ready","partial","revoked","edited","reauthorized","expired"
     }
     assert.deepEqual(await poll(),["ready","partial"].includes(mode)?[{id,type:"LinkStart"}]:[]);
     assert.deepEqual(await poll(),[]);
+    const expected={ready:"已下发",partial:"已下发","late-revoke":"已下发",expired:"复核超时",
+      user:"已取消",timer:"复核超时",unclaimed:"已过期"};
+    assert.equal(await lease.request("status"),expected[mode]||"授权失效");
     lease.release();
   });
 }

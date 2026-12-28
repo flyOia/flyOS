@@ -108,7 +108,7 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
        if(start){
          const decision=startChecks.get(start)()
          if(decision!=="allow"){
-           if(decision!=="wait")start.state="已取消"
+           if(decision!=="wait")start.state=decision==="timeout"?"复核超时":"授权失效"
            return send(200,{tasks})
          }
        }
@@ -174,13 +174,15 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
    return {vm:Date.now()-checked>10000?"checking":vm,online,error,history,captured,imageId,image:known===imageId?undefined:image}
  }
 
- api.revoke=()=>{
+ api.revoke=(timedOut=false)=>{
    // A fresh grant cannot adopt a pending command or an earlier image.
    // Keep tracking results of tasks that were already dispatched.
    generation++
    image='';imageId='';captured=0
    for(const t of history){
-     if(t.state==='等待领取'||(t.type==='CaptureImageNow'&&t.state==='已下发'))t.state='已取消'
+     if(t.type.startsWith("LinkStart")&&t.state==="等待领取")
+       t.state=timedOut?"复核超时":"授权失效"
+     else if(t.state==='等待领取'||(t.type==='CaptureImageNow'&&t.state==='已下发'))t.state='已取消'
    }
  }
  api.snapshot=id=>{
@@ -213,6 +215,7 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
        if(op==="status"&&task)return task.state
        if(op==="stop"&&task){
          if(task.state==="等待领取"){task.state="已取消";return true}
+         if(task.state!=="已下发")return false
          return (await api({type:"StopTask"},token)).state
        }
        throw Error("无效的队列请求")

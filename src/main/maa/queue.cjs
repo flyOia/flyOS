@@ -31,6 +31,11 @@ const reasons = {
   target: "版本、关卡或任务未通过 MaaCore 检查，已中止",
   auth: "MAA 授权已变化或校验未通过，请在插件管理中复核",
   heartbeat: "MAA 远程队列忙或心跳未确认，未下发",
+  grantLost: "领取前授权已变化，未下发，请在插件管理中复核",
+  reviewTimeout: "领取前复核超时，未下发",
+  unclaimed: "MAA 领取超时，未下发，请检查远程连接",
+  remoteFailed: "MAA 远程执行失败，请检查电脑端日志",
+  noReceipt: "未收到执行回执，结果未确认，请核对原轮次",
 };
 function summary({ id, title, source, status, step, started, submitted, ended, detail, closed, cleanup, report }) {
   return { id, title, source, status, step, started, submitted, ended, detail, closed, cleanup, report };

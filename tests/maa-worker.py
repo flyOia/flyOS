@@ -136,9 +136,17 @@ first = event("TaskChainStart")
 done = event("TaskChainCompleted")
 final = event("AllTasksCompleted", finished_tasks=[11])
 for warm in [False, True]:
-    events.clear()
-    verify("success", [first, done, final])
-    assert events == ([] if warm else ["launch"])
+    for _ in range(2):
+        events.clear()
+        verify("success", [first, done, final])
+        assert events == ([] if warm else ["launch"])
+    for condition, reason in [("授权失效","grantLost"),("复核超时","reviewTimeout"),
+                               ("已过期","unclaimed"),("失败","remoteFailed")]:
+        verify("failed",status=condition)
+        assert receipts[-1][2] == reason, receipts[-1]
+    verify("stopped",status="已取消")
+    verify("unknown",status="未收到回执")
+    assert receipts[-1][2]=="noReceipt"
 for operation, reason in [("confirm", "auth"), ("heartbeat", "heartbeat"), ("start", "vm"),
                           ("confirm", "target"), ("online", "remote"), ("status", "remote")]:
     def reject(op):
