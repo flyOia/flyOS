@@ -284,6 +284,23 @@ test("开发者中心的六份手机预览复用桌面模拟数据，交接报�
     assert.match(result.reading,/0/);
     assert.doesNotMatch(result.diagnostic+result.reading,/private-key/);
     assert.ok(result.handoff.includes(id));
+    const original=fs.readFileSync(p.resolve(__dirname,"../docs/handoffs",id+".md"),"utf8").trim();
+    assert.ok(result.handoff.length<=3600);
+    assert.doesNotMatch(result.handoff+result.diagnostic,/private-key/);
+    if(id==="maa"){
+      assert.match(result.handoff,/插件目录为 packages\/maa\//);
+      assert.match(result.handoff,/\*\*验证\*\*/);
+      assert.match(result.handoff,/遗留问题/);
+      assert.match(result.handoff,/待验证和下一步/);
+      assert.match(result.handoff,/docs\/handoffs\/maa\.md/);
+      assert.ok(result.handoffShortened);
+      assert.equal(await center.command({op:"handoff",id}),original);
+      await assert.rejects(center.command({op:"handoff",id:"../maa"}),/找不到/);
+      await assert.rejects(center.command({op:"handoff",id:"unknown-plugin"}),/找不到/);
+    }else if(original.length<=3600){
+      assert.equal(result.handoff,original);
+      assert.ok(!result.handoffShortened);
+    }
     const {data,mobile,widget}=result.preview;
     assert.ok(center.html(new URL(mobile.widget).pathname.slice(1)));
     if(id==="maa")assert.equal(data.widgets.queue.value,mobile.data.progress);
@@ -434,4 +451,34 @@ test("主进程允许已授权充电站仅更新手机界面并直接回退，�
   fs.appendFileSync(p.join(live,"mobile/public/index.html"),"\n<!-- unapproved -->");
   exec("scan()");
   assert.equal(exec("hasCharger()"),false);
+});
+
+test("交接摘要优先保留要点，历史按整段取舍，链接和多行列表不截断",()=>{
+  const {summarizeHandoff}=require("../src/main/devkit/center.cjs");
+  const essential=["# 示例","- 插件目录为 packages/demo/，主要入口有 app.py。",
+    "- **最近变更** 新增入口","- **验证** 两轮通过","- **遗留问题** 仍需联调","- **待验证和下一步** 核对实际操作"];
+  const recent="- **最近一轮** 通过 [查看记录](../review.md)";
+  const huge="- 历史核对 [超长说明](https://example.invalid/"+"a".repeat(3600)+")";
+  const multi="- 另一段历史\r\n  这是同一项的后续说明"+"字".repeat(3490);
+  const text=[essential[0],recent,huge,multi,...essential.slice(1),"- 简短历史"].join("\r\n");
+  const view=summarizeHandoff("demo",text);
+  assert.ok(view.handoffShortened);
+  assert.ok(view.handoff.length<=3600);
+  for(const block of [...essential,recent,"- 简短历史"])assert.ok(view.handoff.includes(block),block);
+  assert.ok(view.handoff.indexOf(essential.at(-1))<view.handoff.indexOf(recent));
+  assert.doesNotMatch(view.handoff,/超长说明|另一段历史|后续说明/);
+  assert.match(view.handoff,/省略.*docs\/handoffs\/demo\.md/);
+});
+test("短交接和长度边界不改写原文，超长单段仍可找到原文",()=>{
+  const {summarizeHandoff}=require("../src/main/devkit/center.cjs");
+  assert.match(summarizeHandoff("demo","").handoff,/暂无交接记录/);
+  for(const text of ["# 简短说明\r\n\r\n[原始链接](./hello.md)", "字".repeat(3600)]){
+    const view=summarizeHandoff("demo",text);
+    assert.equal(view.handoff,text);
+    assert.ok(!view.handoffShortened);
+  }
+  const view=summarizeHandoff("demo","🙌".repeat(1900));
+  assert.ok(view.handoffShortened);
+  assert.match(view.handoff,/省略.*docs\/handoffs\/demo\.md/);
+  assert.doesNotMatch(view.handoff,/🙌/);
 });

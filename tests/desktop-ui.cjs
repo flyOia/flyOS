@@ -31,9 +31,16 @@ const plugins = [
   source:"static",
 }));
 let win, boot, runs=[], actions=[],devices=[{id:"test",name:"测试手机",grants:[],createdAt:Date.now(),expiresAt:Date.now()+60000}];
+let handoff;
 function mock(event,op,arg) {
   if(event.sender!==win.webContents)throw Error("unexpected IPC sender");
   actions.push({op,arg});
+  if(op==="copyText")return; // Inspect the request without changing the real clipboard.
+  if(op==="developer"&&handoff){
+    if(arg.op==="list")return {items:[handoff.row],sandbox:true,updating:false};
+    if(arg.op==="inspect")return handoff.detail;
+    if(arg.op==="handoff")return handoff.original;
+  }
   switch(op){
     case "init": return boot;
     case "agenda":return agenda.command(arg);
@@ -243,7 +250,30 @@ async function check(){
   win.webContents.sendInputEvent({type:"keyUp",keyCode:"Escape"});
   await wait("document.activeElement.ariaLabel==='组件库'");
   await named("组件库");
+  const original=fs.readFileSync(path.resolve(__dirname,"../docs/handoffs/maa.md"),"utf8").trim();
+  const row={id:"maa",name:"MAA",version:"1.0.0",health:"正常",active:true,interval:30};
+  handoff={original,row,detail:{...row,...require("../src/main/devkit/center.cjs").summarizeHandoff("maa",original),
+    diagnostic:"MAA · 本机诊断",reading:"mock-private-reading",history:[],
+    manifest:{entry:"worker.py",actions:["setStage"],fields:[],widgets:[],files:[],permissions:[]}}};
   await named("关闭组件库");
+  await click(".devTabs button:nth-child(4)");
+  await wait(element(".devGrid textarea"));
+  await evaluate(`(()=>{
+    const input=document.querySelector(".devGrid textarea");
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(input,"核对排队任务");
+    input.dispatchEvent(new Event("input",{bubbles:true}));
+  })()`);
+  await wait("document.querySelector('.devGrid section>pre').textContent.includes('核对排队任务')");
+  const context=await evaluate("document.querySelector('.devGrid section>pre').textContent");
+  for(const text of ["待验证和下一步","worker.py","setStage","本机诊断","省略"])assert.ok(context.includes(text));
+  assert.doesNotMatch(context,/mock-private-reading/);
+  assert.ok(!actions.some(a=>a.op==="developer"&&a.arg.op==="handoff"));
+  await click(".devGrid details summary");
+  await wait("document.querySelector('.devGrid details pre')?.textContent.includes('待验证和下一步')");
+  assert.equal(await evaluate("document.querySelector('.devGrid details pre').textContent"),original);
+  await click(".devGrid section .devLine button");
+  assert.equal(actions.findLast(a=>a.op==="copyText").arg,context);
+  handoff=undefined;
   await named("小组件首页");await delay(100);
   const railPositions=()=>evaluate(`Array.from(document.querySelectorAll(".rail button"),b=>{
     const r=b.getBoundingClientRect(),svg=b.querySelector("svg").getBoundingClientRect();
