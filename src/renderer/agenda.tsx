@@ -22,7 +22,7 @@ const call=(arg:object)=>(window as any).fly.call("agenda",arg);
 const dragType="application/x-flyos-personal-event";
 const eventKey=(r:any)=>r.type+"-"+r.id;
 
-type Reminder={id:string;revision:string;day:string;title:string;at:string;state:"pending"|"unknown"};
+type Reminder={id:string;revision:string;day:string;title:string;at:string;state:"pending"|"unknown"|"unregistered"};
 function ReminderWarnings({items}:{items:Personal[]}){
   const [warnings,show]=useState<Reminder[]>([]);
   const [error,warn]=useState("");
@@ -52,8 +52,8 @@ function ReminderWarnings({items}:{items:Personal[]}){
   if(!warnings.length&&!error)return null;
   return <div className="agReminders" aria-live="polite">
     {warnings.map(r=><div key={r.id+r.day} className="agAlert">
-      <span>{r.title} · {r.day} {r.at} · {r.state==="pending"?"提醒未写入收件箱":"提醒是否已入箱尚未确认，请先核对，系统不会重发"}</span>
-      {r.state==="pending"&&<button disabled={busy} onClick={()=>act(r,"retryReminder")}>重试提醒</button>}
+      <span>{r.title} · {r.day} {r.at} · {r.state==="unregistered"?"提醒登记失败，请解除日程文件占用后重试":r.state==="pending"?"提醒未写入收件箱":"提醒是否已入箱尚未确认，请先核对，系统不会重发"}</span>
+      {r.state!=="unknown"&&<button disabled={busy} onClick={()=>act(r,"retryReminder")}>重试提醒</button>}
       <button disabled={busy} onClick={()=>act(r,"dismissReminder")}>已知晓</button>
     </div>)}
     {error&&<div className="agAlert">{error}<button onClick={()=>{warn("");void refresh()}}>重新读取</button></div>}
