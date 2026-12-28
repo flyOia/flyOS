@@ -8,6 +8,17 @@ function clock(d){return pad(d.getHours())+":"+pad(d.getMinutes())}
 const {setTimeout:delay}=require("node:timers/promises");
 const {createDailyStore,validTime,temporary}=require("./daily-store.cjs");
 const retryDelays=[80,240,600,1200];
+// These rows are for the calendar only. The scheduler continues to gate
+// work on last, missed and the original durable admission receipts.
+function remember(task,day,at,status){
+  const entries=new Map((task.occurrences||[]).map(row=>[row.day,row]));
+  if(task.last&&!entries.has(task.last)&&task.status){
+    const clock=task.status.match(/^(?:手动补跑)?已启动 (\d\d:\d\d)$/)?.[1];
+    entries.set(task.last,{day:task.last,at:validTime(clock)?clock:"",status:task.status});
+  }
+  entries.set(day,{day,at:validTime(at)?at:"",status});
+  return [...entries.values()].sort((a,b)=>a.day.localeCompare(b.day)).slice(-90);
+}
 function triggerKey(id,day){
   return day+":"+createHash("sha256").update(id).digest("hex");
 }
@@ -97,14 +108,14 @@ module.exports=function daily({home,run,report,send,logDir,lookup=()=>null,now=(
       for(const day of dates){
         const found=lookup(t.target,triggerKey(t.id,day));
         if(!found)continue;
-        if(!receipt||day>=receipt.day)receipt={day,target:t.target,status:statusFor(found),roundId:found.id};
+        if(!receipt||day>=receipt.day)receipt={day,at:found.at,target:t.target,status:statusFor(found),roundId:found.id};
         break;
       }
       if(!receipt||(t.last&&t.last>receipt.day))return t;
       const {day,status,roundId}=receipt;
       if(t.last===day&&t.status===status&&t.roundId===roundId&&t.missed!==day)return t;
       changed=true;
-      const updated={...t,last:day,status};
+      const updated={...t,last:day,status,occurrences:remember(t,day,receipt.at,status)};
       if(roundId)updated.roundId=roundId;
       else delete updated.roundId;
       if(t.missed===day)updated.missed=null;
@@ -153,10 +164,10 @@ module.exports=function daily({home,run,report,send,logDir,lookup=()=>null,now=(
     publish();
     return tasks;
   }
-  async function record(task,day,status,result){
+  async function record(task,day,status,result,at){
     const roundId=typeof result?.id==="string"?result.id:undefined;
     const prior=receipts.get(task.id);
-    if(!prior||prior.target!==task.target||prior.day<=day)receipts.set(task.id,{day,target:task.target,status,roundId});
+    if(!prior||prior.target!==task.target||prior.day<=day)receipts.set(task.id,{day,at:result?.existing?result.at:at,target:task.target,status,roundId});
     const next=reconcile(tasks);
     if(next===tasks||closed)return;
     // Update the visible receipt even if its local copy cannot be saved.
@@ -199,7 +210,7 @@ module.exports=function daily({home,run,report,send,logDir,lookup=()=>null,now=(
       outcome=e.code==="MAA_SCHEDULE_NOT_SENT"?e.message:"启动失败";
       report("每日任务启动失败",path.basename(task.target)+"\n"+e.message);
     }
-    await record(task,day,outcome,result);
+    await record(task,day,outcome,result,at);
   }
 
   // Hand off all due tasks in order. A slow acknowledgement must not
@@ -219,12 +230,12 @@ module.exports=function daily({home,run,report,send,logDir,lookup=()=>null,now=(
       if(pending.has(key))continue;
       if(at>t.at){
         if(!t.changed||t.changed<=day+" "+t.at){
-          save(tasks.map(a=>a.id===t.id?{...a,missed:day}:a));
+          save(tasks.map(a=>a.id===t.id?{...a,missed:day,occurrences:remember(a,day,a.at,"已错过")}:a));
           audit("错过执行时间，未补跑",t);
         }
         continue;
       }
-      const triggered={...t,last:day,status:"正在启动"};
+      const triggered={...t,last:day,status:"正在启动",occurrences:remember(t,day,at,"正在启动")};
       delete triggered.roundId;
       save(tasks.map(a=>a.id===t.id?triggered:a));
       const due=gate(triggered,day,at,"scheduled");
@@ -289,7 +300,7 @@ module.exports=function daily({home,run,report,send,logDir,lookup=()=>null,now=(
     const due=gate(task,day,at,"makeup");
     try{
       const result=await start(due);
-      await record(task,day,result?.existing?statusFor(result):"手动补跑已启动 "+at,result);
+      await record(task,day,result?.existing?statusFor(result):"手动补跑已启动 "+at,result,at);
       if(issue)return {...result,dailyIssue:issue};
       return result;
     }finally{pending.delete(key)}

@@ -19,6 +19,15 @@ function decode(bytes) {
         (row.changed != null && typeof row.changed !== "string") ||
         (row.revision != null && typeof row.revision !== "string") ||
         (row.status != null && typeof row.status !== "string")) throw Error("invalid daily task");
+    if(row.occurrences!==undefined){
+      if(!Array.isArray(row.occurrences)||row.occurrences.length>90)throw Error("invalid daily history");
+      const days=new Set();
+      for(const r of row.occurrences){
+        if(!validDay(r?.day)||days.has(r.day)||(r.at!==""&&!validTime(r.at))||typeof r.status!=="string")
+          throw Error("invalid daily receipt");
+        days.add(r.day);
+      }
+    }
     ids.add(row.id);
   }
   return rows;
