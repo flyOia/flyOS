@@ -1481,7 +1481,8 @@ else {
     notice=require("./codex-notice.cjs")({home,notify:alerts.post,sandbox:sandbox||test});
     notice.sync(!!enabled(registry.codex));
     if(!test&&!sandbox)services=bundled.manager(home,prefs,savePreferences,alerts.post);
-    agenda=require("./agenda.cjs")({home,notify:alerts.post});
+    agenda=require("./agenda.cjs")({home,notify:alerts.post,
+      ...(!sandbox&&!test?require("./agenda-inbox.cjs")(home,alerts.scan):{})});
     daily=require("./daily.cjs")({home,send,logDir:test?null:layout.logs,report:alerts.post,
       lookup:(target,key)=>p.resolve(target).toLowerCase()===maaTarget.toLowerCase()?maaQueue?.dailyReceipt(key):null,
       run:(target,due)=>{

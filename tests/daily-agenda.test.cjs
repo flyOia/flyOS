@@ -99,3 +99,109 @@ test("学习通按同步结果分类，逾期仅带入今天，已提交只读�
   assert.equal(auto.done,true);
   assert.equal(entriesFor("2026-12-28",[],[],tasks,day)[0].done,false);
 });
+
+test("未入箱的同轮提醒可恢复，重启和重复检查只成功入箱一次",t=>{
+  const {home,command,state}=fixture(t);
+  const [row]=command(first);
+  const attempts=[];
+  let blocked=true;
+  const open=()=>create({home,now:()=>state.now,enqueue(key,title,body){
+    attempts.push(key);
+    if(blocked)throw Object.assign(Error("inbox unavailable"),{notWritten:true});
+  }});
+  const a=open();
+  a.tick();
+  assert.equal(a.command({op:"reminders"})[0].state,"pending");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(home,"agenda.json")))[0].reminded,undefined);
+  blocked=false;
+  const b=open();
+  b.tick();b.tick();open().tick();
+  assert.equal(attempts.length,2);
+  assert.equal(attempts[0],attempts[1]);
+  assert.deepEqual(b.command({op:"reminders"}),[]);
+  assert.equal(b.command({op:"list"})[0].revision,row.revision);
+});
+
+test("已入箱后回执丢失按编号复核，不能确认时保留提示而不重发",t=>{
+  const {home,command,state}=fixture(t);
+  command(first);
+  command({...first,title:"作业"});
+  let attempts=0;
+  const visible=new Set();
+  const open=()=>create({home,now:()=>state.now,received:key=>visible.has(key),
+    enqueue(key,title,body){
+      attempts++;
+      if(body.includes("复习"))visible.add(key);
+      throw Error("lost receipt");
+    }});
+  open().tick();
+  const b=open();b.tick();b.tick();
+  assert.equal(attempts,2);
+  const warnings=b.command({op:"reminders"});
+  assert.equal(warnings.length,1);
+  assert.equal(warnings[0].title,"作业");
+  assert.equal(warnings[0].state,"unknown");
+  assert.throws(()=>b.command({...warnings[0],op:"retryReminder"}));
+  b.command({...warnings[0],op:"dismissReminder"});
+  b.tick();
+  assert.deepEqual(b.command({op:"reminders"}),[]);
+  assert.equal(attempts,2);
+});
+
+test("错过原定分钟仅手动补发明确失败的提醒，重复提交不重发",t=>{
+  const {home,command,state}=fixture(t);
+  command(first);
+  let sent=0;
+  const a=create({home,now:()=>state.now,enqueue(){
+    if(!sent++)throw Object.assign(Error("busy"),{notWritten:true});
+  }});
+  a.tick();
+  const [warning]=a.command({op:"reminders"});
+  state.now=new Date("2027-01-01T00:01:00");a.tick();
+  assert.equal(sent,1);
+  const retry={...warning,op:"retryReminder"};
+  a.command(retry);
+  assert.throws(()=>a.command(retry));
+  assert.equal(sent,2);
+});
+
+test("真实临时收件箱在写入受阻后恢复，弹窗失败不重复入箱",t=>{
+  const {home,state,command}=fixture(t);
+  command(first);
+  const inbox=path.join(home,"inbox");
+  let scans=0;
+  const service=create({home,now:()=>state.now,...require("../src/main/agenda-inbox.cjs")(home,()=>{
+    scans++;throw Error("模拟弹窗不可用");
+  })});
+  service.tick();
+  assert.equal(service.command({op:"reminders"})[0].state,"pending");
+  fs.mkdirSync(inbox);
+  service.tick();service.tick();
+  const names=fs.readdirSync(inbox);
+  assert.equal(names.length,1);
+  assert.match(names[0],/^[a-f0-9]{32}\.json$/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(inbox,names[0]))).title,"日程提醒");
+  assert.equal(scans,1);
+  assert.deepEqual(service.command({op:"reminders"}),[]);
+});
+
+test("收件箱成功而日程写回中断，重启只核对原编号",t=>{
+  const {home,state,command}=fixture(t);
+  command(first);
+  const inbox=path.join(home,"inbox");fs.mkdirSync(inbox);
+  const createInbox=require("../src/main/agenda-inbox.cjs");
+  const open=()=>create({home,now:()=>state.now,...createInbox(home,()=>{})});
+  const rename=fs.renameSync;
+  let saves=0;
+  t.mock.method(fs,"renameSync",(from,to)=>{
+    if(to===path.join(home,"agenda.json")&&++saves===2)throw Error("模拟写回中断");
+    return rename(from,to);
+  });
+  open().tick();
+  assert.equal(fs.readdirSync(inbox).length,1);
+  const reboot=open();
+  reboot.tick();reboot.tick();
+  assert.deepEqual(reboot.command({op:"reminders"}),[]);
+  assert.equal(fs.readdirSync(inbox).length,1);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(home,"agenda.json")))[0].reminded,first.day);
+});

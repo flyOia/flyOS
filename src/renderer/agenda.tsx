@@ -22,6 +22,44 @@ const call=(arg:object)=>(window as any).fly.call("agenda",arg);
 const dragType="application/x-flyos-personal-event";
 const eventKey=(r:any)=>r.type+"-"+r.id;
 
+type Reminder={id:string;revision:string;day:string;title:string;at:string;state:"pending"|"unknown"};
+function ReminderWarnings({items}:{items:Personal[]}){
+  const [warnings,show]=useState<Reminder[]>([]);
+  const [error,warn]=useState("");
+  const [busy,lock]=useState(false);
+  const request=useRef(0);
+  async function refresh(){
+    const token=++request.current;
+    try{
+      const rows=await call({op:"reminders"});
+      if(token===request.current)show(rows);
+    }catch{
+      if(token===request.current)warn("提醒记录暂时无法读取，请核对日程文件。");
+    }
+  }
+  useEffect(()=>{
+    void refresh();
+    const timer=setInterval(refresh,5000);
+    return ()=>{clearInterval(timer);request.current++};
+  },[items]);
+  async function act(row:Reminder,op:string){
+    if(busy)return;
+    lock(true);warn("");
+    try{await call({op,id:row.id,revision:row.revision,day:row.day})}
+    catch{warn("此提醒无法处理，请核对日程和收件箱。")}
+    finally{await refresh();lock(false)}
+  }
+  if(!warnings.length&&!error)return null;
+  return <div className="agReminders" aria-live="polite">
+    {warnings.map(r=><div key={r.id+r.day} className="agAlert">
+      <span>{r.title} · {r.day} {r.at} · {r.state==="pending"?"提醒未写入收件箱":"提醒是否已入箱尚未确认，请先核对，系统不会重发"}</span>
+      {r.state==="pending"&&<button disabled={busy} onClick={()=>act(r,"retryReminder")}>重试提醒</button>}
+      <button disabled={busy} onClick={()=>act(r,"dismissReminder")}>已知晓</button>
+    </div>)}
+    {error&&<div className="agAlert">{error}<button onClick={()=>{warn("");void refresh()}}>重新读取</button></div>}
+  </div>;
+}
+
 function Editor({draft,save,close,busy,error}:{
   draft:Personal;save:(arg:any)=>void;close:()=>void;busy:boolean;error:string;
 }){
@@ -184,6 +222,7 @@ export function AgendaCenter({page,now,tasks,dailyIssue,homework,openPage,home,a
       <button onClick={()=>openPage(calendar?"daily":"month")}>{calendar?<ListTodo/>:<CalendarDays/>}{calendar?"每日任务":"本月日历"}</button>
       <button className="agPrimary" disabled={!ready||busy} onClick={()=>create()}><Plus/>新建日程</button>
     </div>
+    <ReminderWarnings items={personal}/>
     {error&&!draft&&<div role="alert" className="agAlert">{error}<button onClick={()=>save({op:"list"})}><RefreshCw/>重新读取</button></div>}
     {move&&<div role="alert" className="agAlert">整组日程改从 {move.day} {move.at} 开始，完成记录将重置。
       <button onClick={()=>confirmMove(null)}>取消</button><button disabled={busy} onClick={()=>save({...move,op:"edit"})}>确认移动</button></div>}
