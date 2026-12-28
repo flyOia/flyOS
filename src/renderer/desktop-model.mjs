@@ -10,6 +10,13 @@ export function railOrder(stored, catalog, dragged = []) {
   return order.map(id => moved.has(id) ? dragged[i++] : id);
 }
 
+// Resolve the current location without making a hidden item visible again.
+export function railSelection(page, visible) {
+  if (!page) return false;
+  if (visible.some(item => item.page === page)) return page;
+  return visible.some(item => item.page === "plugins") ? "plugins" : "settings";
+}
+
 export function sceneKey(hour, running, automatic, scenes) {
   if (!automatic) return "home";
   if (running && scenes.active) return "active";
