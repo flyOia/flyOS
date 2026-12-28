@@ -1,5 +1,7 @@
 # Hello 示例 · hello
 
+- **2026-12-28　开发者中心双端组件库 · #4 E7**　没有安装插件也可通过开发者中心的组件库查看双端示例。入口为 src/renderer/component-gallery.tsx。已验证本机表单和宽窄屏，后续新增模板时复测边界状态。
+
 - 插件目录为 examples/hello/，主要入口有 examples/hello/manifest.json、widget.html。
 - **最近变更**　静态示例支持在独立配置目录中运行，也可用于验证更新和回退。
 - **验证**　本地采样、模拟更新、故障恢复与状态保持测试通过。

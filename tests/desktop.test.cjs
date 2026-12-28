@@ -9,6 +9,23 @@ const icon = require("../src/main/app-icon.cjs");
 const createNotice = require("../src/main/codex-notice.cjs");
 const model = import("../src/renderer/desktop-model.mjs");
 
+test("组件库区分零值、缺失、加载和失败，示例只使用本地表单输入", async()=>{
+  const {readingExample,sampleStates}=await import("../src/renderer/kit-model.mjs");
+  const display=state=>readingExample(state,"  示例  ",60,true);
+  assert.equal(display("ready").progress,30);
+  assert.equal(display("ready").title,"示例");
+  assert.equal(display("zero").value,0);
+  assert.equal(display("zero").progress,0);
+  for(const state of ["empty","loading","error"]){
+    assert.equal(display(state).value,null);
+    assert.equal(display(state).progress,null);
+    assert.ok(display(state).message);
+    assert.ok(sampleStates[state]);
+  }
+  assert.equal(readingExample("ready","",0,false).target,30);
+  assert.equal(readingExample("ready","",30,false).progress,null);
+});
+
 test("拖动只调整可见槽位，隐藏、停用或移除后仍记住原顺序", async () => {
   const {railOrder} = await model;
   const catalog = [{id:"a",title:"A"},{id:"b",title:"B"},{id:"d",title:"D"}];

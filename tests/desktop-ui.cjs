@@ -191,6 +191,51 @@ async function check(){
   await named("小组件首页");
   await delay(150);
   assert.deepEqual(await homeLayout(),before);
+  // The component library also works in a fresh profile with no live plugins.
+  await named("开发者中心");
+  await named("组件库");
+  const phone='document.querySelector(".kitPhone").shadowRoot';
+  await wait(phone+'?.querySelector("input")');
+  const localActions=actions.length;
+  const value=async(query,next)=>evaluate(`(()=>{
+    const input=${query};
+    const prototype=input instanceof HTMLSelectElement?HTMLSelectElement:HTMLInputElement;
+    Object.getOwnPropertyDescriptor(prototype.prototype,"value").set.call(input,${JSON.stringify(next)});
+    input.dispatchEvent(new Event(input instanceof HTMLSelectElement?"change":"input",{bubbles:true,composed:true}));
+  })()`);
+  await value(element(".kitDesktop input[type=text]"),"模拟阅读");
+  await wait(phone+'.querySelector("input").value==="模拟阅读"');
+  await value(phone+'.querySelector("select")',"60");
+  await wait(element(".kitDesktop select")+'.value==="60"');
+  await evaluate(phone+'.querySelector("input[type=checkbox]").click()');
+  await wait("!"+element(".kitDesktop input[type=checkbox]")+".checked");
+  await evaluate(phone+'.querySelector("input[type=checkbox]").click()');
+  await wait(element(".kitDesktop progress"));
+  await capture("components");
+  for(const state of ["zero","empty","loading","error","ready"]){
+    await click('[data-sample-state="'+state+'"]');
+    await wait(element(".kitDesktop [data-view]")+'.dataset.view==="'+state+'"');
+    assert.equal(await evaluate(phone+'.querySelector("[data-view]").dataset.view'),state);
+    if(state==="zero")assert.match(await evaluate(phone+'.querySelector("[data-view]").textContent'),/0 分钟/);
+    if(state==="loading")assert.ok(await evaluate(phone+'.querySelector("progress")!==null'));
+    if(state==="error")assert.ok(await evaluate(phone+'.querySelector("[role=alert]")!==null'));
+  }
+  await click(".kitReset");
+  assert.equal(await evaluate(phone+'.querySelector("input").value'),"今日阅读");
+  for(const width of [1360,740,480]){
+    win.setContentSize(width,850);await delay(100);
+    assert.ok(await evaluate('document.querySelector(".devCenter").scrollWidth<=document.querySelector(".devCenter").clientWidth+1'));
+    assert.ok(await evaluate(phone+'.querySelector(".kitSurface").scrollWidth<=document.querySelector(".kitPhone").clientWidth+1'));
+  }
+  assert.ok(!actions.slice(localActions).some(a=>["mobile","refresh","launch","dailyEdit","save"].includes(a.op)));
+  win.setContentSize(1360,900);
+  await evaluate(phone+'.querySelector("input").focus()');
+  win.webContents.sendInputEvent({type:"keyDown",keyCode:"Escape"});
+  win.webContents.sendInputEvent({type:"keyUp",keyCode:"Escape"});
+  await wait("document.activeElement.ariaLabel==='组件库'");
+  await named("组件库");
+  await named("关闭组件库");
+  await named("小组件首页");await delay(100);
   const railPositions=()=>evaluate(`Array.from(document.querySelectorAll(".rail button"),b=>{
     const r=b.getBoundingClientRect(),svg=b.querySelector("svg").getBoundingClientRect();
     return [b.ariaLabel,...[r.x,r.y,r.width,r.height,svg.width,svg.height].map(Math.round)];
