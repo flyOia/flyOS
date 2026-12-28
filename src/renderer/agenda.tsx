@@ -139,7 +139,9 @@ export function AgendaCenter({page,now,tasks,dailyIssue,homework,openPage,home,a
   const visible=calendar?items:items.filter(r=>(kind==="all"||kind===r.type)&&
     (status==="all"||r.done===(status==="done")));
   const completed=items.filter(r=>r.done).length;
-  const due=assignments.filter(r=>r.pending&&r.due&&r.due>=now.getTime()).slice(0,6);
+  const undated=assignments.filter(r=>!r.day && (calendar||assignmentFilter==="全部"||assignmentFilter===r.status));
+  const due=assignments.filter(r=>r.pending&&r.day&&!r.late)
+    .sort((a,b)=>a.day.localeCompare(b.day)||a.at.localeCompare(b.at)).slice(0,6);
   const date=atNoon(day);
   const header=calendar&&view==="month"?date.getFullYear()+" 年 "+(date.getMonth()+1)+" 月":
     calendar&&view==="week"?days[0].slice(5).replace("-","/")+" – "+days[6].slice(5).replace("-","/"):dayLabel(day);
@@ -285,13 +287,21 @@ export function AgendaCenter({page,now,tasks,dailyIssue,homework,openPage,home,a
             <button key={s} aria-pressed={assignmentFilter===s} onClick={()=>filterAssignments(assignmentFilter===s?"全部":s)}>
               <strong>{assignments.filter(r=>r.status===s).length}</strong>{s}</button>)}</div>
           <div className="agAssignments">
-            {assignments.filter(r=>r.pending&&(assignmentFilter==="全部"||assignmentFilter===r.status)).map(r=>
+            {assignments.filter(r=>r.pending&&r.day&&(assignmentFilter==="全部"||assignmentFilter===r.status)).map(r=>
               <button key={r.id} className="agDue" onClick={()=>{select(r.day);setKind("homework");setStatus("todo")}}>
-                <span>{r.title}<small className={r.late?"agDanger":""}>{r.due?r.day.slice(5)+" "+r.at:"时间待定"} · {r.status}</small></span>
+                <span>{r.title}<small className={r.late?"agDanger":""}>{r.day.slice(5)} {r.at||"时刻待定"} · {r.status}</small></span>
                 <ArrowUpRight/>
               </button>)}
           </div>
         </>}
+        {undated.length>0&&<details className="agAuto agUndated" open={undated.some(r=>r.pending)||undefined}>
+          <summary><Clock3/>时间待定<small>{undated.length} 项</small></summary>
+          <small>缺少明确截止日期，不计入当天进度。</small>
+          <div className="agAssignments">{undated.map(r=>
+            <div key={r.id} className="agDue"><span>{r.title}
+              <small className={r.late?"agDanger":""}>{r.status}{r.note&&" · "+r.note}</small>
+            </span></div>)}</div>
+        </details>}
         {boardNote&&<small>{boardNote}</small>}
         {dailyIssue&&<p role="alert" className="agDanger">{dailyIssue}</p>}
         {!calendar&&<details className="agAuto" open={!!dailyIssue||undefined}>

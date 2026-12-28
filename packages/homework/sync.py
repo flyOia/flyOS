@@ -1,7 +1,7 @@
 import sys, re, time, threading, queue, msvcrt, webbrowser
 import tkinter as tk
 from tkinter import messagebox
-from provider import ROOT, HOME, save, read
+from provider import ROOT, HOME, save, read, deadline
 
 ROOT.mkdir(parents=True, exist_ok=True)
 sys.path.insert(0,str(ROOT/'lib'))
@@ -12,13 +12,6 @@ events = queue.Queue()
 def report(msg):
     save('sync.json',dict(at=time.time(),message=msg))
     events.put(msg)
-
-def deadline(text, now):
-    if '剩余' not in text:
-        return None
-    parts = re.findall(r'(\d+)\s*(天|小时|分钟|分|秒)',text)
-    units = {'天':86400,'小时':3600,'分钟':60,'分':60,'秒':1}
-    return now+sum(int(n)*units[u] for n,u in parts) if parts else None
 
 CARDS = 'a[href*="opencoursenewfy"]:visible'
 def cards(page):

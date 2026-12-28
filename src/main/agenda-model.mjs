@@ -39,14 +39,18 @@ export function homeworkRows(board,now) {
   const today=dayKey(now);
   return board.rows.map((row,i)=>{
     const due=Number.isFinite(row.due)&&row.due>0 ? new Date(row.due*1000) : null;
+    const dated=typeof row.dueDay==="string"&&/^20\d\d-\d\d-\d\d$/.test(row.dueDay)&&
+      dayKey(atNoon(row.dueDay))===row.dueDay;
+    const date=due?dayKey(due):dated?row.dueDay:null;
     const minutes=due?(due-now)/60000:Infinity;
     const done=["已完成","待批阅"].includes(row.group);
     const pending=row.group==="未交";
-    const status=pending?(minutes<0?"已逾期":minutes<=1440?"即将截止":"待提交"):
+    const late=pending&&(due?minutes<0:row.overdue===true||/已(?:截止|过期|逾期|结束)/.test(row.time||"")||!!date&&date<today);
+    const status=pending?(late?"已逾期":minutes<=1440||date===today?"即将截止":"待提交"):
       row.status||row.group||"状态未知";
-    return {id:"homework-"+i,type:"homework",title:row.title,day:due?dayKey(due):today,
+    return {id:"homework-"+i,type:"homework",title:row.title,day:date,
       at:due?pad(due.getHours())+":"+pad(due.getMinutes()):"",done,pending,status,
-      late:pending&&minutes<0,due:due?.getTime(),note:row.course||""};
+      late,due:due?.getTime(),note:row.course||""};
   }).sort((a,b)=>(a.due??Infinity)-(b.due??Infinity));
 }
 export function entriesFor(day,personal,homework,tasks,today,backlog=false){
@@ -57,8 +61,8 @@ export function entriesFor(day,personal,homework,tasks,today,backlog=false){
       status:done?"已完成":"待办",note:[item.repeat!=="none"&&repeats[item.repeat],
         item.lead!==null&&(item.lead?"提前 "+item.lead+" 分钟提醒":"准时提醒")].filter(Boolean).join(" · ")});
   }
-  for(const item of homework)if(item.day===day ||
-    (backlog&&day===today&&item.late&&item.day<today))entries.push(item);
+  for(const item of homework)if(item.day&&(item.day===day ||
+    (backlog&&day===today&&item.late&&item.day<today)))entries.push(item);
   for(const task of tasks) {
     if(!task.enabled&&task.last!==day)continue;
     const recorded=task.last===day;

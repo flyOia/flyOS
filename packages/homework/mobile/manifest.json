@@ -9,6 +9,7 @@
     "courses",
     "titles",
     "deadlines",
+    "deadlineHints",
     "groups",
     "partial"
   ]

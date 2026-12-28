@@ -53,6 +53,12 @@ function projection(id, data) {
       courses: assignments.map(r => text(r?.course, 48)),
       titles: assignments.map(r => text(r?.title, 88)),
       deadlines: assignments.map(r => number(r?.due)),
+      deadlineHints: assignments.map(r => {
+        if(r?.group==="未交"&&r.overdue===true)return "已截止";
+        const day=r?.dueDay;
+        return typeof day==="string"&&/^20\d\d-\d\d-\d\d$/.test(day)&&Number.isFinite(Date.parse(day))&&
+          new Date(day).toISOString().slice(0,10)===day ? day : "";
+      }),
       groups: assignments.map(r => ["未交", "待批阅", "已完成"].includes(r?.group) ? r.group : "其他"),
       partial: rows.length > assignments.length };
   }
