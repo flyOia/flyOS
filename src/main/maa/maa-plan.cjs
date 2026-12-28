@@ -17,8 +17,8 @@ const tasks = {
   Award: { award: true },
 };
 
-function check(ok, message = "MAA 任务参数无效") {
-  if (!ok) throw Error(message);
+function check(ok, message = "MAA 任务参数无效", planIssue = "parameters") {
+  if (!ok) throw Object.assign(Error(message), {planIssue});
 }
 function object(value, fields) {
   check(value && typeof value === "object" && !Array.isArray(value) &&
@@ -51,7 +51,7 @@ function plan(payload, catalog, mobile = false) {
     }
     const f = payload.fight;
     object(f, ["stage", "times", "series", "medicine", "stone", "material"]);
-    check(typeof f.stage === "string" && catalog.stages.includes(f.stage), "无法确认指定关卡开放，请刷新后重新选关");
+    check(typeof f.stage === "string" && catalog.stages.includes(f.stage), "无法确认指定关卡开放，请刷新后重新选关", "stage");
     const params = {
       stage: f.stage, server: "CN", client_type: "Official",
       medicine: "medicine" in f ? count(f.medicine, 0) : 0,
@@ -65,7 +65,7 @@ function plan(payload, catalog, mobile = false) {
     }
     if ("material" in f) {
       object(f.material, ["id", "count"]);
-      check(catalog.materials.some(m => m.id === f.material.id), "无法确认指定材料");
+      check(catalog.materials.some(m => m.id === f.material.id), "无法确认指定材料", "material");
       params.drops = { [f.material.id]: count(f.material.count) };
     }
     steps.push({ type, params });
@@ -102,9 +102,11 @@ function catalog(dir, now = Date.now()) {
   const libraries = json(dir, "MAA.deps.json")?.libraries || {};
   const version = Object.keys(libraries).find(k => k.startsWith("MAA/"))?.split("/")[1];
   const available = versionNumber(version);
-  if (!available || gui?.RuntimeSettings?.ClientType !== "Official" ||
+  if (!available)
+    return { stages: [], materials: [], problem: "无法确认 MAA 版本，请检查安装或更新状态" };
+  if (gui?.RuntimeSettings?.ClientType !== "Official" ||
       gui.ConnectSettings?.Config !== "MuMuEmulator12" || gui.ConnectSettings?.Address !== "127.0.0.1:16384")
-    return { stages: [], materials: [], problem: "请确认 MAA 版本、国服官服与 MuMu 12 实例 0" };
+    return { stages: [], materials: [], problem: "请检查 MAA 配置，确认国服官服与 MuMu 12 实例 0" };
 
   const codes = new Set();
   const meta = json(dir, "cache/gui/StageActivityV2.json")?.Official;

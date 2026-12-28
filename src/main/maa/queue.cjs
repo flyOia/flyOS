@@ -415,6 +415,8 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
       const verified = () => !signal.aborted && !writeFault && recheck() &&
         generation() === job.generation && digest() === approved;
       let timedOut = false, enteredRunner = false, stage;
+      // Only expose our own reason labels, never a filesystem or runner error.
+      let preflightProblem = reasons.auth;
       async function waitForWrite() {
         const previous = row.step;
         const deadline = performance.now() + waitLimit;
@@ -442,8 +444,14 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
       try {
         if ((!verified() && !await waitForWrite()) || signal.aborted) throw Error();
         const details = choices(true);
+        // A failed catalog read also leaves the stage list empty. Diagnose
+        // configuration before testing the selection against that list.
+        if (!sandbox && !payload.daily && !details.version) {
+          preflightProblem = details.problem || reasons.config;
+          throw Error();
+        }
+        preflightProblem = "任务参数无效，请重新选择";
         const round = plan(payload, details, row.source === "手机");
-        if (!sandbox && !round.daily && !details.version) throw Error();
         if (round.steps) Object.assign(round, { version: details.version, overlay: details.overlay });
         const confirm = async () => {
           if (timedOut || (!verified() && !await waitForWrite()) || signal.aborted) return false;
@@ -476,11 +484,17 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
             row.detail = "作战计数或任务参数不一致，未计入统计";
           }
         }
-      } catch {
+      } catch (error) {
         if (signal.aborted && !enteredRunner) row.status = "已停止";
-        else {
+        else if (!enteredRunner) {
+          stage = "执行前复核";
           row.status = "失败";
-          row.detail = "未通过授权、连接或任务校验，请检查电脑端记录";
+          if (error?.planIssue === "stage") preflightProblem = "无法确认指定关卡开放，请重新选关";
+          if (error?.planIssue === "material") preflightProblem = "无法确认指定材料，请重新选择";
+          row.detail = "本轮未下发 · " + preflightProblem;
+        } else {
+          row.status = "失败";
+          row.detail = "执行器异常，请核对电脑端记录";
         }
       }
       if (timedOut) row.detail = "MAA 运行文件复核超时，本轮未下发";
