@@ -21,7 +21,9 @@ function describe(err){
  if(err instanceof policy.ScanError){
    // Use the path built from the plugin listing, never the OS error's path.
    const name=display(err.relative.replace(/[\\·\u202a-\u202e\u2066-\u2069]/g,"?")).slice(0,110);
-   const step=err.operation==="readdir"?"读取目录 readdir":"读取文件属性 lstat";
+   const step=err.operation==="readdir"?"读取目录 readdir":
+     err.operation==="readFile"?"读取配置内容 readFile":
+     err.operation==="lstat-after"?"读取后复查文件属性 lstat":"读取文件属性 lstat";
    return name+" · "+step+" ("+err.code+")";
  }
  const msg=String(err.message||'');
@@ -34,7 +36,7 @@ function describe(err){
 }
 const waitLimit = 3200;
 function timeoutReason(wait) {
-  return "MAA · "+(wait.directory || wait.reason)+"，复核超时，原授权代次失效";
+  return "MAA · "+(wait.scan || wait.reason)+"，复核超时，原授权代次失效";
 }
 // A decision has no service, scheduling or notification side effects.
 // Only a complete read can return an executable plugin with a digest.
@@ -56,35 +58,37 @@ function review(read, {grant, baseline, wait, busy, version, paused = false, now
     return {plugin:{...plugin, problem:reason(plugin,grant,baseline)}, wait:null};
   } catch (error) {
     const data = policy.isRuntimePending(error);
-    const matching = data && grant && error.protectedDigest === grant;
     const config = policy.isConfigPending(error);
-    const knownConfig = config && grant && baseline?.digest === grant &&
-      Object.hasOwn(baseline.parts,error.relative) &&
-      (error.protectedDigest===undefined || error.protectedDigest===grant);
     const scan = error instanceof policy.ScanError;
-    if (!paused && (matching || knownConfig)) {
+    // A recognized path alone is insufficient. Require the loader's
+    // comparison of the protected files, including this configuration.
+    const matching = grant && error.protectedDigest === grant;
+    const knownConfig = config && matching && baseline?.digest === grant &&
+      policy.allows(baseline.maaPolicy,"config") && error.configFiles?.every(file=>
+        Object.hasOwn(baseline.parts||{},file) && error.parts[file]===baseline.parts[file]);
+    if (!paused && ((data && matching) || knownConfig)) {
       const time = now();
       if (wait?.grant !== grant) wait = {at:time, busy, grant, reason:describe(error)};
-      const directory=scan?error:error.directory;
-      if (directory instanceof policy.ScanError && !wait.directory) wait={...wait,directory:describe(directory)};
+      const failure=error.directory || error;
+      if (failure instanceof policy.ScanError && !wait.scan) wait={...wait,scan:describe(failure)};
       const left = waitLimit - (time - wait.at);
       if (wait.expired || left<=0) return timeout();
       return {wait, retry:Math.min(300,left), plugin:{
         ...blocked, version:version || "复核中", runtimePending:true, invalid:!!knownConfig,
-        verifyingItems:!!(matching&&error.online),
-        keepReservation:!!knownConfig && error.protectedDigest===grant,
-        ...(wait.directory && {problem:"MAA · "+wait.directory+"，等待复核，保留原授权代次"}),
+        verifyingItems:!!(data&&error.online),
+        keepReservation:!!knownConfig,
+        ...(wait.scan && {problem:"MAA · "+wait.scan+"，等待复核，保留原授权代次"}),
       }};
     }
-    if (scan) {
+    let problem="MAA · " + describe(error);
+    if ((config || (data && !scan)) && error.parts && grant && !matching && !paused) {
+      const diff=reason({digest:error.protectedDigest,parts:error.parts},grant,baseline);
+      problem=scan ? diff+"（"+describe(error)+"），原授权代次失效" : diff;
+    } else if (scan) {
       const cause=!grant ? "未通过校验" : error.retryable&&!matching ?
         "受保护文件无法核对，原授权代次失效" : "无法完成校验，原授权代次失效";
-      const problem="MAA · "+describe(error)+"，"+cause;
-      return {wait:null,plugin:{...blocked,version:"未通过校验",invalid:true,problem}};
+      problem+="，"+cause;
     }
-    const problem = (data||config) && error.parts && grant && !matching && !paused
-      ? reason({digest:error.protectedDigest,parts:error.parts},grant,baseline)
-      : "MAA · " + describe(error);
     return {wait:null, plugin:{...blocked, version:"未通过校验", invalid:true, problem}};
   }
 }
