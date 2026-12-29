@@ -1,11 +1,11 @@
 // Use the installed Harness account service. The child runs without filesystem write access.
 const {execFile}=require('node:child_process');
 const path=require('node:path'), fs=require('node:fs');
-function sample(){
+function sample(signal){
  return new Promise(resolve=>{
   const node=path.join(process.env.ProgramFiles,'nodejs','node.exe');
   execFile(fs.existsSync(node)?node:'node.exe',['--permission','--allow-fs-read=*',path.join(__dirname,'balance.mjs')],
-   {windowsHide:true,timeout:16000,maxBuffer:65536,env:{...process.env,NODE_OPTIONS:'',NODE_PATH:''}},
+   {windowsHide:true,signal,timeout:16000,maxBuffer:65536,env:{...process.env,NODE_OPTIONS:'',NODE_PATH:''}},
    (error,out)=>{
     try{ if(!error)return resolve(JSON.parse(out.trim().split('\n').at(-1))) }catch{}
     resolve({error:'请检查 Harness 和 Node.js'});
@@ -28,7 +28,7 @@ function record(home,b){
  }
  return {currency,balance,bonus,time:b.time,history};
 }
-let pending;
-module.exports=home=>pending??=(sample().then(b=>record(home,b)).catch(()=>({error:"余额记录失败"})).finally(()=>{pending=null}));
+// The host owns sharing, revocation and the final authorization check.
+module.exports=sample;
 module.exports.record=record;
 

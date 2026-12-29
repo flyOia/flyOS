@@ -364,13 +364,14 @@ function normalizeSample(id,data){
   const error="暂时无法读取订阅信息";
   return {error,widgets:{quota:{status:"error",note:error}}};
 }
-async function sample(plugin) {
+async function sample(plugin, signal) {
   const { dir, provider: a } = plugin;
   if (!a || a.type === "static") return a?.data || {};
   let raw;
   if (a.type === "python") {
     const r = await run("python", ["-B", "-X", "utf8", p.join(dir, a.entry)], {
       cwd: dir,
+      signal,
       timeout: 10000,
       windowsHide: true,
       maxBuffer: 262144,
@@ -379,7 +380,7 @@ async function sample(plugin) {
   } else {
     const r = await fetch(local(a.url), {
       redirect: "error",
-      signal: AbortSignal.timeout(8000),
+      signal: signal ? AbortSignal.any([signal,AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000),
     });
     if (!r.ok) throw Error("HTTP " + r.status);
     const chunks = [];

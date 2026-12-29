@@ -166,13 +166,85 @@ function saveApproval(id,grant,{plugin,user=true}={}){
 }
 const approved=a=>!!(approvalState==="ready" && a?.digest && !a.invalid && (allowed[a.id]===a.digest ||
   (a.id==="ai-quota" && a.digest===pins["ai-quota"]?.digest && allowed[a.id]===undefined)));
+const walletIds=["ai-quota","deepseek"];
+let walletJob, walletSnapshot;
+// A completed reading must not outlive the same pair of grants as its request.
+const walletScope=()=>JSON.stringify(walletIds.map(id=>[registry[id]?.digest,allowed[id]]));
+function walletAuthorized(job) {
+  if (quitting || !walletIds.every(id=>enabled(registry[id]))) return false;
+  const scope=walletScope();
+  if (walletSnapshot && walletSnapshot.scope!==scope) return false;
+  return !job || (job===walletJob && !job.controller.signal.aborted && job.scope===scope);
+}
+function checkWalletGrants(job) {
+  if (!walletAuthorized(job)) return false;
+  try {
+    const grants=approvalFile.read(fs,permissions);
+    if (walletIds.every(id=>grants[id]===allowed[id])) return true;
+  } catch { /* An unreadable grant cannot authorize a balance write. */ }
+  revokeWallet();
+  return false;
+}
+function revokeWallet() {
+  if (!walletJob && !walletSnapshot) return;
+  walletJob?.controller.abort();
+  walletJob=undefined;
+  walletSnapshot=undefined;
+  if (!quitting) {
+    mobile.changed("ai-quota");
+    send({walletInvalidated:true});
+  }
+}
+function readWallet(manual,notify=false) {
+  const unavailable={error:"请先启用 AI 额度和 DeepSeek 插件"};
+  if (walletIds.some(id=>tasks.stopping(id))) return {error:"插件即将停用"};
+  if (!checkWalletGrants(walletJob)) { revokeWallet(); return unavailable; }
+  if (walletJob) {
+    if (manual) markManual(walletJob);
+    if (notify) walletJob.notify=true;
+    return walletJob.result;
+  }
+  const job={controller:new AbortController(),notify,scope:walletScope()};
+  if (manual) markManual(job);
+  walletJob=job;
+  job.result=Promise.resolve().then(async()=>{
+    if (!walletAuthorized(job)) return unavailable;
+    let value;
+    try {
+      if (sandbox||test) value={currency:"CNY",balance:50,bonus:5,time:Date.now(),history:[]};
+      else if (process.platform!=="win32") value={error:"需要 Windows Harness"};
+      else {
+        const balance=require("../../packages/ai-quota/services/hostbalance.cjs");
+        const raw=await balance(job.controller.signal);
+        // No asynchronous gap between the last grant check and the history write.
+        if (!checkWalletGrants(job)) return unavailable;
+        value=balance.record(home,raw);
+      }
+    } catch { value={error:"余额记录失败"}; }
+    if (!checkWalletGrants(job)) return unavailable;
+    walletSnapshot=value.error ? {scope:job.scope,at:walletSnapshot?.at,failed:true} :
+      {scope:job.scope,value:value.balance,unit:value.currency==="USD"?"$":"¥",at:value.time,failed:false};
+    if (job.notify) send({walletRead:value});
+    return value;
+  }).finally(()=>{
+    job.finish?.();
+    if (walletJob===job) {
+      walletJob=undefined;
+      mobile.changed("ai-quota");
+    }
+  });
+  mobile.changed("ai-quota");
+  return job.result;
+}
 const business=require("./business.cjs").createBusiness({
   root,inbox:p.join(home,"inbox"),sandbox:sandbox||test,enabled:id=>!!enabled(registry[id]),
   trusted:id=>!!enabled(registry[id])&&fixtures.compatible(pins,registry[id]),
-  queue:()=>maaQueue,changed:id=>mobile.changed(id),refresh:id=>void tick(id)
+  queue:()=>maaQueue,changed:id=>mobile.changed(id),refresh:(id,manual)=>void tick(id,false,manual),
+  refreshWallet:()=>void readWallet(true,true),wallet:()=>walletSnapshot
 });
 const tasks=require("./tasks.cjs").createTasks({
   queue:()=>maaQueue,pending,plugin:id=>registry[id],isEnabled:enabled,
+  related:()=>walletJob?walletIds.map(id=>[id,walletJob]):[],
   changed:()=>send({plugins:list(),errors}),
   async disable(id){
     assertMutable(id);
@@ -187,14 +259,14 @@ const mobile = require("./mobile.cjs").mobileBridge({
   sampleFor(id) {
     const digest = registry[id]?.digest;
     const latest = memory[id]?.digest === digest ? memory[id] : null;
-    const refreshing = pending.get(id)?.digest === digest;
+    const refreshing = pending.get(id)?.digest === digest || (id==="ai-quota" && !!walletJob);
     return { digest, ...latest, refreshing };
   },
   resample(id, digest) {
     const a = registry[id];
     if (!enabled(a) || a.digest !== digest) throw Error("插件状态已变更");
     // Only re-sample the approved provider. Do not expose refreshEntry or IPC.
-    void tick(id);
+    void tick(id,false,true);
   },
 });
 const bundled=require("./plugin-services.cjs");
@@ -413,6 +485,7 @@ function publishPlugins(onlyMaa) {
   if(approvalState==="ready"&&!paused.has("maa")&&(!next.maa?.runtimePending||next.maa.problem))
     maaAudit.observe(next.maa,allowed.maa,baseline,maaWriteStarted?.busy??maaQueue?.busy(),maaWriteStarted?.at);
   if(runtimeIssue)bad.push(runtimeIssue);
+  if(!onlyMaa&&!walletAuthorized(walletJob))revokeWallet();
   for (const [id, job] of pending) {
     if (onlyMaa && id!=="maa") continue;
     if (!enabled(next[id]) || next[id].digest !== job.digest) pending.delete(id);
@@ -475,6 +548,11 @@ function runtimeReview(a) {
   const history=maaAudit.history().slice(0,5).map(({at,reason,busy})=>({at,reason,busy}));
   return {selection,rules:maaState.rules,history};
 }
+const quotaSource=a=>a.widgets?.some(w=>w.key==="weekly"&&w.template==="progress");
+function publishSampleState(a) {
+  mobile.changed(a.id);
+  if (a.id!=="ai-quota" && quotaSource(a)) mobile.changed("ai-quota");
+}
 function list() {
   return Object.values(registry).map((a) => ({
     id: a.id,
@@ -487,7 +565,7 @@ function list() {
     service:enabled(a)?services?.state(a):undefined,
     defaultShortcut:!!a.meta?.defaultShortcut,
     aiQuota:a.id==="ai-quota" && fixtures.compatible(pins,a),
-    quotaSource:a.widgets.some(w=>w.key==="weekly"&&w.template==="progress"),
+    quotaSource:quotaSource(a),
     audio: a.id==="soundswitch" && trustedAudio(),
     network: a.id==="flclash" && fixtures.compatible(pins,a),
     sidebar: a.id === "charger-monitor" && hasCharger(),
@@ -506,14 +584,17 @@ function list() {
     source: a.provider?.type || "static",
   }));
 }
+function markManual(job) {
+  if(job.manual)return;
+  job.manual=true;
+  job.done=new Promise(resolve=>{job.finish=resolve});
+}
 function beginSample(a, manual = false) {
-  const job = { digest: a.digest, manual, started: Date.now() };
-  if(manual){
-    job.controller=globalThis.AbortController ? new AbortController() : null;
-    job.done=new Promise(resolve=>{job.finish=resolve});
-  }
+  const job = { digest:a.digest, manual:false, started:Date.now(),
+    controller:globalThis.AbortController ? new AbortController() : null };
+  if(manual)markManual(job);
   pending.set(a.id, job);
-  mobile.changed(a.id);
+  publishSampleState(a);
   return job;
 }
 function endSample(a, job) {
@@ -522,6 +603,11 @@ function endSample(a, job) {
   job.finish?.();
   if (pending.get(a.id) !== job) return false;
   pending.delete(a.id);
+  if(job.controller?.signal.aborted){
+    // A failed disable can leave this grant enabled. Clear the phone spinner too.
+    publishSampleState(a);
+    return false;
+  }
   return enabled(registry[a.id]) && registry[a.id].digest === job.digest;
 }
 function recordSample(a, data, refreshFailed, ms) {
@@ -535,28 +621,33 @@ function recordSample(a, data, refreshFailed, ms) {
     next.lastSuccess = cached.refreshFailed || cached.data?.error || cached.missingSnapshot ? cached.lastSuccess : cached;
   memory[a.id] = next;
   send({ sample: a.id, data });
-  mobile.changed(a.id);
-  if(a.id==="codex"||a.id==="deepseek")mobile.changed("ai-quota");
+  publishSampleState(a);
 }
 function interval(a){
   if(a.id==="charger-monitor"&&hasCharger())return 30;
   if(a.meta?.quotaInterval||["codex","deepseek"].includes(a.id))return quotaSeconds;
   return a.interval;
 }
-async function readSample(a) {
+async function readSample(a, signal) {
   const data=a.id==="flyos-mobile"?mobile.summary():
-    await business.sample(a,()=>sandbox?fixtures.sample(a.id,a.provider?.type==="static"?a.provider.data:{}):plugins.sample(bundled.provider(a)));
+    await business.sample(a,()=>sandbox?fixtures.sample(a.id,a.provider?.type==="static"?a.provider.data:{}):plugins.sample(bundled.provider(a),signal),signal);
   if(a.id!=="maa")return data;
   // Older providers report configuration errors inside the MAA object even
   // on exit code zero. Preserve that detail and normalize the common status.
   const error=plugins.sampleError(a.id,data);
   return {...data,...(error?{error}:{}),widgets:{...data?.widgets,queue:maaQueue?.widget()}};
 }
-async function tick(forceId, refreshFailed = false) {
+async function tick(forceId, refreshFailed = false, manual = false) {
   if(quitting)return;
   if (!forceId) services?.sync(registry,enabled);
   for (const a of forceId ? [registry[forceId]] : Object.values(registry)) {
-    if (!enabled(a) || pending.has(a.id)) continue;
+    if (!enabled(a) || tasks.stopping(a.id)) continue;
+    const running=pending.get(a.id);
+    if(running){
+      // A user can join an in-flight background read without starting it twice.
+      if(manual&&running.digest===a.digest)markManual(running);
+      continue;
+    }
     if(a.id==="charger-monitor"&&developer?.synchronizing(a.id))continue;
     const cached = memory[a.id];
     if (
@@ -564,17 +655,18 @@ async function tick(forceId, refreshFailed = false) {
       Date.now() - cached.time < interval(a) * 1000
     )
       continue;
-    const job = beginSample(a);
+    const job = beginSample(a,manual);
     (async () => {
       let data;
       try {
-        data=await readSample(a);
+        data=await readSample(a,job.controller?.signal);
       } catch (e) {
+        if(job.controller?.signal.aborted){endSample(a,job);return;}
         data = { error: String(e.message).slice(-180) };
-        fs.appendFileSync(
+        try{fs.appendFileSync(
           p.join(layout.managed?layout.logs:home, "plugins.log"),
           new Date().toISOString() + " " + a.id + " " + data.error + "\n",
-        );
+        );}catch{ /* A blocked log must not leave a manual refresh pending. */ }
       }
       if (endSample(a, job)) recordSample(a, data, refreshFailed, Date.now()-job.started);
     })();
@@ -996,12 +1088,7 @@ async function action(op, arg) {
     case "charger": return business.openCharger();
     case "chargerReserve": return business.reserve(arg);
     case "stationPower": return business.power(arg);
-    case "wallet":
-      if(!enabled(registry.deepseek)||!enabled(registry["ai-quota"])||!fixtures.compatible(pins,registry["ai-quota"]))
-        return {error:"请先启用 AI 额度和 DeepSeek 插件"};
-      if(sandbox||test)return {currency:"CNY",balance:50,bonus:5,time:Date.now(),history:[]};
-      if(process.platform!=="win32")return {error:"需要 Windows Harness"};
-      return require("../../packages/ai-quota/services/hostbalance.cjs")(home);
+    case "wallet": return readWallet(arg?.background!==true);
     case "quotaInterval":
       if(![30,60,90,180,300,600].includes(arg))throw Error("无效的读取间隔");
       quotaSeconds=arg;
@@ -1178,7 +1265,7 @@ async function action(op, arg) {
         if (endSample(a, job)) tick(a.id, result?.ok === false);
         return result;
       }
-      tick(a.id);
+      tick(a.id,false,true);
       return;
     }
     case "stats":
@@ -1243,7 +1330,7 @@ function createDeveloper(){
       return !!(permits(allowed)&&(setupDeferred||permits(approvalFile.read(fs,permissions))));
     },
     queueWritePaused:id=>waitsForMaa(id)&&maaQueue?.writePaused(),
-    busy:id=>authorizing.has(id)||tasks.stopping(id)||pending.has(id)||
+    busy:id=>authorizing.has(id)||tasks.stopping(id)||pending.has(id)||!!(walletJob&&walletIds.includes(id))||
       (id==="maa"&&maaReports?.isBusy?.())||(waitsForMaa(id)&&maaQueue?.busy()),
     async confirm({id,from,to,digest,active,entry,launch,rollback,nativeDigest,priorNativeDigest,priorDigest}){
       if(id==="flyos-mobile"){
@@ -1271,6 +1358,7 @@ function createDeveloper(){
     },
     async pause(id){
       paused.add(id);
+      if(walletIds.includes(id))revokeWallet();
       verifying=id;
       send({plugins:list(),errors});
       if(id==="maa"){
@@ -1393,6 +1481,7 @@ else {
   });
   function stopServices(){
     quitting = true;
+    revokeWallet();
     clearTimeout(approvalTimer);
     clearTimeout(runtimeTimer);
     maaQueue?.approvalSettled?.(false);

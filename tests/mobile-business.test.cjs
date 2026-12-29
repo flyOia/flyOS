@@ -25,6 +25,7 @@ function temporary(t) {
 
 test("Mobile v1 的六个业务页面共用受信 UI，仅公布清单声明的标量和扁平数组", async t => {
   const business = createBusiness({root:temporary(t), sandbox:true, enabled:()=>true, trusted:()=>true, changed(){},
+    wallet:()=>({value:26.8,unit:"¥",at:123}),
     queue:()=>({snapshot:()=>({...sandboxCatalog,sandbox:true,current:{title:"1-7",step:"执行中"}})})});
   const plugins = ids.map(plugin);
   const inputs = Object.fromEntries(plugins.map(p=>[p.id, {digest:p.digest,time:123,data:fixtures.sample(p.id)}]));
@@ -674,4 +675,137 @@ test("带逗号的倒计时按快照跨日，日历、手机首页与详情沿�
     assert.deepEqual(titles,summary.titles.slice(0,detail?4:2));
   }
   assert.equal(fs.readFileSync(file,"utf8"),raw);
+});
+
+test("手机刷新余额走钱包入口，普通采样和失败不会改写余额时间",t=>{
+  let now=Date.now(),wallets=0;
+  const refreshes=[],first=now;
+  let snapshot={value:50,unit:"¥",at:now};
+  t.mock.method(Date,"now",()=>now);
+  const business=createBusiness({root:temporary(t),sandbox:true,enabled:()=>true,trusted:()=>true,changed(){},
+    refresh:id=>refreshes.push(id),refreshWallet:()=>wallets++,wallet:()=>snapshot});
+  const balance={id:"deepseek",unit:"¥",value:999,walletTime:now+1234};
+  const read=()=>business.read("ai-quota",id=>({digest:id,time:now,refreshFailed:id==="deepseek",data:{error:"mock"}}));
+  business.quota([balance]);
+  now+=70000;
+  business.refreshSources("ai-quota");
+  assert.equal(wallets,1);
+  assert.deepEqual(refreshes,[]);
+  assert.equal(read().time,first);
+  assert.equal(read().data.values[0],50);
+  assert.deepEqual(read().data.failures,[false]);
+  snapshot={failed:true,at:first};
+  assert.equal(read().time,first);
+  assert.deepEqual(read().data.failures,[true]);
+  snapshot={value:50,unit:"¥",at:now};
+  assert.equal(read().time,now);
+  assert.ok(!JSON.stringify(read().data).includes("walletTime"));
+  business.quota([{id:"deepseek",manual:true,value:10},{id:"codex",value:0}]);
+  business.refreshSources("ai-quota");
+  assert.equal(wallets,1);
+  assert.deepEqual(refreshes,["codex"]);
+});
+
+test("混合额度只沿用成功时间，手动来源不随重发或其他来源失败变新",t=>{
+  let now=Date.now();
+  t.mock.method(Date,"now",()=>now);
+  const business=createBusiness({root:temporary(t),sandbox:true,enabled:()=>true,trusted:()=>true,changed(){}});
+  const manual={id:"deepseek",manual:true,value:50};
+  const rows=[manual,{id:"codex",failed:true}];
+  const first=now;
+  const read=()=>business.read("ai-quota",id=>({digest:id,time:now,data:{error:"mock"},lastSuccess:{time:first-20}}));
+  business.quota(rows);
+  now+=70000;
+  business.quota(rows);
+  assert.equal(read().time,first);
+  assert.deepEqual(read().data.failures,[false,true]);
+  business.quota([{...manual,value:0},rows[1]]);
+  assert.equal(read().time,now);
+  business.quota([{id:"deepseek",unit:"¥",walletTime:now+60000,failed:true},rows[1]]);
+  assert.equal(read().time,first-20);
+  business.quota([{id:"deepseek",unit:"¥",failed:true}]);
+  assert.equal(read().time,null);
+});
+
+test("充电站同步保留选中时段，换站或数据失效时回到最近可用时段",()=>{
+  const {send,elements:e,sent}=card("charger-monitor");
+  const data=projection("charger-monitor",demoStations());
+  send(data,true);
+  e.bars.children[4].onclick();
+  const selected=e.bucket.textContent;
+  send({...data},true);
+  assert.equal(e.bucket.textContent,selected);
+  send({...data,now:data.now+3600},true);
+  assert.equal(e.bars.children[3]["aria-pressed"],"true");
+  const hourly=data.hourly.slice();
+  hourly[3]=null;
+  send({...data,hourly,now:data.now+3600},true);
+  assert.equal(e.bucket.textContent,e.bars.children[23]["aria-label"]);
+  e.bars.children[5].onclick();
+  e.pick.value="1";e.pick.onchange();
+  assert.equal(e.bucket.textContent,e.bars.children[23]["aria-label"]);
+  e.bars.children[6].onclick();
+  send({...data,now:data.now+3600,revision:"other-queue"},true);
+  assert.equal(e.pick.selectedIndex,1);
+  assert.equal(e.bars.children[6]["aria-pressed"],"true");
+  send({...data,revision:"other-queue",now:data.now+86400},true);
+  assert.equal(e.bars.children[23]["aria-pressed"],"true");
+  e.pick.value="2";e.pick.onchange();
+  assert.equal(e.bucket.textContent,"尚无连续采样");
+  assert.ok(e.bars.children.every(b=>b.disabled&&b["aria-pressed"]==="false"));
+  assert.deepEqual(sent,[]);
+});
+
+test("站点更名保留历史选择，同名换站或移除站点不继承原时段",()=>{
+  const {send,elements:e,sent}=card("charger-monitor");
+  const data=demoStations();
+  data.items[0].device="private-device-1";
+  const push=()=>{
+    const d=projection("charger-monitor",data);
+    assert.ok(!JSON.stringify(d).includes("private-device"));
+    send(d,true);
+  };
+  push();
+  e.bars.children[4].onclick();
+  data.items[0].label="改名后";
+  push();
+  assert.equal(e.bars.children[4]["aria-pressed"],"true");
+  assert.equal(e.pick.children[0].textContent,"改名后");
+  data.items[0].device="private-device-2";
+  data.revision="new-revision";
+  push();
+  assert.equal(e.bars.children[23]["aria-pressed"],"true");
+  e.bars.children[7].onclick();
+  data.items.reverse();
+  data.revision="reordered";
+  push();
+  assert.equal(e.pick.selectedIndex,2);
+  assert.equal(e.bars.children[7]["aria-pressed"],"true");
+  data.items=[];
+  data.revision="empty";
+  push();
+  assert.equal(e.bars.children.length,0);
+  assert.deepEqual(sent,[]);
+});
+
+test("FlClash 停用会取消控制器补充采样",async t=>{
+  const file=require.resolve("../src/main/business.cjs"),load=require("node:module").createRequire(file);
+  const target={exports:{}};
+  let received;
+  const started=Promise.withResolvers();
+  function execFile(_,args,opts,callback){
+    received=opts.signal;
+    started.resolve();
+    if(!received)return callback(null,"{}");
+    received.addEventListener("abort",()=>callback(received.reason),{once:true});
+  }
+  vm.runInNewContext(fs.readFileSync(file,"utf8"),{module:target,__dirname:path.dirname(file),
+    require:key=>key==="node:child_process"?{execFile}:load(key)});
+  const business=target.exports.createBusiness({root:temporary(t),trusted:()=>true});
+  const controller=new AbortController();
+  const pending=business.sample({id:"flclash"},()=>fixtures.sample("flclash"),controller.signal);
+  await started.promise;
+  controller.abort();
+  assert.equal(received,controller.signal);
+  await assert.rejects(pending,{name:"AbortError"});
 });

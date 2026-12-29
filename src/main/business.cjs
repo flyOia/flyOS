@@ -11,6 +11,13 @@ const number = n => Number.isFinite(n) && n >= 0 ? n : null;
 const array = x => Array.isArray(x) ? x : [];
 const WEEKLY = { codex: "Codex", deepseek: "DeepSeek" };
 const CHARGER = "charger-monitor";
+// Match renamed stations only within this host session. Do not share device IDs.
+const {createHmac, randomBytes} = require("node:crypto");
+const stationSalt = randomBytes(32);
+function stationRef(row, i) {
+  const key = row.device ? ["device", String(row.device)] : ["row", i, row.label];
+  return createHmac("sha256", stationSalt).update(JSON.stringify(key)).digest("hex").slice(0, 24);
+}
 
 // Projection happens on the trusted side of the mobile protocol. Only flat,
 // bounded scalar columns reach projectData. No raw provider object, host,
@@ -75,7 +82,7 @@ function projection(id, data) {
     });
     return { armed: !!availability.armed, since: number(availability.since),
       revision: text(availability.revision, 64), selected: array(availability.selected).filter(Number.isInteger),
-      names: rows.map((r,i) => text(r.label) || "关注站点 " + (i+1)), now, hourly,
+      names: rows.map((r,i) => text(r.label) || "关注站点 " + (i+1)), stationRefs: rows.map(stationRef), now, hourly,
       idle: rows.map(r => number(r.idle)), total: rows.map(r => number(r.total)),
       measured: rows.map(r => number(r.ts)),
       waitLow: rows.map(r => number(r.forecast?.low)), waitHigh: rows.map(r => number(r.forecast?.high)),
@@ -111,24 +118,28 @@ function missingSnapshot(id,data) {
     (board.snapshotMissing===true || typeof board.message==="string");
 }
 
-function createBusiness({ root, inbox, sandbox = false, enabled, trusted, queue, changed, refresh }) {
+function createBusiness({ root, inbox, sandbox = false, enabled, trusted, queue, changed, refresh, refreshWallet, wallet: walletSnapshot }) {
   const charger = createCharger({ root, inbox, sandbox, trusted, refresh });
-  let selected, selectedAt;
+  let selected;
 
   function quota(rows) {
     if (!Array.isArray(rows) || rows.length > 100) throw Error("额度来源无效");
+    const now = Date.now();
+    const lastManual = selected?.find(row => row.manual);
     selected = rows.map(row => {
       if (typeof row?.id !== "string" || !/^[a-z][a-z0-9_-]{0,47}$/.test(row.id))
         throw Error("额度来源无效");
       const manual = row.id === "deepseek" && row.manual === true;
       const unit = row.id === "deepseek" && !manual && ["¥","$"].includes(row.unit) ? row.unit : "%";
-      return { id: row.id, manual, unit, value: number(row.value), failed: row.failed === true };
+      if (unit !== "%") return {id:row.id, wallet:true, unit};
+      const value = number(row.value);
+      const at = manual && value != null ? (lastManual?.value === value ? lastManual.at : now) : null;
+      return { id: row.id, manual, at, unit, value, failed: row.failed === true };
     });
-    selectedAt = Date.now();
     changed("ai-quota");
   }
 
-  async function sample(plugin, fallback) {
+  async function sample(plugin, fallback, signal) {
     if (plugin.id === CHARGER && trusted(CHARGER))
       return { widgets: { availability: await charger.snapshot() } };
     if (plugin.id === "maa" && sandbox) {
@@ -141,13 +152,14 @@ function createBusiness({ root, inbox, sandbox = false, enabled, trusted, queue,
     if(data?.error)return data;
     if (plugin.id === "flclash" && trusted("flclash") && !sandbox && data?.widgets?.quota) {
       try {
+        signal?.throwIfAborted();
         const script = path.resolve(__dirname, "../../packages/flclash/services/flclash.py");
         const result = await exec("python", ["-B", "-X", "utf8", script], {
-          windowsHide: true, timeout: 6000, maxBuffer: 4 * 1024 * 1024,
+          windowsHide: true, signal, timeout: 6000, maxBuffer: 4 * 1024 * 1024,
         });
         const { mode, count, up, down } = JSON.parse(result.stdout);
         Object.assign(data.widgets.quota, { mode, count, up, down });
-      } catch { /* Subscription data remains usable without a running controller. */ }
+      } catch { signal?.throwIfAborted(); /* Standalone subscription data remains usable. */ }
     }
     return data;
   }
@@ -163,12 +175,23 @@ function createBusiness({ root, inbox, sandbox = false, enabled, trusted, queue,
     if (id === "ai-quota" && trusted(id)) {
       // Wait for the renderer to apply the user's source visibility preferences.
       if (!selected) return { digest: source.digest };
-      const rows = selected.filter(row => row.manual || enabled(row.id));
-      const samples = rows.map(row => row.manual ? null : sampleFor(row.id));
-      return { digest: source.digest, time: Math.max(selectedAt, ...samples.map(s => s?.time || 0)),
+      const rows = selected.filter(row => row.manual || enabled(row.id)).map(row => {
+        // Never trust a delayed renderer echo from an earlier authorization.
+        if (!row.wallet) return row;
+        const current = walletSnapshot?.();
+        return { ...row, value:current?.value ?? null, at:current?.at, unit:current?.unit || row.unit, failed:!!current?.failed };
+      });
+      // Harness balance is sampled independently of the weekly DeepSeek provider.
+      const samples = rows.map(row => row.manual || row.wallet ? null : sampleFor(row.id));
+      const failed = rows.map((row,i) => row.failed || !!samples[i]?.refreshFailed || !!samples[i]?.data?.error);
+      const times = rows.map((row,i) => {
+        if (row.manual || row.wallet) return row.at;
+        return failed[i] ? samples[i]?.lastSuccess?.time : samples[i]?.time;
+      });
+      return { digest: source.digest, time: Math.max(0, ...times.filter(Number.isFinite)) || null,
         refreshing: source.refreshing || samples.some(s => s?.refreshing),
         data: projection(id, { sources: rows.map(row => row.id), values: rows.map(row => row.value),
-          units: rows.map(row => row.unit), failures: rows.map((row,i) => row.failed || !!samples[i]?.refreshFailed) }) };
+          units: rows.map(row => row.unit), failures: failed }) };
     }
     function project(entry) {
       if (!entry?.data) return entry;
@@ -208,8 +231,11 @@ function createBusiness({ root, inbox, sandbox = false, enabled, trusted, queue,
     pause: async id => { if (id === CHARGER) await charger.pause(); },
     openCharger: charger.open, reserve: charger.reserve, power: charger.power,
     refreshSources(id) {
-      if (id === "ai-quota" && trusted(id)) for (const row of selected || [])
-        if (!row.manual && enabled(row.id)) refresh(row.id);
+      if (id === "ai-quota" && trusted(id)) for (const row of selected || []) {
+        if (row.manual || !enabled(row.id)) continue;
+        if (row.wallet) refreshWallet?.();
+        else refresh(row.id, true);
+      }
     },
     preview(id, data) {
       if (id === CHARGER && !data?.widgets?.availability && !data?.items) data = demoStations();

@@ -9,7 +9,7 @@
 #bars { display:grid; grid-template-columns:repeat(24,minmax(0,1fr)); align-items:end; gap:3px; height:90px; margin:12px 0 0 }
 #bars button { min-width:0; min-height:2px; border-radius:4px 4px 0 0; background:#809975; padding:0 }
 #bars button:disabled { background:#d8d6ce; opacity:1 }
-#bars button:focus { background:#c27241 }
+#bars button[aria-pressed=true], #bars button:focus { background:#c27241 }
 #reserve { width:100% }
 #pick { width:100%; margin-top:8px }
 </style>
@@ -37,7 +37,7 @@
 </main>
 <script>
 const { $, node } = fly;
-let selected = [], revision, snapshot;
+let selected = [], revision, snapshot, hour;
 $("open").onclick = fly.open;
 $("reserve").onclick = () => {
   if (!snapshot || $("reserve").disabled) return;
@@ -45,15 +45,24 @@ $("reserve").onclick = () => {
   if (payload.armed) payload.stations = selected.slice();
   fly.action("reserve", payload);
 };
-$("pick").onchange = plot;
+$("pick").onchange = () => { hour = undefined; plot(); };
 function plot() {
   const d = snapshot, i = $("pick").selectedIndex, bars = $("bars");
+  const focused = bars.contains?.(document.activeElement);
   bars.replaceChildren();
   $("forecast").textContent = "";
   $("bucket").textContent = "尚无连续采样";
-  if (i < 0) return;
+  if (i < 0 || i >= d.names.length) { hour = undefined; return; }
+  if (hour && hour.station !== station(d,i)) hour = undefined;
   const points = d.hourly.slice(i * 24, (i+1) * 24);
   const top = Math.max(1, ...points);
+  // Windows slide with the snapshot. Follow the midpoint the user selected.
+  let chosen = hour ? 23 - Math.floor((d.now - hour.at) / 3600) : -1;
+  if (points[chosen] == null) {
+    hour = undefined;
+    chosen = points.findLastIndex(value => value != null);
+  }
+  let active;
   for (const [j, value] of points.entries()) {
     const button = node(bars, "button");
     const t = d.now - (24 - j) * 3600;
@@ -62,21 +71,42 @@ function plot() {
     button.style.height = value == null ? "2px" : Math.max(3, 100 * value / top) + "%";
     button.disabled = value == null;
     button.setAttribute("aria-label", line);
-    button.onclick = () => { $("bucket").textContent = line; };
-    if (value != null) $("bucket").textContent = line;
+    button.setAttribute("aria-pressed", String(j === chosen));
+    if (j === chosen) { active = button; $("bucket").textContent = line; }
+    button.onclick = () => {
+      if (button.disabled) return;
+      hour = { station:station(d,i), at:t + 1800 };
+      active?.setAttribute("aria-pressed", "false");
+      active = button;
+      button.setAttribute("aria-pressed", "true");
+      $("bucket").textContent = line;
+    };
   }
+  if (focused) active?.focus({ preventScroll:true });
   if (d.idle[i] === 0 && d.waitLow[i] != null) {
     $("forecast").textContent = "同一时段预计等候 " + d.waitLow[i] + "–" + d.waitHigh[i]
       + " 分钟 · 可信度" + d.confidence[i] + " · " + d.days[i] + " 天样本";
   }
 }
+function station(d,i) {
+  return d.stationRefs?.[i] || i + ":" + d.names[i];
+}
 fly.mount((d, state) => {
+  const pick = $("pick"), previous = pick.selectedIndex;
+  const changed = !snapshot || snapshot.names.length !== d.names.length ||
+    d.names.some((name,i) => name !== snapshot.names[i] || station(d,i) !== station(snapshot,i));
+  if (changed) {
+    const ref = snapshot && previous >= 0 ? station(snapshot,previous) : null;
+    const index = d.names.findIndex((_,i) => station(d,i) === ref);
+    pick.replaceChildren();
+    d.names.forEach((name,i) => { node(pick,"option",name).value = String(i); });
+    pick.value = String(Math.max(index,0));
+    if (index < 0) hour = undefined;
+  }
   snapshot = d;
   if (revision !== d.revision) {
     selected = d.armed ? d.selected.slice() : d.names.map((_, i) => i);
     revision = d.revision;
-    $("pick").replaceChildren();
-    d.names.forEach(name => node($("pick"), "option", name));
   }
   const permitted = fly.can("reserve");
   $("warning").textContent = d.stateUnavailable ? "电脑暂时无法读取排队状态，已暂停新排队和提醒" :

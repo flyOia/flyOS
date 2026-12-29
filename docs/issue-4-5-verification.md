@@ -1,5 +1,28 @@
 # flyOS 升级和授权修复验收记录
 
+## 2026-12-29 开放问题初验
+
+按 [#4](https://github.com/flyOia/flyOS/issues/4) 的 37 项逐项核对代码、既有测试和本轮复现。下表列出可复查的入口。自动化使用临时配置、模拟任务和站点，隐藏窗口使用模拟 IPC。C7 按原文记录限制。下表不代表实机验收通过。
+
+| 模块 | 核对范围 | 复查入口 |
+| --- | --- | --- |
+| A 桌面 | A1 分类筛选、A2 独立设置、A3 固定偏好、A4 按活动停用、A5 手机管理、A6 快捷图标、A7 清理演示 | [桌面交互](../tests/desktop-ui.cjs)、[宿主启停](../tests/host-lifecycle.test.cjs)、[布局与数据迁移](../tests/profile-storage.test.cjs) |
+| B 手机 | B1 取景和同步时间、B2 六个组件、B3 共用排队、B4 按设备授权和动作回执 | [头图横竖屏](../tests/mobile-cover-ui.cjs)、[业务组件](../tests/mobile-business.test.cjs)、[设备授权](../tests/mobile-service.test.cjs) |
+| C 双端队列 | C1 启动和复用、C2 六项参数、C3 精确选关、C4 排序和去重、C5 末轮收尾、C6 战报和历史、C7 画面限制 | [MAA 使用范围](maa.md)、[队列](../tests/maa-queue.test.cjs)、[战报](../tests/maa-reports.test.cjs)。手机可操作队列、查看历史，暂不传输模拟器画面 |
+| D 使用体验 | D1 统计、D2 动态快捷菜单、D3 健康诊断、D4 活动提示、D5 情景插画、D6 趋势和预测、D7 版本回退 | [手机交互](../tests/mobile-ui.test.cjs)、[站点采样](../tests/mobile-charger.py)、[开发者中心](../tests/devkit.test.cjs)、[桌面交互](../tests/desktop-ui.cjs) |
+| E 开发工具 | E1 共用核心、E2 沙盒隔离、E3 插件交接、E4 开发者中心、E5 双端预览、E6 热重载、E7 组件库、E8 脱敏交接 | [开发指南](developer.md)、[沙盒](../tests/sandbox.cjs)、[开发工具](../tests/devkit.test.cjs)、[复制与预览](../tests/desktop-ui.cjs) |
+| F 更新 | F1 单次确认、F2 等待收尾、F3 失败回滚、F4 排队恢复和通知冷却 | [版本切换](../tests/plugin-update.test.cjs)、[宿主联调](../tests/host-lifecycle.test.cjs)、[充电站恢复](../tests/charger-handoff.py) |
+
+本轮补查了普通插件的手动刷新与后台采样、余额时间、趋势选择、开发者中心实时诊断、宿主权限和共享卡片热重载。队列保存暂停时应终止受影响的更新，完成手动重试后再发起。短暂占用继续自动等候。升级宿主后，核对 AI 额度 1.0.2、充电站 1.0.1 的附带版本和授权，再检查设备共享范围。
+
+### 仍须在对应环境确认
+
+- [#37](https://github.com/flyOia/flyOS/issues/37) 在 Windows 分别从 MuMu 已关闭和已就绪开始，触发手动与定时轮。记录启动到复核的耗时、失败阶段和授权提示，无需提交配置或原始日志。
+- [#5](https://github.com/flyOia/flyOS/issues/5) 核对资源豁免开关、受保护文件重新确认、原轮仓库入库和单次图片送达。出现冲突时保留原件，确认未重跑游戏。
+- [#33](https://github.com/flyOia/flyOS/issues/33) 在不同宽度手机上看同一张插画，核对横竖屏、标题与卡片间距、重连后取景。
+- [#42](https://github.com/flyOia/flyOS/issues/42) 用 Windows 鼠标、触控板和触屏检查滚动、短拖、长按取消、窄窗额度和减少动态效果。
+- #4 还需核对旧安装迁移、快捷方式与通知、手机外网配对和撤权、实际站点预测、更新和恢复后的冷却。联合验收前保留跟踪项。
+
 ## 2026-12-26 主线合并后的交付
 
 以 `7d17969` 为基线，核对 #6–#13 的实际合入范围。后续批次依赖上一批，按顺序评审。每行结果都包含此前保留的测试，不能相加。主进程切换到共享队列后，独立执行器的模拟用例改由队列、主进程和 Python 执行器联调覆盖。
