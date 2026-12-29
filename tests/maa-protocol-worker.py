@@ -38,9 +38,30 @@ class Tail:
         lines, self.lines = self.lines, []
         return lines
 
+data = Path(os.environ["FLYOS_MAA_DATA"])
+warm = mode in ("warm", "adb-relative")
+
+def tool():
+    # Exercise worker.cmd with an ordinary child using a relative scratch file.
+    # Never run an installed emulator or ADB.
+    if sys.platform != "win32":
+        subprocess.CREATE_NO_WINDOW = 0
+    target = str(app.parent / "tool.tmp") if mode == "plugin-change" else "tool.tmp"
+    execute.__globals__["worker"].cmd(
+        sys.executable, "-I", "-B", "-c",
+        "from pathlib import Path; import sys; Path(sys.argv[1]).write_text('test')", target)
+    (data / "tool.marker").touch()
+
 def control(action):
     assert action == "launch"
-    (app / "launch.marker").write_text("one", encoding="ascii")
+    (data / "launch.marker").touch()
+    if mode in ("manager-relative", "plugin-change"):
+        tool()
+
+def adb(*args):
+    if mode == "adb-relative" and args[1] == "connect":
+        tool()
+    return "1"
 
 # These scenarios ask the host for optional OCR permission immediately
 # after registration. They do not start OCR or require a recruit screen.
@@ -50,8 +71,8 @@ if mode.startswith("scan-"):
 execute.__globals__.update(
     source=lambda: app, updating=lambda: False, control=control, Tail=Tail,
     config=lambda p: (None, {"Gui":config}, tasks),
-    vm=lambda: {"is_process_started":mode=="warm", "is_android_started":elapsed >= 30},
-    session=lambda: (app,19), alive=lambda pid: True, cmd=lambda *args:"1",
+    vm=lambda: {"is_process_started":warm, "is_android_started":elapsed >= 30},
+    session=lambda: (app,19), alive=lambda pid: True, cmd=adb,
     time=types.SimpleNamespace(time=lambda:elapsed, monotonic=lambda:elapsed, sleep=advance),
 )
 if mode=="interrupted":
