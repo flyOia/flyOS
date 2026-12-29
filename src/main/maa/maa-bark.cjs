@@ -3,7 +3,7 @@ const {randomBytes,createHash}=require('node:crypto')
 const {parse}=require('./maa-state.cjs')
 const {spawn}=require('node:child_process')
 const {createReportStore,unknown,cancelled,unregistered,conflicting,waitingImage,readImage,closedImage,expiredImage,reportStatus}=require('./maa-report-store.cjs')
-const {summary,harvest,reconcileDepot,roundLoot,legacyRun}=require('./maa-records.cjs')
+const {summary,harvest,reconcileDepot,roundLoot,legacyRun,withinRound}=require('./maa-records.cjs')
 function program(file,args,stdin,timeout=12000,env={}){
  return new Promise((ok,fail)=>{
   const proc=spawn(file,args,{windowsHide:true,env:{...process.env,...env},stdio:['pipe','pipe','ignore']})
@@ -154,8 +154,22 @@ function service(layout,remote,deps={}){
    }
    return {auto:s.auto===true,recruitScan:s.recruitScan===true,hasKey:fs.existsSync(keyfile),last,busy}
  }
+ function reportView(){
+   let state
+   // A queue row may no longer be readable when viewing a pending report
+   // or its last receipt. Use these bounds only for the display and preview.
+   function depotWindowFor(run){
+     try{state??=load()}catch{return}
+     const {pendingRounds=[],last}=state
+     const matches=row=>Number.isFinite(row?.started)&&Number.isFinite(row.ended)&&withinRound(run,row)
+     const pending=pendingRounds.filter(row=>row.daily&&matches(row))
+     if(pending.length===1)return pending[0]
+     if(!pending.length&&last?.roundId&&last.id===run.id&&matches(last.depotWindow))return last.depotWindow
+   }
+   return summary(layout,undefined,row=>reportStatus(row,receipt),depotWindowFor)
+ }
  const find=id=>{
-   const {runs}=summary(layout)
+   const {runs}=reportView()
    const record=runs.find(r=>r.id===id)
    if(record?.queueConflict)throw Error(conflicting)
    if(!record||record.state==='未确认')throw Error('尚无已结束的日常记录')
@@ -189,6 +203,7 @@ function service(layout,remote,deps={}){
    let key
    try{key=await (deps.key||readKey)(keyfile)}catch{throw Error("未能读取本机 Bark 密钥")}
    const title=screen?'明日方舟 · 模拟器截图':'明日方舟 · '+r.day.slice(5)+' 日常'+r.state
+   if(arg.roundId&&r?.depotStatus&&r.window)entry.depotWindow=r.window
    const loot=screen?null:r.loot
    const earned=screen?'':loot.items.map(t=>t.name+' ×'+t.qty.toLocaleString('en-US')).join('、')
    const net=loot?.depot?.items.map(t=>t.name+' +'+t.qty.toLocaleString('en-US')).join('、')
@@ -512,7 +527,7 @@ function service(layout,remote,deps={}){
   revoke,
   async action({op,id,value}={}){
     if(op==='summary'){
-      const data=summary(layout,undefined,row=>reportStatus(row,receipt))
+      const data=reportView()
       try{
         const bark=prefs()
         const pendingIds=new Set(load().pendingRounds?.map(row=>row.id))

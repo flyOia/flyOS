@@ -74,6 +74,159 @@ for(const mode of ["failed-log","stopped-log","failed-queue","missing-after","du
   });
 }
 
+// daily.log records 12:00:00 through 12:00:05, but the queue owns only
+// [12:00:00.450, 12:00:05.150]. Shutdown finishes after the scan window.
+for(const flow of ["round","resume","pending-only"]){
+  for(const ms of [220,450,5150,5720]){
+    test("仓库快照受原轮毫秒起止限制 · "+flow+" +"+ms,async t=>{
+      const h=setup(t),reports=h.open(),inside=ms===450||ms===5150;
+      const scan={at:h.start+ms,data:{"30012":8}};
+      write(h.scan,{done:true,syncTime:new Date(scan.at).toISOString(),data:scan.data});
+      let runs=0,shutdowns=0;
+      const runner={
+        async run(_,ctx){
+          runs++;ctx.claim();
+          h.lines.push("队列已结束");h.save();h.advance(4700);
+          h.authorize(flow==="round");
+          return {state:"success"};
+        },
+        async shutdown(){shutdowns++;h.advance(1500);return true}
+      };
+      const queue=reports=>createQueue({layout:h.layout,remote:{},allowed:h.allowed,reports,runner});
+      h.advance(450);
+      const q=queue(reports),{id}=await q.submit({daily:true});
+      await q.stop("drain");
+      const [row]=readState(h.history).history;
+      assert.deepEqual([row.started,row.ended],[h.start+450,h.start+5150]);
+      assert.equal(fs.existsSync(h.depot),inside&&flow==="round");
+      assert.equal(h.posts.length,Number(flow==="round"));
+      if(flow==="pending-only"){
+        const [pending]=JSON.parse(fs.readFileSync(h.report)).pendingRounds;
+        assert.deepEqual([pending.id,pending.started,pending.ended],[id,row.started,row.ended]);
+        fs.unlinkSync(h.history);
+      }
+      h.authorize(true);
+      const next=h.open(),restored=queue(next);
+      await next.resume();restored.syncReports();await h.open().resume();
+      assert.deepEqual([runs,shutdowns,h.posts.length],[1,1,1]);
+      assert.ok(h.posts[0]);
+      assert.deepEqual(JSON.parse(fs.readFileSync(h.report)).roundIds,[id]);
+      if(inside)assert.deepEqual(JSON.parse(fs.readFileSync(h.depot)),{[h.day]:scan});
+      else assert.equal(fs.existsSync(h.depot),false);
+      const [run]=(await next.action({op:"summary"})).runs;
+      assert.equal(run.depotStatus==="已入库",inside);
+    });
+  }
+}
+
+function scanRound(h,started=450,ended=5150){
+  const row={id:"scan",daily:true,source:"定时",title:"完整日常",status:"成功",closed:true,cleanup:"closed",
+    started:h.start+started,ended:h.start+ended};
+  h.lines.push("队列已结束");h.save();h.advance(12000);
+  write(h.history,{history:[row],pending:[],requests:[]});
+  return row;
+}
+function depotCallback(h,clock,count){
+  const detail={what:"DepotInfo",details:{done:true,data:{"30012":count}}};
+  return "["+h.day+" 12:00:"+clock+"][Px42] Assistant::append_callback | SubTaskExtraInfo "+JSON.stringify(detail);
+}
+
+for(const mode of ["callback","snapshot","older","missing","newer"]){
+  test("关闭推送后恢复仓库只认原轮扫描 · "+mode,async t=>{
+    const h=setup(t),row=scanRound(h),reports=h.open();
+    if(mode==="callback"||mode==="snapshot"){
+      const lines=[depotCallback(h,"00.220",77),depotCallback(h,"05.720",99)];
+      if(mode==="callback"){
+        lines.splice(1,0,depotCallback(h,"03.000",8));
+        fs.unlinkSync(h.scan);
+      }
+      write(path.join(h.layout.plugins,"maa/app/debug/asst.log"),lines.join("\n"));
+    }else{
+      write(h.depot,{[h.day]:{at:h.start+(mode==="newer"?5720:210),data:{"30012":22}}});
+      if(mode==="missing")fs.unlinkSync(h.scan);
+    }
+    await reports.action({op:"auto",value:false});
+    await reports.round(row,false);
+    const next=h.open();
+    await next.resume();await h.open().resume();
+    const [run]=(await next.action({op:"summary"})).runs;
+    const at=({missing:210,newer:5720}[mode]??3000);
+    assert.deepEqual(JSON.parse(fs.readFileSync(h.depot)),{[h.day]:{at:h.start+at,data:{"30012":at===3000?8:22}}});
+    if(mode==="missing")assert.match(run.depotStatus,/^尚未入库/);
+    else assert.equal(run.depotStatus,mode==="newer"?"当天已有更新记录":"已入库");
+    assert.deepEqual(h.posts,[]);
+  });
+}
+
+test("两轮同一进程共用日志秒数，下一轮回调只归下一轮",async t=>{
+  const h=setup(t),first=scanRound(h);
+  const second={...first,id:"later",started:h.start+5350,ended:h.start+10150};
+  write(h.history,{history:[second,first],pending:[],requests:[]});
+  fs.appendFileSync(h.daily,"\n"+h.lines.map((s,i)=>h.day.slice(5)+" 12:00:"+String(i+5).padStart(2,"0")+" "+s).join("\n"));
+  fs.unlinkSync(h.scan);
+  write(path.join(h.layout.plugins,"maa/app/debug/asst.log"),depotCallback(h,"05.720",99));
+  const reports=h.open();
+  await reports.round(first,true);
+  assert.equal(fs.existsSync(h.depot),false);
+  await reports.round(second,false);
+  await h.open().resume();await h.open().resume();
+  assert.deepEqual(JSON.parse(fs.readFileSync(h.depot)),{[h.day]:{at:h.start+5720,data:{"30012":99}}});
+  assert.deepEqual((await reports.action({op:"summary"})).runs.map(r=>r.depotStatus),["已入库","当天已有更新记录"]);
+  assert.deepEqual(h.renders,[h.day+"T12:00:00",h.day+"T12:00:05"]);
+  assert.equal(h.posts.length,2);
+});
+
+for(const [start,end,ms,inside,missingHistory] of [
+  [-2500,9000,-550,false],[-2500,9000,6700,false],[-2500,9000,5720,true],
+  [450,5150,220,false],[450,5150,5720,false],[450,5150,3000,true],
+  [450,5150,210,false,true],[450,5150,5720,false,true],[450,5150,3000,true,true],[-2500,9000,6300,true,true]
+]){
+  test("单轮净增须同时符合队列和日志，保留日报与作战掉落 · "+[start,end,ms].join("/")+(missingHistory?" 仅待发":""),async t=>{
+    const h=setup(t),row=scanRound(h,start,end),app=path.join(h.layout.plugins,"maa/app");
+    fs.unlinkSync(h.scan);
+    const previous=new Date(Date.parse(h.day+"T00:00:00Z")-86400000).toISOString().slice(0,10);
+    write(h.depot,{[previous]:{at:h.start-86400000,data:{"30012":1}},[h.day]:{at:h.start+ms,data:{"30012":8}}});
+    write(path.join(app,"resource/item_index.json"),{"30012":{name:"固源岩"}});
+    write(path.join(app,"data/DailyReport",h.day+".json"),{version:1,sessions:[{
+      stage:"1-7",times:1,sanity:6,drops:{"30012":2},startTime:new Date(h.start+1000).toISOString(),
+      endTime:new Date(h.start+3000).toISOString()
+    }]});
+    const open=()=>service(h.layout,null,{authorized:h.allowed,key:async()=>"mock",network:async()=>({}),
+      render:async r=>{h.renders.push(r.loot);return Buffer.from("mock")},
+      publish:async()=>({url:"https://mock.invalid/image",close(){}}),post:async msg=>h.posts.push(msg.body)});
+    await open().round(row,false);
+    if(missingHistory){
+      fs.unlinkSync(h.history);
+      const [pending]=(await open().action({op:"summary"})).runs;
+      assert.equal(pending.depotStatus==="已入库",inside);
+    }
+    const next=open();
+    await next.resume();await open().resume();
+    const {runs,loot}=await open().action({op:"summary"});
+    await open().action({op:"preview",id:runs[0].id});
+    assert.equal(loot[h.day].depot.items[0].qty,7);
+    assert.equal(runs[0].depotStatus==="已入库",inside);
+    assert.equal(h.posts.length,1);
+    assert.match(h.posts[0],/固源岩 ×2/);
+    assert.equal(h.posts[0].includes("固源岩 +7"),inside);
+    assert.equal(h.renders.length,2);
+    for(const report of h.renders){
+      assert.equal(report.items[0].qty,2);
+      assert.equal(report.depot?.items[0].qty,inside?7:undefined);
+    }
+  });
+}
+
+test("旧版独立日常无队列时间时保留日志末秒容差",async t=>{
+  const h=setup(t);
+  h.lines.push("执行结果 · "+h.start/1000+" · 已完成");h.save();h.advance(7000);
+  write(h.scan,{done:true,syncTime:new Date(h.start+5720).toISOString(),data:{"30012":8}});
+  const reports=h.open();
+  await reports.resume();
+  assert.equal(JSON.parse(fs.readFileSync(h.depot))[h.day].at,h.start+5720);
+  assert.equal((await reports.action({op:"summary"})).runs[0].depotStatus,"已入库");
+});
+
 for(const mode of ["after","before","edge","callback","off","newer","outside"]){
   test("跨过凌晨四点时按仓库扫描时刻归档 · "+mode,async t=>{
     const h=setup(t);
