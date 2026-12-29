@@ -506,13 +506,31 @@ test("开发者中心列表和复制诊断使用同一时刻的业务状态",asy
     ["charger-monitor",{availability:{failed:true}},"插件异常"],
     ["homework",{board:{stale:true}},"数据过期"],
     ["homework",{board:{snapshotMissing:true}},"等待采样"],
-    ["dorm-ddns",{summary:{subdomains_expired:true}},"数据过期"]
+    ["dorm-ddns",{summary:{subdomains_expired:true}},"数据过期"],
+    ["dorm-ddns",{summary:{root_message:"根记录冲突，暂停"}},"插件异常"],
+    ["dorm-ddns",{summary:{root_message:"阿里云请求失败"}},"插件异常"],
+    ["dorm-ddns",{summary:{root_message:"已新增 A 记录"}},"正常"]
   ]){
     data[id]={time:now,ms:10,data:{widgets,token:"do-not-export"}};
     const row=await latest(id),detail=await center.command({op:"inspect",id});
     assert.equal(row.health,status);
     assert.equal(row.diagnostic,detail.diagnostic);
     assert.ok(row.diagnostic.includes(status));
+    assert.doesNotMatch(row.diagnostic,/do-not-export/);
+  }
+  const {mobileBridge}=require("../src/main/mobile.cjs");
+  const status={devices:[],error:"本机端口已被占用，请更换端口"};
+  t.mock.method(require("../packages/flyos-mobile/services/server.cjs"),"createMobile",()=>({
+    sync(){},command:()=>status,close(){}
+  }));
+  const bridge=mobileBridge({home:lab.plugins});
+  t.after(bridge.close);
+  assert.equal(bridge.sync(registry,Boolean),null);
+  for(const error of [status.error,"do-not-export",undefined]){
+    status.error=error;
+    data["flyos-mobile"]={time:now,data:bridge.summary()};
+    const row=await latest("flyos-mobile");
+    assert.equal(row.health,error?"插件异常":"正常");
     assert.doesNotMatch(row.diagnostic,/do-not-export/);
   }
   data.homework={time:now,ms:99,data:{error:"timeout do-not-export"}};
@@ -522,6 +540,8 @@ test("开发者中心列表和复制诊断使用同一时刻的业务状态",asy
   for(const [id,entry] of [["charger-monitor","app/host.py"],["flyos-mobile","services/server.cjs"]]){
     const detail=await center.command({op:"inspect",id});
     assert.ok(detail.manifest.entry.includes(entry));
+    assert.ok(detail.manifest.permissions.some(p=>p.includes("宿主")));
+    assert.ok(!detail.manifest.permissions.includes("本地静态数据"));
   }
 });
 
@@ -530,6 +550,8 @@ test("沙盒预览按页面内容刷新，公共手机样式通知使用它的�
   const {createCenter}=require("../src/main/devkit/center.cjs");
   const {source,sources}=require("../src/main/devkit/fixtures.cjs");
   const registry={homework:read(sources("homework")),hello:read(sources("hello"))};
+  // The installed copy may predate the first mobile preview in the source tree.
+  registry.homework.all=registry.homework.all.filter(f=>f!==p.join("mobile","manifest.json"));
   const events=new Map();
   t.mock.method(fs,"watch",(dir,options,change)=>{events.set(dir,change);return {on(){},close(){}}});
   const center=createCenter({layout:lab,root:lab.plugins,registry:()=>registry,enabled:()=>true,

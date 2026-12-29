@@ -6,6 +6,7 @@ const {readMobile,projectData} = require("../../../packages/flyos-mobile/service
 const {validate,createVersions,slug} = require("./versions.cjs");
 const fixtures = require("./fixtures.cjs");
 const {sampleError}=require("../plugins.cjs");
+const {projection}=require("../business.cjs");
 
 // Only fixed labels can enter the diagnostic export.
 function sampleStatus(id,sample) {
@@ -23,10 +24,12 @@ function sampleStatus(id,sample) {
     if(board?.stale)return ["数据过期","作业同步已过期"];
   }
   if(id==="dorm-ddns"){
-    const summary=widgets?.summary;
-    if(summary?.subdomains_expired||summary?.items?.[1]?.detail?.startsWith?.("数据过期"))
-      return ["数据过期","域名记录已过期"];
+    const {sync}=projection(id,sample?.data||{});
+    if(sync==="数据过期")return ["数据过期","域名记录已过期"];
+    if(sync==="请检查同步")return ["插件异常","请检查根域名同步"];
   }
+  if(id==="flyos-mobile"&&sample?.data?.serviceFailed)
+    return ["插件异常","手机服务启动失败，请检查端口和配置"];
 }
 
 function health({id,active,authorized,invalid,sample,interval,offline,failed,pending},now=Date.now()) {
@@ -116,7 +119,9 @@ function createCenter(options) {
         const id=source||entry.split("/")[0],installed=registry();
         if(/^flyos-mobile\/ui\/card\.(css|js)$/.test(entry)){
           for(const plugin of Object.values(installed)){
-            if(!plugin.all?.includes(path.join("mobile","manifest.json")))continue;
+            // Match inspect() even before the first mobile manifest is installed.
+            const dir=fixtures.sources(plugin.id)||plugin.dir;
+            if(!dir||!fs.existsSync(path.join(dir,"mobile","manifest.json")))continue;
             revision.set(plugin.id,{number:(revision.get(plugin.id)?.number||0)+1,hint:"共享手机组件已刷新"});
           }
         }
@@ -183,7 +188,9 @@ function createCenter(options) {
         actions:mobile?.actions||[],fields:mobile?.fields||[],
         widgets:plugin.widgets.map(w=>({name:w.name,key:w.key,template:w.template})),
         files:plugin.all.slice(0,400),fileCount:plugin.all.length,
-        permissions:[plugin.provider?.type==="python"?"执行本地 Python":plugin.provider?.type==="http"?"读取回环 HTTP":"本地静态数据",
+        permissions:[a.id==="flyos-mobile"?"宿主手机服务 · 监听回环端口":
+          a.id==="charger-monitor"?"宿主充电站服务 · 执行本地 Python":
+          plugin.provider?.type==="python"?"执行本地 Python":plugin.provider?.type==="http"?"读取回环 HTTP":"本地静态数据",
           plugin.launch&&"启动应用",plugin.refreshEntry&&"手动刷新",mobile&&"手机共享"].filter(Boolean)};
       result.manifest=manifest;
       result.sourceDigest=plugin.digest;
