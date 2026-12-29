@@ -49,6 +49,7 @@ export function useMobileQuota(cfg,plugins,samples,now:Date){
   const selected=active ? sources(cfg,plugins,samples,now.getTime())
     .filter(r=>!cfg.hidden.includes(r.id)&&(r.manual||plugins.some(p=>p.id===r.id&&p.active)))
     .map(r=>({id:r.id,manual:!!r.manual,value:r.value,unit:r.currency||"%",
+      walletTime:r.currency?samples.wallet?.time:undefined,
       failed:r.notice==="读取失败"||!!(r.currency&&samples.wallet?.error)})) : [];
   const payload=JSON.stringify(selected);
   React.useEffect(()=>{

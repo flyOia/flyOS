@@ -48,7 +48,7 @@ function host(t,{id="maa",pair=false,prepare=()=>{},sample=async()=>({maa:{check
     electron:{app:{getPath:()=>layout.system,setPath(){},commandLine:{appendSwitch(){}},requestSingleInstanceLock:()=>false,quit(){}},
       protocol:{registerSchemesAsPrivileged(){}},dialog:{showMessageBox:async()=>{prompts++;return {response:1}}}},
     "./layout.cjs":layout,
-    "./plugins.cjs":{...loader("./plugins.cjs"),sample:a=>sample(a,old,layout)},
+    "./plugins.cjs":{...loader("./plugins.cjs"),sample:(a,signal)=>sample(a,old,layout,signal)},
     "./maa/queue.cjs":{createQueue:options=>createQueue({...options,remote:{},runner:{
       async run(round,{claim}){claim();calls.push({title:round.title,digest:options.digest()});return {state:"success"}},
       async shutdown(){return true}
@@ -1710,3 +1710,60 @@ for(const id of ["ai-quota","charger-monitor"]){
     });
   }
 }
+
+for(const mode of ["after","now","promote","background"]){
+  test("普通插件刷新在活动提示和停用中区分后台采样 · "+mode,{timeout:5000},async t=>{
+    const id="homework",entered=Promise.withResolvers(),release=Promise.withResolvers();
+    let samples=0,signal;
+    const h=host(t,{id,sample:async(a,old,layout,requestSignal)=>{
+      signal=requestSignal;
+      samples++;entered.resolve();await release.promise;
+      return {widgets:{board:{rows:[]}}};
+    }});
+    if(mode==="background"||mode==="promote")await h.run('tick("homework")');
+    else await h.ctx.action("refresh",id);
+    await entered.promise;
+    if(mode==="promote")await h.ctx.action("refresh",id);
+    const activity=await h.ctx.action("activity");
+    if(mode==="background"){
+      assert.equal(activity.length,0);
+      assert.equal(await h.ctx.action("disablePlugin",{id,mode:"idle"}),null);
+      release.resolve();
+      return;
+    }
+    assert.equal(activity[0]?.id,id);
+    assert.equal((await h.ctx.action("disablePlugin",{id,mode:"idle"}))?.id,id);
+    await h.ctx.action("refresh",id);
+    assert.equal(samples,1);
+    const job=h.run('pending.get("homework")');
+    assert.equal(signal,job.controller.signal);
+    const stopped=h.ctx.action("disablePlugin",{id,mode:mode==="now"?"now":"after"});
+    await delay(0);
+    assert.equal(!!job.controller?.signal.aborted,mode==="now");
+    assert.ok(h.run('enabled(registry.homework)'));
+    release.resolve();
+    await stopped;
+    assert.equal((await h.ctx.action("activity")).length,0);
+    assert.equal(h.run('enabled(registry.homework)'),false);
+    assert.equal(h.run('memory.homework'),undefined);
+  });
+}
+
+test("手动刷新失败且日志被占用仍能完成停用",{timeout:5000},async t=>{
+  const id="homework",release=Promise.withResolvers();
+  const h=host(t,{id,sample:async()=>{await release.promise;throw Error("mock read error")}});
+  const append=fs.appendFileSync;
+  let blocked=0;
+  t.mock.method(fs,"appendFileSync",(file,...args)=>{
+    if(path.basename(file)==="plugins.log"){blocked++;throw Error("mock write error")}
+    return append(file,...args);
+  });
+  await h.ctx.action("refresh",id);
+  const stop=h.ctx.action("disablePlugin",{id,mode:"after"});
+  await delay(0);
+  release.resolve();
+  await stop;
+  assert.equal(blocked,1);
+  assert.equal((await h.ctx.action("activity")).length,0);
+  assert.equal(h.run('enabled(registry.homework)'),false);
+});

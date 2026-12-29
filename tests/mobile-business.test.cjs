@@ -675,3 +675,81 @@ test("带逗号的倒计时按快照跨日，日历、手机首页与详情沿�
   }
   assert.equal(fs.readFileSync(file,"utf8"),raw);
 });
+
+test("手机刷新余额走钱包入口，普通采样和失败不会改写余额时间",t=>{
+  let now=Date.now(),wallets=0;
+  const refreshes=[];
+  t.mock.method(Date,"now",()=>now);
+  const business=createBusiness({root:temporary(t),sandbox:true,enabled:()=>true,trusted:()=>true,changed(){},
+    refresh:id=>refreshes.push(id),refreshWallet:()=>wallets++});
+  const balance={id:"deepseek",unit:"¥",value:50,walletTime:now};
+  const read=()=>business.read("ai-quota",id=>({digest:id,time:now,refreshFailed:id==="deepseek",data:{error:"mock"}}));
+  business.quota([balance]);
+  now+=70000;
+  business.refreshSources("ai-quota");
+  assert.equal(wallets,1);
+  assert.deepEqual(refreshes,[]);
+  assert.equal(read().time,balance.walletTime);
+  assert.equal(read().data.values[0],50);
+  assert.deepEqual(read().data.failures,[false]);
+  business.quota([{...balance,value:null,walletTime:undefined,failed:true}]);
+  assert.equal(read().time,balance.walletTime);
+  assert.deepEqual(read().data.failures,[true]);
+  business.quota([{...balance,walletTime:now}]);
+  assert.equal(read().time,now);
+  assert.ok(!JSON.stringify(read().data).includes("walletTime"));
+  business.quota([{id:"deepseek",manual:true,value:10},{id:"codex",value:0}]);
+  business.refreshSources("ai-quota");
+  assert.equal(wallets,1);
+  assert.deepEqual(refreshes,["codex"]);
+});
+
+test("混合额度只沿用成功时间，手动来源不随重发或其他来源失败变新",t=>{
+  let now=Date.now();
+  t.mock.method(Date,"now",()=>now);
+  const business=createBusiness({root:temporary(t),sandbox:true,enabled:()=>true,trusted:()=>true,changed(){}});
+  const manual={id:"deepseek",manual:true,value:50};
+  const rows=[manual,{id:"codex",failed:true}];
+  const first=now;
+  const read=()=>business.read("ai-quota",id=>({digest:id,time:now,data:{error:"mock"},lastSuccess:{time:first-20}}));
+  business.quota(rows);
+  now+=70000;
+  business.quota(rows);
+  assert.equal(read().time,first);
+  assert.deepEqual(read().data.failures,[false,true]);
+  business.quota([{...manual,value:0},rows[1]]);
+  assert.equal(read().time,now);
+  business.quota([{id:"deepseek",unit:"¥",walletTime:now+60000,failed:true},rows[1]]);
+  assert.equal(read().time,first-20);
+  business.quota([{id:"deepseek",unit:"¥",failed:true}]);
+  assert.equal(read().time,null);
+});
+
+test("充电站同步保留选中时段，换站或数据失效时回到最近可用时段",()=>{
+  const {send,elements:e,sent}=card("charger-monitor");
+  const data=projection("charger-monitor",demoStations());
+  send(data,true);
+  e.bars.children[4].onclick();
+  const selected=e.bucket.textContent;
+  send({...data},true);
+  assert.equal(e.bucket.textContent,selected);
+  send({...data,now:data.now+3600},true);
+  assert.equal(e.bars.children[3]["aria-pressed"],"true");
+  const hourly=data.hourly.slice();
+  hourly[3]=null;
+  send({...data,hourly,now:data.now+3600},true);
+  assert.equal(e.bucket.textContent,e.bars.children[23]["aria-label"]);
+  e.bars.children[5].onclick();
+  e.pick.value="1";e.pick.onchange();
+  assert.equal(e.bucket.textContent,e.bars.children[23]["aria-label"]);
+  e.bars.children[6].onclick();
+  send({...data,now:data.now+3600,revision:"other-queue"},true);
+  assert.equal(e.pick.selectedIndex,1);
+  assert.equal(e.bars.children[6]["aria-pressed"],"true");
+  send({...data,revision:"other-queue",now:data.now+86400},true);
+  assert.equal(e.bars.children[23]["aria-pressed"],"true");
+  e.pick.value="2";e.pick.onchange();
+  assert.equal(e.bucket.textContent,"尚无连续采样");
+  assert.ok(e.bars.children.every(b=>b.disabled&&b["aria-pressed"]==="false"));
+  assert.deepEqual(sent,[]);
+});

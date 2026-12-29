@@ -111,20 +111,31 @@ function missingSnapshot(id,data) {
     (board.snapshotMissing===true || typeof board.message==="string");
 }
 
-function createBusiness({ root, inbox, sandbox = false, enabled, trusted, queue, changed, refresh }) {
+function createBusiness({ root, inbox, sandbox = false, enabled, trusted, queue, changed, refresh, refreshWallet }) {
   const charger = createCharger({ root, inbox, sandbox, trusted, refresh });
-  let selected, selectedAt;
+  let selected;
 
   function quota(rows) {
     if (!Array.isArray(rows) || rows.length > 100) throw Error("额度来源无效");
+    const now = Date.now();
+    const lastWallet = selected?.find(row => row.wallet);
+    const lastManual = selected?.find(row => row.manual);
     selected = rows.map(row => {
       if (typeof row?.id !== "string" || !/^[a-z][a-z0-9_-]{0,47}$/.test(row.id))
         throw Error("额度来源无效");
       const manual = row.id === "deepseek" && row.manual === true;
       const unit = row.id === "deepseek" && !manual && ["¥","$"].includes(row.unit) ? row.unit : "%";
-      return { id: row.id, manual, unit, value: number(row.value), failed: row.failed === true };
+      const wallet = unit !== "%", value = number(row.value), failed = row.failed === true;
+      let at;
+      if (wallet) {
+        const valid = !failed && value != null && Number.isFinite(row.walletTime) &&
+          row.walletTime > 0 && row.walletTime <= now;
+        at = valid ? row.walletTime : lastWallet?.at;
+      } else if (manual && value != null) {
+        at = lastManual?.value === value ? lastManual.at : now;
+      }
+      return { id: row.id, manual, wallet, at, unit, value, failed };
     });
-    selectedAt = Date.now();
     changed("ai-quota");
   }
 
@@ -164,11 +175,17 @@ function createBusiness({ root, inbox, sandbox = false, enabled, trusted, queue,
       // Wait for the renderer to apply the user's source visibility preferences.
       if (!selected) return { digest: source.digest };
       const rows = selected.filter(row => row.manual || enabled(row.id));
-      const samples = rows.map(row => row.manual ? null : sampleFor(row.id));
-      return { digest: source.digest, time: Math.max(selectedAt, ...samples.map(s => s?.time || 0)),
+      // Harness balance is sampled independently of the weekly DeepSeek provider.
+      const samples = rows.map(row => row.manual || row.wallet ? null : sampleFor(row.id));
+      const failed = rows.map((row,i) => row.failed || !!samples[i]?.refreshFailed || !!samples[i]?.data?.error);
+      const times = rows.map((row,i) => {
+        if (row.manual || row.wallet) return row.at;
+        return failed[i] ? samples[i]?.lastSuccess?.time : samples[i]?.time;
+      });
+      return { digest: source.digest, time: Math.max(0, ...times.filter(Number.isFinite)) || null,
         refreshing: source.refreshing || samples.some(s => s?.refreshing),
         data: projection(id, { sources: rows.map(row => row.id), values: rows.map(row => row.value),
-          units: rows.map(row => row.unit), failures: rows.map((row,i) => row.failed || !!samples[i]?.refreshFailed) }) };
+          units: rows.map(row => row.unit), failures: failed }) };
     }
     function project(entry) {
       if (!entry?.data) return entry;
@@ -208,8 +225,11 @@ function createBusiness({ root, inbox, sandbox = false, enabled, trusted, queue,
     pause: async id => { if (id === CHARGER) await charger.pause(); },
     openCharger: charger.open, reserve: charger.reserve, power: charger.power,
     refreshSources(id) {
-      if (id === "ai-quota" && trusted(id)) for (const row of selected || [])
-        if (!row.manual && enabled(row.id)) refresh(row.id);
+      if (id === "ai-quota" && trusted(id)) for (const row of selected || []) {
+        if (row.manual || !enabled(row.id)) continue;
+        if (row.wallet) refreshWallet?.();
+        else refresh(row.id, true);
+      }
     },
     preview(id, data) {
       if (id === CHARGER && !data?.widgets?.availability && !data?.items) data = demoStations();

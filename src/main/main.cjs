@@ -169,7 +169,8 @@ const approved=a=>!!(approvalState==="ready" && a?.digest && !a.invalid && (allo
 const business=require("./business.cjs").createBusiness({
   root,inbox:p.join(home,"inbox"),sandbox:sandbox||test,enabled:id=>!!enabled(registry[id]),
   trusted:id=>!!enabled(registry[id])&&fixtures.compatible(pins,registry[id]),
-  queue:()=>maaQueue,changed:id=>mobile.changed(id),refresh:id=>void tick(id)
+  queue:()=>maaQueue,changed:id=>mobile.changed(id),refresh:(id,manual)=>void tick(id,false,manual),
+  refreshWallet:()=>send({refreshWallet:true})
 });
 const tasks=require("./tasks.cjs").createTasks({
   queue:()=>maaQueue,pending,plugin:id=>registry[id],isEnabled:enabled,
@@ -194,7 +195,7 @@ const mobile = require("./mobile.cjs").mobileBridge({
     const a = registry[id];
     if (!enabled(a) || a.digest !== digest) throw Error("插件状态已变更");
     // Only re-sample the approved provider. Do not expose refreshEntry or IPC.
-    void tick(id);
+    void tick(id,false,true);
   },
 });
 const bundled=require("./plugin-services.cjs");
@@ -506,12 +507,15 @@ function list() {
     source: a.provider?.type || "static",
   }));
 }
+function markManual(job) {
+  if(job.manual)return;
+  job.manual=true;
+  job.done=new Promise(resolve=>{job.finish=resolve});
+}
 function beginSample(a, manual = false) {
-  const job = { digest: a.digest, manual, started: Date.now() };
-  if(manual){
-    job.controller=globalThis.AbortController ? new AbortController() : null;
-    job.done=new Promise(resolve=>{job.finish=resolve});
-  }
+  const job = { digest:a.digest, manual:false, started:Date.now(),
+    controller:globalThis.AbortController ? new AbortController() : null };
+  if(manual)markManual(job);
   pending.set(a.id, job);
   mobile.changed(a.id);
   return job;
@@ -522,7 +526,7 @@ function endSample(a, job) {
   job.finish?.();
   if (pending.get(a.id) !== job) return false;
   pending.delete(a.id);
-  return enabled(registry[a.id]) && registry[a.id].digest === job.digest;
+  return !job.controller?.signal.aborted && enabled(registry[a.id]) && registry[a.id].digest === job.digest;
 }
 function recordSample(a, data, refreshFailed, ms) {
   data=plugins.normalizeSample(a.id,data);
@@ -543,20 +547,26 @@ function interval(a){
   if(a.meta?.quotaInterval||["codex","deepseek"].includes(a.id))return quotaSeconds;
   return a.interval;
 }
-async function readSample(a) {
+async function readSample(a, signal) {
   const data=a.id==="flyos-mobile"?mobile.summary():
-    await business.sample(a,()=>sandbox?fixtures.sample(a.id,a.provider?.type==="static"?a.provider.data:{}):plugins.sample(bundled.provider(a)));
+    await business.sample(a,()=>sandbox?fixtures.sample(a.id,a.provider?.type==="static"?a.provider.data:{}):plugins.sample(bundled.provider(a),signal));
   if(a.id!=="maa")return data;
   // Older providers report configuration errors inside the MAA object even
   // on exit code zero. Preserve that detail and normalize the common status.
   const error=plugins.sampleError(a.id,data);
   return {...data,...(error?{error}:{}),widgets:{...data?.widgets,queue:maaQueue?.widget()}};
 }
-async function tick(forceId, refreshFailed = false) {
+async function tick(forceId, refreshFailed = false, manual = false) {
   if(quitting)return;
   if (!forceId) services?.sync(registry,enabled);
   for (const a of forceId ? [registry[forceId]] : Object.values(registry)) {
-    if (!enabled(a) || pending.has(a.id)) continue;
+    if (!enabled(a) || tasks.stopping(a.id)) continue;
+    const running=pending.get(a.id);
+    if(running){
+      // A user can join an in-flight background read without starting it twice.
+      if(manual&&running.digest===a.digest)markManual(running);
+      continue;
+    }
     if(a.id==="charger-monitor"&&developer?.synchronizing(a.id))continue;
     const cached = memory[a.id];
     if (
@@ -564,17 +574,18 @@ async function tick(forceId, refreshFailed = false) {
       Date.now() - cached.time < interval(a) * 1000
     )
       continue;
-    const job = beginSample(a);
+    const job = beginSample(a,manual);
     (async () => {
       let data;
       try {
-        data=await readSample(a);
+        data=await readSample(a,job.controller?.signal);
       } catch (e) {
+        if(job.controller?.signal.aborted){endSample(a,job);return;}
         data = { error: String(e.message).slice(-180) };
-        fs.appendFileSync(
+        try{fs.appendFileSync(
           p.join(layout.managed?layout.logs:home, "plugins.log"),
           new Date().toISOString() + " " + a.id + " " + data.error + "\n",
-        );
+        );}catch{ /* A blocked log must not leave a manual refresh pending. */ }
       }
       if (endSample(a, job)) recordSample(a, data, refreshFailed, Date.now()-job.started);
     })();
@@ -1178,7 +1189,7 @@ async function action(op, arg) {
         if (endSample(a, job)) tick(a.id, result?.ok === false);
         return result;
       }
-      tick(a.id);
+      tick(a.id,false,true);
       return;
     }
     case "stats":

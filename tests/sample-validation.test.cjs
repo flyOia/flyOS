@@ -232,3 +232,19 @@ test("会话作战零次却有掉落时不把物品计入总数",t=>{
   assert.equal(result.reportStatus,"invalid");
   assert.deepEqual(result.items,[]);
 });
+
+test("立即停用可取消正在读取的本机 HTTP 采样",async t=>{
+  const controller=new AbortController();
+  let request;
+  t.mock.method(globalThis,"fetch",async(url,options)=>{
+    request=options.signal;
+    return new Promise((resolve,reject)=>{
+      request.addEventListener("abort",()=>reject(request.reason),{once:true});
+    });
+  });
+  const pending=plugins.sample({provider:{type:"http",url:"http://127.0.0.1:8787/sample"}},controller.signal);
+  assert.equal(request.aborted,false);
+  controller.abort();
+  assert.equal(request.aborted,true);
+  await assert.rejects(pending,{name:"AbortError"});
+});

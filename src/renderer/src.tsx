@@ -425,6 +425,7 @@ function Desk({ boot }) {
     window.addEventListener("unhandledrejection", error);
     bridge.on((e) => {
       if(e.widgetHome)navigate(false);
+      if(e.refreshWallet)refreshWallet(n=>n+1);
       if (e.quick)shortcutHandler.current(e.quick);
       if (e.tasks)setTasks(e.tasks);
       if (typeof e.dailyIssue==="string")setDailyIssue(e.dailyIssue);
