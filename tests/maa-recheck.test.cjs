@@ -183,7 +183,7 @@ function mockRemote(h,allowed,begin=()=>null){
       key==="./maa-records.cjs"?{begin}:load(key)});
   vm.runInContext(fs.readFileSync(file,"utf8")+'\nprobe=async()=>{vm="ready"}',ctx);
   const settings={user:"test",device:"demo",port:0};
-  const remote=ctx.module.exports(settings,allowed,h.run("captureMaaGrant"));
+  const remote=ctx.module.exports(settings,allowed,h.run("captureMaaGrant"),h.run("globalThis.withMaaReview"));
   async function exchange(url,extra={}){
     const req=Object.assign(require("node:stream").Readable.from([Buffer.from(JSON.stringify({...settings,...extra}))]),
       {method:"POST",url,headers:{}});
@@ -786,10 +786,15 @@ for(const mode of ["intermittent","deadline","exhausted"]){
       reporting=true;
       try{h.run("currentMaaGrant()")}finally{reporting=false}
     });
+    function retry(){
+      const timer=timers.shift();
+      assert.ok(timer,"读取受阻后应安排复核");
+      timer.fn();
+    }
     at(10);h.run("scan()");
-    at(1400);timers.shift().fn();
+    at(1400);retry();
     if(mode==="exhausted"){
-      for(let i=0;i<3;i++)timers.shift().fn();
+      for(let i=0;i<3;i++)retry();
       assert.equal(timers.length,0);
     }
     blocked=false;
@@ -799,4 +804,142 @@ for(const mode of ["intermittent","deadline","exhausted"]){
     assert.equal(await lease.request("status"),{intermittent:"已下发",deadline:"复核超时",exhausted:"授权失效"}[mode]);
     assert.deepEqual(await poll(),[]);
   });
+}
+
+async function waitingClaim(t,type){
+  const h=fixture(t,true);
+  const {remote,poll,report,ctx}=mockRemote(h,h.run("currentMaaGrant"));
+  h.run("api=>{maaRemote=api}")(remote);
+  const at=simulatedClock(t,h,ctx);
+  await poll();
+  const lease=remote.reserve();
+  t.after(()=>lease.release());
+  const beat=type==="HeartBeat"?await beginHeartbeat(lease,ctx):null;
+  if(!beat)await lease.request("start",h.check);
+  const [{id}]=(await remote()).history;
+  async function verify(tasks,expected){
+    const ok=expected==="allow";
+    assert.deepEqual(tasks,ok?[{id,type}]:[]);
+    assert.deepEqual(await poll(),[]);
+    if(beat){
+      if(ok)assert.equal(await report(id,false),200);
+      // If the heartbeat is still pending, let its own bounded retry loop
+      // finish instead of leaving a failed assertion waiting for a timer.
+      ctx.setTimeout=fn=>queueMicrotask(fn);
+      beat.wake();
+      if(ok)assert.equal(await beat.result,"无远程任务");
+      else await assert.rejects(beat.result,{reason:expected});
+    }else{
+      assert.equal(await lease.request("status"),
+        {allow:"已下发",auth:"授权失效",reviewTimeout:"复核超时"}[expected]);
+    }
+  }
+  return {h,at,remote,lease,poll,verify};
+}
+
+// The file recovery, report resumption, and final read are one synchronous
+// authorization decision. There is no successful handoff between these reads.
+for(const type of ["HeartBeat","LinkStart"]){
+  const sources=type==="HeartBeat"?["frame","config"]:["frame"];
+  for(const source of sources)for(const pathToRead of ["scan","poll","handoff"]){
+    for(const late of [false,true]){
+      test("运行文件恢复交叠授权读取 · "+[type,source,pathToRead,late?"late":"on-time"].join(" "),{timeout:5000},async t=>{
+        const {h,at,poll,verify}=await waitingClaim(t,type);
+        const file=source==="config"?path.join(h.dir,"app/config/gui.new.json"):h.file;
+        const bytes=source==="config"?fs.readFileSync(file):png;
+        fs.writeFileSync(file,bytes.subarray(0,bytes.length-2));
+        at(10);
+        assert.equal(h.check(),false);
+        const since=h.run("maaWriteStarted.at");
+        fs.writeFileSync(file,bytes);
+        const read=fs.readFileSync, list=fs.readdirSync;
+        let busy=false,failures=0;
+        const lock=t.mock.method(fs,"readFileSync",(f,...args)=>{
+          if(busy&&f===h.grants){
+            failures++;
+            throw Object.assign(Error("test lock"),{code:"EBUSY"});
+          }
+          return read(f,...args);
+        });
+        const scan=t.mock.method(fs,"readdirSync",(dir,...args)=>{
+          if(pathToRead==="handoff"&&dir===h.dir)busy=true;
+          return list(dir,...args);
+        });
+        if(pathToRead!=="handoff"){
+          h.run("resume=>{maaQueue={busy:()=>true};maaReports={resume}}")(()=>{
+            busy=true;
+            h.run("currentMaaGrant()");
+            busy=false;
+          });
+        }
+        at(3050);
+        if(pathToRead==="scan")h.run("scan()");
+        else assert.deepEqual(await poll(),[]);
+        scan.mock.restore();lock.mock.restore();
+        assert.equal(failures,1);
+        const retained=h.run("maaWriteStarted?.at");
+        at(late?3370:3140);
+        h.check();assert.ok(h.check());
+        at(4200);
+        await verify(await poll(),late?"reviewTimeout":"allow");
+        assert.equal(retained,since);
+      });
+    }
+  }
+}
+
+for(const type of ["HeartBeat","LinkStart"])for(const mode of ["missing","not-directory","late"]){
+  test("授权重读期间原插件目录不再存在 · "+type+" "+mode,{timeout:5000},async t=>{
+    const {h,at,remote,lease,poll,verify}=await waitingClaim(t,type);
+    const epoch=h.run("maaGeneration"),read=fs.readFileSync;
+    const lock=t.mock.method(fs,"readFileSync",(f,...args)=>{
+      if(f===h.grants)throw Object.assign(Error("busy"),{code:"EBUSY"});
+      return read(f,...args);
+    });
+    at(10);assert.equal(h.run("currentMaaGrant()"),false);
+    const aside=path.join(h.home,"aside");
+    fs.renameSync(h.dir,aside);
+    if(mode==="not-directory")fs.writeFileSync(h.dir,"placeholder");
+    at(40);h.run("scan()");
+    const retired=h.run("maaGeneration")!==epoch;
+    if(mode==="not-directory")fs.unlinkSync(h.dir);
+    fs.renameSync(aside,h.dir);
+    lock.mock.restore();
+    at(mode==="late"?3400:80);
+    assert.ok(h.check());
+    await verify(await poll(),"auth");
+    assert.equal(retired,true);
+    lease.release();
+    const next=remote.reserve();
+    t.after(()=>next.release());
+    const nextId=await next.request("start",h.check);
+    assert.deepEqual(await poll(),[{id:nextId,type:"LinkStart"}]);
+    assert.deepEqual(await poll(),[]);
+  });
+}
+
+for(const type of ["HeartBeat","LinkStart"]){
+  for(const elapsed of [3199,3200]){
+    test("领取前最后一次授权读取也计入原时限 · "+type+" "+elapsed,{timeout:5000},async t=>{
+      const {h,at,poll,verify}=await waitingClaim(t,type);
+      fs.writeFileSync(h.file,png.subarray(0,25));
+      assert.equal(h.check(),false);
+      fs.writeFileSync(h.file,png);
+      at(3000);
+      const read=fs.readFileSync, list=fs.readdirSync;
+      let scanning=false;
+      const scan=t.mock.method(fs,"readdirSync",(f,...args)=>{
+        if(f===h.dir)scanning=true;
+        return list(f,...args);
+      });
+      const delay=t.mock.method(fs,"readFileSync",(f,...args)=>{
+        if(f===h.grants&&scanning)at(elapsed);
+        return read(f,...args);
+      });
+      const tasks=await poll();
+      scan.mock.restore();delay.mock.restore();
+      await verify(tasks,elapsed>=3200?"reviewTimeout":"allow");
+      if(elapsed>=3200)assert.match(h.run("maaAudit.history()[0].reason"),/复核超时.*代次失效/);
+    });
+  }
 }

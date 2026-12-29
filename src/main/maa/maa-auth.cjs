@@ -33,6 +33,9 @@ function describe(err){
  return 'manifest.json 或应用文件 · 未通过结构及完整性校验';
 }
 const waitLimit = 3200;
+function timeoutReason(wait) {
+  return "MAA · "+(wait.directory || wait.reason)+"，复核超时，原授权代次失效";
+}
 // A decision has no service, scheduling or notification side effects.
 // Only a complete read can return an executable plugin with a digest.
 function review(read, {grant, baseline, wait, busy, version, paused = false, now = Date.now}) {
@@ -40,7 +43,7 @@ function review(read, {grant, baseline, wait, busy, version, paused = false, now
   function timeout(retry) {
     return {wait:{...wait,expired:true},retry,plugin:{
       ...blocked,version:"未通过校验",invalid:true,runtimeTimedOut:true,
-      problem:"MAA · "+(wait.directory || wait.reason)+"，复核超时，原授权代次失效",
+      problem:timeoutReason(wait),
     }};
   }
   try {
@@ -205,7 +208,7 @@ function saveApproval(file,permissions,previous,candidate,grants){
  }
  discard(undo);
 }
-module.exports={waitLimit,review,reason,describe,unchanged,isRuntimePending:policy.isRuntimePending,
+module.exports={waitLimit,timeoutReason,review,reason,describe,unchanged,isRuntimePending:policy.isRuntimePending,
  isConfigPending:policy.isConfigPending,readBaseline,recoverBaseline,saveApproval};
 
 // Keep evidence separate from the approval baseline. Re-approving a plugin

@@ -74,7 +74,7 @@ async function launch(){
  finally{launching=false;checked=0}
 }
 const http=require('node:http'),{randomUUID}=require('node:crypto')
-module.exports=({user,device,port},allowed,captureGrant)=>{
+module.exports=({user,device,port},allowed,captureGrant,withReview=check=>check())=>{
  const claimChecks=new WeakMap()
  const types=['HeartBeat','StopTask','CaptureImageNow','LinkStart',...['Combat','Recruiting','Base','Mission','Mall','WakeUp'].map(v=>'LinkStart-'+v)]
  const logStarts=new WeakMap()
@@ -86,6 +86,20 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
      if(t.state==='已下发'&&now-t.time>(t.type.startsWith('LinkStart')?86400000:60000))t.state='未收到回执'
    }
    return now-seen<6000
+ }
+ function canDeliver(){
+   // A poll can be the first observation of a partial write, before any file event.
+   for(const task of history){
+     if(task.state!=="等待领取")continue
+     if(task!==owner?.heartbeat&&!task.type.startsWith("LinkStart"))continue
+     const decision=claimChecks.get(task)?.()??"deny"
+     if(decision!=="allow"){
+       if(decision!=="wait")task.state=decision==="timeout"?"复核超时":"授权失效"
+       return false
+     }
+     if(task.type.startsWith("LinkStart"))logStarts.set(task,records.begin())
+   }
+   return allowed()
  }
  const server=http.createServer(async(req,res)=>{
    const send=(code,obj={})=>{res.writeHead(code,{'Content-Type':'application/json'});res.end(JSON.stringify(obj))}
@@ -102,19 +116,7 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
      if(req.url.endsWith('getTask')){
        seen=Date.now()
        const tasks=[]
-       // Recheck queued heartbeats as well as starts. A poll can be the
-       // first observation of an incomplete write, before any file event.
-       for(const task of history){
-         if(task.state!=="等待领取")continue
-         if(task!==owner?.heartbeat&&!task.type.startsWith("LinkStart"))continue
-         const decision=claimChecks.get(task)?.()??"deny"
-         if(decision!=="allow"){
-           if(decision!=="wait")task.state=decision==="timeout"?"复核超时":"授权失效"
-           return send(200,{tasks})
-         }
-         if(task.type.startsWith("LinkStart"))logStarts.set(task,records.begin())
-       }
-       if(!allowed())return send(200,{tasks})
+       if(!withReview(canDeliver))return send(200,{tasks})
        // Reading the plugin, log metadata or grants can cross the pickup limit.
        refresh()
        for(const t of history.slice().reverse())if(t.state==='等待领取'){

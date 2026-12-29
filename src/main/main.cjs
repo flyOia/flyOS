@@ -354,20 +354,41 @@ function noteMaaGrantReadFailure(){
 function invalidateMaa(){
   checkingMaa=true;appCache.delete(maaKey);
 }
+// A scan may synchronously resume reports or run inside a getTask poll.
+// Only the outermost check can finish the review, after its last disk read.
+let reviewingMaa=false;
+function withMaaReview(check){
+  if(reviewingMaa)return check();
+  reviewingMaa=true;
+  try{
+    const result=check();
+    const wait=maaWriteStarted;
+    if(wait && enabled(registry.maa) && wait.grant===allowed.maa){
+      maaWriteStarted=null;
+      if(!wait.expired && Date.now()-wait.at>=maaAuth.waitLimit){
+        revokeMaaGrant(true);
+        maaAudit.observe({invalid:true,problem:maaAuth.timeoutReason(wait)},wait.grant,baseline,wait.busy,wait.at);
+        return false;
+      }
+    }
+    return result;
+  }finally{reviewingMaa=false}
+}
 function readMaa(name = "maa") {
   // During a concurrent enabled.json retry, this is a comparison value only.
   // approved() still requires a fresh grant before any execution.
   const interrupted = approvalTimer && interruptedGrant;
+  const grant = allowed.maa || interrupted;
   const status = maaAuth.review(() => {
     if (name !== "maa") throw Error("MAA 目录名称无效");
     return readInstalled(p.join(root,name));
-  }, {grant:allowed.maa || interrupted, baseline, wait:maaWriteStarted, version:registry.maa?.version,
+  }, {grant, baseline, wait:maaWriteStarted, version:registry.maa?.version,
       busy:!!maaQueue?.busy(), paused:paused.has("maa")});
   const a = status.plugin;
   // Losing the grant file must neither reset a file review deadline nor
   // conceal an observed change to the protected files.
   if (interrupted && !a.runtimePending && a.digest!==interrupted) interruptedGrant=undefined;
-  if (!(interrupted && a.digest===interrupted)) maaWriteStarted = status.wait;
+  if(!grant || a.digest!==grant || maaWriteStarted?.grant!==grant)maaWriteStarted=status.wait;
   checkingMaa = !!(a.invalid || a.runtimePending);
   clearTimeout(maaTimer);
   if (!checkingMaa) maaRetry=0;
@@ -382,6 +403,9 @@ function readMaa(name = "maa") {
 let pluginErrors = [];
 function recheckMaa() {
   if (quitting || paused.has("maa")) return false;
+  return withMaaReview(reloadMaa);
+}
+function reloadMaa() {
   const previous = registry.maa, active = enabled(previous);
   invalidateMaa();
   // A change to shared grants has to reach every affected service.
@@ -408,13 +432,13 @@ function retireMaaGeneration(timedOut=false) {
   maaGeneration.timedOut = timedOut;
   maaGeneration = {timedOut:false};
 }
-function revokeMaaGrant(){
-  retireMaaGeneration();
-  maaRemote?.revoke?.();
+function revokeMaaGrant(timedOut=false){
+  retireMaaGeneration(timedOut);
+  maaRemote?.revoke?.(timedOut);
   maaReports?.revoke?.();
 }
-// A review can finish between polls. readMaa enforces the original deadline
-// on the actual full read; a later poll only needs the continuous grant.
+// A review can finish between polls. Check for a continuous grant even
+// when the plugin has returned to the same version since the last poll.
 function captureMaaGrant() {
   const grant = allowed.maa, generation = maaGeneration;
   const retired = () => generation.timedOut ? "timeout" : "deny";
@@ -449,8 +473,10 @@ function readInstalled(dir){
   return plugin;
 }
 function scan() {
+  return withMaaReview(scanPlugins);
+}
+function scanPlugins() {
   const retryingApproval=approvalState==="unknown";
-  const pendingReview=retryingApproval && maaWriteStarted;
   if(retryingApproval){
     if(setupDeferred)setupPlugins();
     else readApprovals();
@@ -480,19 +506,20 @@ function scan() {
   }
   if(!next.maa){
     clearTimeout(maaTimer);
+    // A missing installation ends the old grant even during an enabled.json retry.
+    const missingGrant=allowed.maa || interruptedGrant;
+    interruptedGrant=undefined;
     maaWriteStarted=null;
-    if(allowed.maa)next.maa={id:"maa",name:"MAA · 明日方舟",version:"未通过校验",widgets:[],invalid:true,
+    if(missingGrant)next.maa={id:"maa",name:"MAA · 明日方舟",version:"未通过校验",widgets:[],invalid:true,
       problem:"MAA · manifest.json · 授权目录不存在或不是普通目录"};
   }
   pluginErrors=bad;
   registry = next;
   if(ready&&maaRuntimeReady&&!maaQueue&&!paused.has("maa"))startMaaRuntime();
   publishPlugins(false);
-  // Publication can synchronously recheck the same file for a pending report.
-  // A successful first read alone cannot restart retries or the review clock.
+  // Publication can recheck the same file for a report. Reset retries only
+  // when that read has also succeeded.
   if(approvalState==="ready")approvalAttempts=0;
-  else if(pendingReview && pendingReview.grant===interruptedGrant && maaWriteStarted?.grant===interruptedGrant)
-    maaWriteStarted.at=Math.min(maaWriteStarted.at,pendingReview.at);
   if(retryingApproval&&!approvalTimer)maaQueue?.approvalSettled?.(approvalState==="ready"&&!quitting);
   if(startupSchedules.length&&(maaQueue||(!approvalTimer&&!runtimeTimer)))releaseStartupSchedules();
 }
@@ -1033,7 +1060,7 @@ function startMaaRuntime(){
   clearTimeout(runtimeTimer);
   runtimeTimer=undefined;
   runtimeIssue="";
-  if(remoteConfig)maaRemote=require("./maa/maa-remote.cjs")(remoteConfig,currentMaaGrant,captureMaaGrant);
+  if(remoteConfig)maaRemote=require("./maa/maa-remote.cjs")(remoteConfig,currentMaaGrant,captureMaaGrant,withMaaReview);
   if(maaRemote)maaReports=require("./maa/maa-bark.cjs").service(layout,maaRemote,{
     authorized:currentMaaGrant,
     receiptChanged:()=>{if(!quitting)maaQueue?.syncReports()},
