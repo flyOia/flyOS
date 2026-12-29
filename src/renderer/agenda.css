@@ -141,7 +141,7 @@
   .agSaved:not(:empty) {transform:translateX(-50%)}
 }
 @container(max-width:950px){
-  .agLayout {grid-template-columns:minmax(0,1fr);display:block;overflow:auto}
+  .agLayout {grid-template-columns:minmax(0,1fr);display:block;overflow:auto;overscroll-behavior:contain}
   .agSide,.agMain {overflow:visible;padding:20px}
   .agSide {border-left:0;border-top:1px solid var(--line)}
   .agGrid.ag-week {min-height:280px}

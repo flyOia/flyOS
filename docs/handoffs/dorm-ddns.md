@@ -1,5 +1,7 @@
 # DDNS · dorm-ddns
 
+- **2026-12-29　解析记录滚动 · #42**　1.1.1 在 `ui/subdomains.html` 隐藏页面和记录表的滚动条。表格溢出时，悬停滚动普通纵向滚轮可左右查看记录。已用[隐藏窗口](../../tests/frame-scroll-ui.cjs)验证正反向、行与页单位、修饰键及表格放得下时的页面滚动。更新后复核设备授权，用模拟记录在 Windows 验证触控板。未调用解析接口或更新脚本。
+
 - **2026-12-29　诊断状态 · #4 D3、E4**　`src/main/devkit/center.cjs` 识别根域名冲突、请求失败和子域名最近错误。即使仍有旧快照，也提示检查失败。仅复制固定分类。已模拟失败和恢复，实际接口与凭据未接入。
 
 - 插件目录为 packages/dorm-ddns/，主要入口有 status.py、ddns_monitor.py、mobile/public/index.html。

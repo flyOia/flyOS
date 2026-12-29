@@ -17,7 +17,7 @@
 .activityIsland > button svg { width: 16px; height: 16px; color: #bdd4ae; }
 .activityIsland > button[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
 .activityIsland small { color: #dae6ce; font-size: 12px; white-space: nowrap; }
-.activityIsland section { padding: 4px 8px 8px; width: min(84vw, 340px); max-height: 55vh; overflow: auto; }
+.activityIsland section { padding: 4px 8px 8px; width: min(84vw, 340px); max-height: 55vh; overflow: auto; overscroll-behavior: contain; }
 .activityIsland section button {
   display: grid;
   width: 100%;

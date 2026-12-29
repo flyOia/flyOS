@@ -2,7 +2,7 @@
 .workspace .paperRoot.workspaceRail {flex:none; width:64px;}
 .workspace .workspaceContent {min-width:0; flex:1; height:100%; overflow:auto;}
 .workspace>.paperRoot:not(.workspaceRail) {min-width:0;flex:1}
-.pluginShelf {height:100%;overflow:auto;scrollbar-width:thin;line-height:1.55;background:#faf9f4;container-type:inline-size}
+.pluginShelf {height:100%;overflow:auto;line-height:1.55;background:#faf9f4;container-type:inline-size}
 .pluginWrap {max-width:1280px;margin:auto;padding:20px clamp(18px,4cqw,58px) 42px}
 .pluginShelf :is(h1,h2,h3,p,dl,dd) {margin:0}
 .pluginShelf h1 {font-size:clamp(24px,3.5cqw,32px);line-height:1.35;letter-spacing:-.04em}

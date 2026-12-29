@@ -111,6 +111,17 @@ async function check(){
     throw Error("等待界面超时 "+src+"\n"+(await evaluate("document.body.innerText.slice(0,400)")));
   };
   const element=css=>"document.querySelector("+JSON.stringify(css)+")";
+  const checkScrollAreas=async(...selectors)=>{
+    for(const css of selectors){
+      const style=await evaluate(`(()=>{
+        const el=${element(css)};
+        if(!el)return null;
+        const {scrollbarWidth,overscrollBehavior}=getComputedStyle(el);
+        return [scrollbarWidth,overscrollBehavior];
+      })()`);
+      assert.deepEqual(style,["none","contain"],css);
+    }
+  };
   const click=async css=>{
     await wait(element(css));
     await evaluate(element(css)+".click()");
@@ -164,10 +175,17 @@ async function check(){
       return [bar.scrollLeft-before,event.defaultPrevented];
     };
     const rows=[wheel(55),wheel(-17),wheel(2,{deltaMode:1}),wheel(12,{ctrlKey:true}),
-      wheel(12,{shiftKey:true}),wheel(12,{metaKey:true}),wheel(10,{deltaX:30}),wheel(12,{cancelable:false})];
+      wheel(12,{shiftKey:true}),wheel(12,{metaKey:true}),wheel(12,{altKey:true}),
+      wheel(10,{deltaX:30}),wheel(12,{cancelable:false})];
     bar.scrollLeft=0;
     return rows;
   })()`);
+  for(const [i,[distance,prevented]] of movement.entries()){
+    const expected=[55,-17,32][i]??0;
+    assert.ok(Math.abs(distance-expected)<1,"滚动位移 "+JSON.stringify(movement[i]));
+    assert.equal(prevented,expected!==0);
+  }
+  await checkScrollAreas(".applist",".homework .tasks",".hwFilters",".widgetSurface","dialog.flyNote","dialog.flyNote textarea");
   // Exercise the browser's generated click, not just synthetic pointer events.
   async function checkGestures(single){
     const pointer=win.webContents.debugger;
@@ -327,6 +345,7 @@ async function check(){
   assert.equal(agenda.command({op:"list"}).length,0);
   win.setContentSize(740,700);
   await delay(130);
+  await checkScrollAreas(".agLayout");
   assert.ok(await evaluate("document.querySelector('.agLayout').scrollWidth<=document.querySelector('.agLayout').clientWidth+1"));
   assert.ok(await gridOK());
   await capture("narrow-month");
@@ -338,6 +357,7 @@ async function check(){
   await evaluate("void Object.defineProperty(document,'hidden',{configurable:true,value:false})");
   await named("MAA · 明日方舟");
   await wait(element(".mBottom button"));
+  await checkScrollAreas(".mMist",".mqHistory");
   const dev=win.webContents.debugger;
   dev.attach("1.3");
   const behaviors=[];
@@ -362,16 +382,13 @@ async function check(){
     dev.detach();
     await evaluate("delete document.hidden");
   }
-  for(const [i,amount] of [55,-17,32,0,0,0,0,0].entries()){
-    assert.ok(Math.abs(movement[i][0]-amount)<1,"滚动位移 "+JSON.stringify(movement[i]));
-    assert.equal(movement[i][1],i<3);
-  }
   assert.deepEqual(behaviors,["smooth","instant"]);
   // The component library also works in a fresh profile with no live plugins.
   await named("开发者中心");
   await named("组件库");
   const phone='document.querySelector(".kitPhone").shadowRoot';
   await wait(phone+'?.querySelector("input")');
+  assert.equal(await evaluate('getComputedStyle('+phone+'.querySelector(".kitSurface")).scrollbarWidth'),"none");
   const localActions=actions.length;
   const value=async(query,next)=>evaluate(`(()=>{
     const input=${query};
@@ -431,6 +448,24 @@ async function check(){
   await click(".devGrid details summary");
   await wait("document.querySelector('.devGrid details pre')?.textContent.includes('待验证和下一步')");
   assert.equal(await evaluate("document.querySelector('.devGrid details pre').textContent"),original);
+  await checkScrollAreas(".devTabs",".devGrid textarea",".devGrid details pre");
+  // At the top of the handoff, a wheel over the text must not move the outer page.
+  const [x,y,outer]=await evaluate(`(()=>{
+    const pre=document.querySelector(".devGrid details pre");
+    pre.scrollIntoView({block:"center"});
+    const box=pre.getBoundingClientRect();
+    return [box.left+box.width/2,box.top+box.height/2,pre.closest(".devCenter").scrollTop];
+  })()`);
+  assert.ok(outer>50);
+  dev.attach("1.3");
+  try{
+    for(const deltaY of [-50,50]){
+      await dev.sendCommand("Input.dispatchMouseEvent",{type:"mouseWheel",x,y,deltaX:0,deltaY});
+      await delay(220);
+      assert.equal(await evaluate("document.querySelector('.devCenter').scrollTop"),outer);
+      assert.equal(await evaluate("document.querySelector('.devGrid details pre').scrollTop>0"),deltaY>0);
+    }
+  }finally{dev.detach();}
   await click(".devGrid section .devLine button");
   assert.equal(actions.findLast(a=>a.op==="copyText").arg,context);
   // A live list update must also reach the copyable handoff, without
@@ -566,6 +601,7 @@ async function check(){
   await click(".activityIsland > button");
   await named("小组件首页");
   assert.ok(await evaluate("!!document.querySelector('.activityIsland progress')"));
+  await checkScrollAreas(".activityIsland section");
   await named("插件管理");
   await named("停用 MAA · 明日方舟");
   await click("dialog > button:first-of-type");
@@ -577,6 +613,7 @@ async function check(){
   assert.ok(actions.some(a=>a.op==="disablePlugin"&&a.arg.mode==="now"));
   await wait("!document.querySelector('.activityIsland')");
   await named("设置");
+  await checkScrollAreas("aside");
   assert.doesNotMatch(await evaluate("document.querySelector('aside').innerText"),/AI 额度|快速启动/);
   await click("aside > button:first-of-type");
   await click(".sceneControls input");
