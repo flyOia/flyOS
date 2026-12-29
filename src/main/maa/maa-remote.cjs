@@ -162,7 +162,11 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
    }else if(Date.now()-checked>2500)probe()
    const online=refresh()
    if(type){
-     if(original!==generation||!allowed())throw denied("auth","MAA 未通过授权校验")
+     // A configuration rewrite during probe() may have retired image
+     // access without retiring this reservation. Require fresh verification.
+     const verifiedStart=type==="LinkStart"&&verify&&token&&!token.registered
+     if((token&&(owner!==token||token.revoked))||(original!==generation&&!verifiedStart)||!allowed())
+       throw denied("auth","MAA 未通过授权校验")
      if(!types.includes(type)||!online)throw Error('MAA 未连接或指令无效')
      if(type.startsWith("LinkStart")&&owner&&owner!==token)throw Error("自动队列已占用 MAA")
      if(history.some(t=>pending(t)&&(t.type===type||(type.startsWith('LinkStart')&&t.type.startsWith('LinkStart')))))throw Error('已有任务等待回执')

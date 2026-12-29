@@ -252,6 +252,52 @@ for(const mode of ["date","combined","command","script","timeout","regrant","reg
   });
 }
 
+for(const mode of ["date","revoked","expired","released","grant-busy","registered-grant-busy"]){
+  test("配置写入与远程探测或授权读取交叠 · "+mode,async t=>{
+    const h=fixture(t,true),file=path.join(h.dir,"app/config/gui.new.json");
+    const {remote,poll,ctx}=mockRemote(h,h.run("currentMaaGrant"));
+    h.run("api=>{maaRemote=api}")(remote);
+    await poll();
+    const lease=remote.reserve(),gate=Promise.withResolvers(),entered=Promise.withResolvers();
+    t.after(()=>lease.release());
+    const registered=mode==="registered-grant-busy";
+    let start;
+    if(registered)await lease.request("start");
+    else{
+      ctx.wait=()=>{entered.resolve();return gate.promise};
+      vm.runInContext('probe=async()=>{await wait();vm="ready"}',ctx);
+      start=lease.request("start",h.check);
+      await entered.promise;
+    }
+    const raw=fs.readFileSync(file,"utf8"),readFile=fs.readFileSync;
+    const busy=mode.endsWith("grant-busy")&&t.mock.method(fs,"readFileSync",(f,...args)=>{
+      if(f===h.grants)throw Object.assign(Error(),{code:"EBUSY"});
+      return readFile(f,...args);
+    });
+    fs.writeFileSync(file,raw.slice(0,-2));
+    assert.equal(h.check(),false);
+    assert.ok(h.run("registry.maa.runtimePending"));
+    if(busy)busy.mock.restore();
+    if(mode==="expired")h.run("maaWriteStarted.at-=4000");
+    if(mode==="released")lease.release();
+    if(mode==="revoked"){
+      fs.writeFileSync(h.grants,"{}");h.check();
+      fs.writeFileSync(h.grants,JSON.stringify({maa:h.digest}));
+    }
+    fs.writeFileSync(file,raw.replace("2026/12/22","2026/12/23"));
+    h.check();assert.ok(h.check());
+    gate.resolve();
+    if(registered){
+      assert.deepEqual(await poll(),[]);
+      assert.equal(await lease.request("status"),"授权失效");
+    }else if(mode==="date"||mode==="grant-busy"){
+      const id=await start;
+      assert.deepEqual(await poll(),[{id,type:"LinkStart"}]);
+    }else await assert.rejects(start,{reason:"auth"});
+    assert.deepEqual(await poll(),[]);
+  });
+}
+
 // No loopback server, real account or native application is involved.
 for(const mode of ["ready","partial","revoked","edited","reauthorized","expired","user","unclaimed","late-revoke","early-revoke","timer","late-frame","late-restored","directory","directory-expired","directory-changed"]){
   test("领取 LinkStart 时按原授权复核且不重复下发 · "+mode,async t=>{

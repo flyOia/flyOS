@@ -422,7 +422,9 @@ function publishPlugins(onlyMaa) {
     if (!enabled(next[id]) || next[id].digest !== memory[id].digest) delete memory[id];
   }
   if(!enabled(registry.maa)){
-    if(!suspended.has("maa")&&!(approvalTimer&&interruptedGrant)){
+    // A pending configuration still invalidates previously registered
+    // commands, even during a simultaneous retry of enabled.json.
+    if(!suspended.has("maa")&&(!(approvalTimer&&interruptedGrant)||next.maa?.invalid)){
       maaRemote?.revoke?.(next.maa?.runtimeTimedOut===true, next.maa?.keepReservation===true);
       maaReports?.revoke?.();
       releaseMaa();
