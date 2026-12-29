@@ -349,6 +349,12 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
         let authorized = false, paused = false;
         try { authorized = !!recheck() && digest() === approved; }
         catch { /* A failed check can only defer delivery. */ }
+        // A fresh grant may restore delivery of an already finished round.
+        // It must never admit a job on behalf of a retired queue.
+        const canResumeReport = () => {
+          try { return isCurrent() && allowed() && recheck() && isCurrent() && allowed(); }
+          catch { return false; }
+        };
         try {
           const outcome = await reports.round({...summary(row), daily:row.daily, stats:row.stats},
             authorized, ticket, async () => {
@@ -358,7 +364,7 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
               delete row.reportTicket;
               paused = !await saveResult();
               return !paused;
-            });
+            }, canResumeReport);
           if (paused) return;
           row.report = outcome;
         } catch { row.report = unknown; }

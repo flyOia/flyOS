@@ -286,3 +286,46 @@ test("相同时间戳和字节数的索引或图标替换后仍刷新预览",asy
   assert.notEqual(old.icon,fresh.icon);
   assert.equal(fresh.icon,art(1).toString("base64"));
 });
+
+for(const change of ["intact","missing","duplicate","different"]){
+  test("旧版日常准备期间恢复授权，只按原编号重建唯一图片 · "+change,{timeout:5000},async t=>{
+    const h=setup(t),row=olderDaily(h,31,true);
+    const before=fs.readFileSync(h.daily,"utf8");
+    const entered=Promise.withResolvers(),release=Promise.withResolvers();
+    const closed=[];
+    let links=0,allowed=true;
+    const reports=service(h.layout,null,{
+      authorized:()=>allowed,key:async()=>"mock",network:async()=>({}),
+      render:async rec=>{h.renders.push(rec.id);return Buffer.from("mock")},
+      publish:async()=>{
+        const i=++links;
+        if(i===1){entered.resolve();await release.promise}
+        return {url:"https://mock.invalid/"+i,close(){closed.push(i)}};
+      },
+      post:async msg=>h.posts.push(msg.image)
+    });
+    t.after(()=>reports.revoke());
+    const first=reports.resume();
+    await entered.promise;
+    allowed=false;reports.revoke();
+    if(change==="missing")fs.renameSync(h.daily,h.daily+".old");
+    if(change==="duplicate")write(h.daily,before+"\n"+before);
+    if(change==="different")write(h.daily,before.replace(" · 已完成"," · 有报错"));
+    allowed=true;
+    const recovered=reports.resume();
+    release.resolve();await Promise.all([first,recovered]);
+    const state=JSON.parse(fs.readFileSync(h.report));
+    assert.deepEqual(closed,[1]);
+    if(change!=="intact"){
+      assert.deepEqual(h.posts,[]);
+      assert.deepEqual(state.pendingRounds.map(entry=>entry.id),[row.id]);
+      assert.ok(!state.roundIds?.includes(row.id));
+      write(h.daily,before);
+      await reports.resume();
+    }
+    assert.deepEqual(h.posts,["https://mock.invalid/2"]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(h.report)).roundIds,[row.id]);
+    await h.open().resume();
+    assert.equal(h.posts.length,1);
+  });
+}

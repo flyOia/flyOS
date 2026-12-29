@@ -234,3 +234,76 @@ test("待发记录的结束时间在未来，不自动投递也不影响当前�
   await svc.round({...row,id:"normal",started:now-1000,ended:now},true);
   assert.equal(h.sent.length,1);
 });
+
+for(const mode of ["shutdown","registration","handoff","concurrent","revoked","retired","check-failed","off-on","expired","unknown"]){
+  test("授权先于战报交接恢复，保存后只核对原轮 · "+mode,{timeout:8000},async t=>{
+    const h=setup(t),blocked=Promise.withResolvers(),finishClose=Promise.withResolvers();
+    const rename=fs.renameSync;
+    let runs=0,closes=0,hits=0,posts=0,current=true,blockedCheck=false,approved="original";
+    let savedBeforePost=false;
+    h.deps.post=async()=>{
+      posts++;
+      const [row]=h.history();
+      savedBeforePost=row.report==="等待授权后发送"&&!row.reportTicket&&h.read().roundIds.includes(row.id);
+      if(mode==="unknown")throw Error("mock receipt lost");
+    };
+    const reports=h.service();
+    const options={layout:h.layout,remote:{},reports,allowed:h.deps.authorized,
+      isCurrent:()=>current,digest:()=>approved,
+      recheck(){
+        if(blockedCheck)throw Error("private-approval-error");
+        return h.deps.authorized();
+      },
+      runner:{
+        async run(_,ctx){runs++;ctx.claim();h.grant(false);return {state:"success"}},
+        async shutdown(){
+          closes++;
+          if(mode==="shutdown"){blocked.resolve();await finishClose.promise}
+          return true;
+        }
+      }};
+    const q=createQueue(options);
+    t.mock.method(fs,"renameSync",(src,dest)=>{
+      if(mode!=="shutdown"&&!hits&&(mode==="registration"?dest===h.file:
+          dest===h.queueFile&&JSON.parse(fs.readFileSync(src)).history[0]?.report==="等待授权后发送")){
+        hits++;blocked.resolve();throw lock("EBUSY");
+      }
+      return rename(src,dest);
+    });
+    const {id}=await q.submit({daily:true},{requestId:"recover-once"});
+    await blocked.promise;
+    assert.equal(posts,0);
+    if(mode==="shutdown")approved="reapproved";
+    h.grant(true);
+    const resume=reports.resume();
+    if(mode==="concurrent")await Promise.all([resume,reports.resume(),reports.resume()]);
+    if(mode==="revoked")h.grant(false);
+    if(mode==="retired")current=false;
+    if(mode==="check-failed")blockedCheck=true;
+    if(mode==="off-on")for(const value of [false,true])await reports.action({op:"auto",value});
+    if(mode==="expired"){
+      const late=Date.now()+25*3600000;
+      t.mock.method(Date,"now",()=>late);
+    }
+    finishClose.resolve();
+    await Promise.all([q.stop("drain"),resume]);
+    const cancel=["off-on","expired"].includes(mode);
+    const defer=["revoked","retired","check-failed"].includes(mode);
+    const expected=defer?"等待授权后发送":cancel?"未自动推送":mode==="unknown"?"战报未确认送达":"Bark 已接收";
+    assert.equal(hits,Number(mode!=="shutdown"));
+    assert.equal(posts,Number(!cancel&&!defer));
+    if(posts)assert.ok(savedBeforePost);
+    assert.equal(q.snapshot().history[0].report,expected);
+    assert.equal(h.history()[0].report,expected);
+    assert.equal(h.read().pendingRounds?.length||0,Number(defer));
+    // Only a later, valid recovery may release a deferred report. A lost
+    // reply or an earlier notification preference is never a new delivery.
+    h.grant(true);blockedCheck=false;
+    const fresh=h.service(),reboot=createQueue({...options,reports:fresh,isCurrent:()=>true});
+    await fresh.resume();await fresh.resume();reboot.syncReports();
+    assert.deepEqual([runs,closes,posts],[1,1,Number(!cancel)]);
+    assert.equal(reboot.snapshot().history[0].id,id);
+    assert.equal(reboot.snapshot().history[0].report,defer?"Bark 已接收":expected);
+    await assert.rejects(reboot.submit({daily:true},{requestId:"recover-once"}),/重复/);
+  });
+}
