@@ -354,6 +354,7 @@ function readInstalled(dir){
   const key=p.resolve(dir).toLowerCase(),cached=appCache.get(key);
   if(cached && Date.now()-cached.at<30000)return cached.plugin;
   const plugin=plugins.read(dir,{maaPolicy:key===maaKey?baseline?.maaPolicy:undefined,
+    maaParts:key===maaKey?baseline?.parts:undefined,
     verifyOnline:key===maaKey&&!!allowed.maa&&!sandbox&&!test&&!quitting&&!paused.has("maa")});
   if(plugin.layered)appCache.set(key,{plugin,at:Date.now()});
   else appCache.delete(key);
@@ -422,7 +423,7 @@ function publishPlugins(onlyMaa) {
   }
   if(!enabled(registry.maa)){
     if(!suspended.has("maa")&&!(approvalTimer&&interruptedGrant)){
-      maaRemote?.revoke?.(next.maa?.runtimeTimedOut===true);
+      maaRemote?.revoke?.(next.maa?.runtimeTimedOut===true, next.maa?.keepReservation===true);
       maaReports?.revoke?.();
       releaseMaa();
     }
