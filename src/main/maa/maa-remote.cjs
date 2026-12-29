@@ -162,7 +162,11 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
    }else if(Date.now()-checked>2500)probe()
    const online=refresh()
    if(type){
-     if(original!==generation||!allowed())throw denied("auth","MAA 未通过授权校验")
+     // A configuration rewrite during probe() may have retired image
+     // access without retiring this reservation. Require fresh verification.
+     const verifiedStart=type==="LinkStart"&&verify&&token&&!token.registered
+     if((token&&(owner!==token||token.revoked))||(original!==generation&&!verifiedStart)||!allowed())
+       throw denied("auth","MAA 未通过授权校验")
      if(!types.includes(type)||!online)throw Error('MAA 未连接或指令无效')
      if(type.startsWith("LinkStart")&&owner&&owner!==token)throw Error("自动队列已占用 MAA")
      if(history.some(t=>pending(t)&&(t.type===type||(type.startsWith('LinkStart')&&t.type.startsWith('LinkStart')))))throw Error('已有任务等待回执')
@@ -174,9 +178,12 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
    return {vm:Date.now()-checked>10000?"checking":vm,online,error,history,captured,imageId,image:known===imageId?undefined:image}
  }
 
- api.revoke=(timedOut=false)=>{
+ api.revoke=(timedOut=false,keepReservation=false)=>{
    // A fresh grant cannot adopt a pending command or an earlier image.
    // Keep tracking results of tasks that were already dispatched.
+   // Only an unsubmitted queue reservation can survive a verified
+   // temporary config write. Prior revocation is final for this owner.
+   if(owner&&(!keepReservation||timedOut||owner.registered))owner.revoked=true
    generation++
    image='';imageId='';captured=0
    for(const t of history){
@@ -194,13 +201,12 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
    if(!allowed())throw denied('auth','MAA 插件不可用')
    if(error)throw denied('remote',error)
    if(owner||running())throw Error("已有 MAA 任务正在执行")
-   const original=generation
    const token=owner={check:captureGrant()}
    let task
    return {
      async request(op,verify){
        if(owner!==token)throw Error("任务已释放")
-       if(original!==generation&&op!=="status")throw denied("auth","MAA 授权已变化")
+       if(token.revoked&&op!=="status")throw denied("auth","MAA 授权已变化")
        const online=refresh()
        if(op==="online")return online
        if(op==="heartbeat"){
@@ -210,6 +216,7 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
        }
        if(op==="start"&&!task){
          task=await api({type:"LinkStart"},token,verify)
+         token.registered=true
          return task.id
        }
        if(op==="status"&&task)return task.state

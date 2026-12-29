@@ -54,18 +54,22 @@ function review(read, {grant, baseline, wait, busy, version, paused = false, now
   } catch (error) {
     const data = policy.isRuntimePending(error);
     const matching = data && grant && error.protectedDigest === grant;
-    const knownConfig = policy.isConfigPending(error) && grant &&
-      baseline?.digest === grant && Object.hasOwn(baseline.parts,error.relative);
+    const config = policy.isConfigPending(error);
+    const knownConfig = config && grant && baseline?.digest === grant &&
+      Object.hasOwn(baseline.parts,error.relative) &&
+      (error.protectedDigest===undefined || error.protectedDigest===grant);
     const scan = error instanceof policy.ScanError;
     if (!paused && (matching || knownConfig)) {
       const time = now();
       if (wait?.grant !== grant) wait = {at:time, busy, grant, reason:describe(error)};
-      if (scan && !wait.directory) wait={...wait,directory:describe(error)};
+      const directory=scan?error:error.directory;
+      if (directory instanceof policy.ScanError && !wait.directory) wait={...wait,directory:describe(directory)};
       const left = waitLimit - (time - wait.at);
       if (wait.expired || left<=0) return timeout();
       return {wait, retry:Math.min(300,left), plugin:{
         ...blocked, version:version || "复核中", runtimePending:true, invalid:!!knownConfig,
         verifyingItems:!!(matching&&error.online),
+        keepReservation:!!knownConfig && error.protectedDigest===grant,
         ...(wait.directory && {problem:"MAA · "+wait.directory+"，等待复核，保留原授权代次"}),
       }};
     }
@@ -75,7 +79,7 @@ function review(read, {grant, baseline, wait, busy, version, paused = false, now
       const problem="MAA · "+describe(error)+"，"+cause;
       return {wait:null,plugin:{...blocked,version:"未通过校验",invalid:true,problem}};
     }
-    const problem = data && error.parts && grant && !matching && !paused
+    const problem = (data||config) && error.parts && grant && !matching && !paused
       ? reason({digest:error.protectedDigest,parts:error.parts},grant,baseline)
       : "MAA · " + describe(error);
     return {wait:null, plugin:{...blocked, version:"未通过校验", invalid:true, problem}};

@@ -6,7 +6,7 @@ const {read} = require("../src/main/plugins.cjs");
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
 const frame = "app/debug/oper/2026.12.23-12.12.16.357_raw.png";
 
-function fixture(t) {
+function fixture(t,withConfig=false) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "flyos-recheck-"));
   t.after(() => fs.rmSync(home, {recursive:true, force:true}));
   const root = path.join(home, "plugins"), dir = path.join(root,"maa");
@@ -14,6 +14,13 @@ function fixture(t) {
   fs.mkdirSync(path.dirname(file), {recursive:true});
   for (const key of ["manifest.json","worker.py","open.py","daily.py"])
     fs.copyFileSync(path.resolve(__dirname,"../packages/maa",key), path.join(dir,key));
+  if(withConfig){
+    fs.mkdirSync(path.join(dir,"app/config"));
+    fs.writeFileSync(path.join(dir,"app/config/gui.new.json"),JSON.stringify({
+      Current:"Default",Gui:{},Configurations:{Default:{Command:"original",
+        TaskQueue:[{$type:"MallTask",TaskType:"Mall",VisitFriendsLastTime:"2026/12/22 00:00:00"}]}}
+    }));
+  }
   const {digest, parts} = read(dir);
   fs.writeFileSync(grants, JSON.stringify({maa:digest}));
   fs.writeFileSync(path.join(home,"maa-authorized-files.json"),JSON.stringify({digest,parts}));
@@ -168,28 +175,134 @@ test("下发前不复用启动中的旧探测，重新确认 ADB 后才登记一
   lease.release();
 });
 
+function mockRemote(h,allowed){
+  const file=path.resolve(__dirname,"../src/main/maa/maa-remote.cjs"),load=createRequire(file);
+  let handler;
+  const ctx=vm.createContext({module:{exports:{}},Buffer,process:{env:{ProgramFiles:h.home}},
+    require:key=>key==="node:http"?{createServer:fn=>{handler=fn;return {on(){},listen(){}}}}:
+      key==="./maa-records.cjs"?{begin:()=>null}:load(key)});
+  vm.runInContext(fs.readFileSync(file,"utf8")+'\nprobe=async()=>{vm="ready"}',ctx);
+  const settings={user:"test",device:"demo",port:0};
+  const remote=ctx.module.exports(settings,allowed,h.run("captureMaaGrant"));
+  async function poll(){
+    const req=Object.assign(require("node:stream").Readable.from([Buffer.from(JSON.stringify(settings))]),
+      {method:"POST",url:"/maa/getTask",headers:{}});
+    let reply;
+    await handler(req,{writeHead(){},end:s=>{reply=JSON.parse(s)}});
+    return reply.tasks;
+  }
+  return {remote,poll,ctx};
+}
+
+// Keep the real remote reservation from before ADB becomes ready. A short
+// config rewrite must not grant access, nor cancel a still-valid reservation.
+for(const mode of ["date","combined","command","script","timeout","regrant","registered"]){
+  test("启动期间配置短写后核对原远程请求 · "+mode,async t=>{
+    const h=fixture(t,true),cfg=path.join(h.dir,"app/config/gui.new.json");
+    const {remote,poll}=mockRemote(h,h.run("currentMaaGrant"));
+    h.run("api=>{maaRemote=api}")(remote);
+    await poll();
+    const lease=remote.reserve(),original=fs.readFileSync(cfg,"utf8"),script=path.join(h.dir,"worker.py");
+    t.after(()=>lease.release());
+    if(mode==="registered")await lease.request("start");
+    let release;
+    if(mode==="combined"){
+      const dir=path.join(h.dir,"app","session"),list=fs.readdirSync;
+      fs.mkdirSync(dir);
+      const lock=t.mock.method(fs,"readdirSync",(p,...args)=>{
+        if(p===dir)throw Object.assign(Error("busy"),{code:"EBUSY"});
+        return list(p,...args);
+      });
+      assert.equal(h.check(),false);
+      release=()=>lock.mock.restore();
+    }
+    fs.writeFileSync(cfg,original.slice(0,-2));
+    assert.equal(h.check(),false);
+    assert.ok(h.run("registry.maa.runtimePending&&!currentMaaGrant()&&!registry.maa.digest"));
+    assert.deepEqual(await poll(),[]);
+    assert.throws(()=>remote.reserve(),/不可用/);
+    if(mode!=="registered")await assert.rejects(lease.request("start",h.check),{reason:"auth"});
+    if(mode==="script"){
+      const before=fs.readFileSync(script);
+      fs.appendFileSync(script,"# protected change");
+      assert.equal(h.check(),false);
+      assert.ok(!h.run("registry.maa.runtimePending"));
+      fs.writeFileSync(script,before);
+    }
+    if(mode==="regrant"){
+      fs.writeFileSync(h.grants,"{}");h.check();
+      fs.writeFileSync(h.grants,JSON.stringify({maa:h.digest}));
+    }
+    if(mode==="timeout")h.run("maaWriteStarted.at-=4000");
+    release?.();
+    fs.writeFileSync(cfg,mode==="command"?original.replace("original","edited"):original.replace("2026/12/22","2026/12/23"));
+    const ok=h.check();
+    if(mode==="timeout"||mode==="command"){
+      assert.equal(ok,false);
+      fs.writeFileSync(cfg,original);assert.ok(h.check());
+    }else assert.ok(ok);
+    if(mode==="date"||mode==="combined"){
+      assert.ok(await lease.request("online"));
+      const id=await lease.request("start",h.check);
+      assert.deepEqual(await poll(),[{id,type:"LinkStart"}]);
+    }else if(mode==="registered"){
+      assert.equal(await lease.request("status"),"授权失效");
+    }else await assert.rejects(lease.request("online"),{reason:"auth"});
+    assert.deepEqual(await poll(),[]);
+  });
+}
+
+for(const mode of ["date","revoked","expired","released","grant-busy","registered-grant-busy"]){
+  test("配置写入与远程探测或授权读取交叠 · "+mode,async t=>{
+    const h=fixture(t,true),file=path.join(h.dir,"app/config/gui.new.json");
+    const {remote,poll,ctx}=mockRemote(h,h.run("currentMaaGrant"));
+    h.run("api=>{maaRemote=api}")(remote);
+    await poll();
+    const lease=remote.reserve(),gate=Promise.withResolvers(),entered=Promise.withResolvers();
+    t.after(()=>lease.release());
+    const registered=mode==="registered-grant-busy";
+    let start;
+    if(registered)await lease.request("start");
+    else{
+      ctx.wait=()=>{entered.resolve();return gate.promise};
+      vm.runInContext('probe=async()=>{await wait();vm="ready"}',ctx);
+      start=lease.request("start",h.check);
+      await entered.promise;
+    }
+    const raw=fs.readFileSync(file,"utf8"),readFile=fs.readFileSync;
+    const busy=mode.endsWith("grant-busy")&&t.mock.method(fs,"readFileSync",(f,...args)=>{
+      if(f===h.grants)throw Object.assign(Error(),{code:"EBUSY"});
+      return readFile(f,...args);
+    });
+    fs.writeFileSync(file,raw.slice(0,-2));
+    assert.equal(h.check(),false);
+    assert.ok(h.run("registry.maa.runtimePending"));
+    if(busy)busy.mock.restore();
+    if(mode==="expired")h.run("maaWriteStarted.at-=4000");
+    if(mode==="released")lease.release();
+    if(mode==="revoked"){
+      fs.writeFileSync(h.grants,"{}");h.check();
+      fs.writeFileSync(h.grants,JSON.stringify({maa:h.digest}));
+    }
+    fs.writeFileSync(file,raw.replace("2026/12/22","2026/12/23"));
+    h.check();assert.ok(h.check());
+    gate.resolve();
+    if(registered){
+      assert.deepEqual(await poll(),[]);
+      assert.equal(await lease.request("status"),"授权失效");
+    }else if(mode==="date"||mode==="grant-busy"){
+      const id=await start;
+      assert.deepEqual(await poll(),[{id,type:"LinkStart"}]);
+    }else await assert.rejects(start,{reason:"auth"});
+    assert.deepEqual(await poll(),[]);
+  });
+}
+
 // No loopback server, real account or native application is involved.
 for(const mode of ["ready","partial","revoked","edited","reauthorized","expired","user","unclaimed","late-revoke","early-revoke","timer","late-frame","late-restored","directory","directory-expired","directory-changed"]){
   test("领取 LinkStart 时按原授权复核且不重复下发 · "+mode,async t=>{
     const h=fixture(t);
-    const file=path.resolve(__dirname,"../src/main/maa/maa-remote.cjs"), load=createRequire(file);
-    let handler;
-    const server={on(){},listen(){}};
-    const ctx=vm.createContext({
-      module:{exports:{}},Buffer,process:{env:{ProgramFiles:h.home}},
-      require:key=>key==="node:http"?{createServer:fn=>{handler=fn;return server}}:
-        key==="./maa-records.cjs"?{begin:()=>null}:load(key),
-    });
-    vm.runInContext(fs.readFileSync(file,"utf8")+'\nprobe=async()=>{vm="ready"}',ctx);
-    const settings={user:"test",device:"demo",port:0};
-    const remote=ctx.module.exports(settings,h.run("()=>enabled(registry.maa)"),h.run("captureMaaGrant"));
-    async function poll(){
-      const req=Object.assign(require("node:stream").Readable.from([Buffer.from(JSON.stringify(settings))]),
-        {method:"POST",url:"/maa/getTask",headers:{}});
-      let reply;
-      await handler(req,{writeHead(){},end:s=>{reply=JSON.parse(s)}});
-      return reply.tasks;
-    }
+    const {remote,poll,ctx}=mockRemote(h,h.run("()=>enabled(registry.maa)"));
     await poll();
     const lease=remote.reserve(), id=await lease.request("start");
     if(mode==="user")await lease.request("stop");

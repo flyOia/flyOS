@@ -105,7 +105,18 @@ function digestFiles(dir,scan,manifest,maaPolicy,options){
   }
   function validateState(f,rel,rule,st) {
     try{return policy.validate(f,rel,rule,st)}
-    catch(error){pending(error);return null}
+    catch(error){
+      if(policy.isConfigPending(error)){
+        // The approved projection is only for comparing the rest of a
+        // partial scan. The scan must throw, never cache or return a plugin.
+        const prior=options.maaParts?.[rel];
+        if(!Object.hasOwn(options.maaParts||{},rel)||typeof prior!=="string"||!/^[a-f0-9]{64}$/.test(prior))throw error;
+        unfinished=error;
+        error.directory=scan.interrupted;
+        return Buffer.from(prior,"hex");
+      }
+      pending(error);return null;
+    }
   }
   const entries=[];
   for(const k of all){
