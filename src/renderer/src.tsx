@@ -119,6 +119,7 @@ function Desk({ boot }) {
   const [wallet,setWallet]=useState<any>(null);
   const [refreshNo,refreshWallet]=useState(0);
   const lastRefreshNo=useRef(0);
+  const [walletEpoch,resetWallet]=useState(0);
   const queryWallet=ai?.active && plugins.some(p=>p.id==="deepseek"&&p.active)
     && (quotaCfg.visible||mobileEnabled) && !quotaCfg.manual && !quotaCfg.hidden.includes("deepseek");
   useEffect(()=>{
@@ -129,7 +130,7 @@ function Desk({ boot }) {
     lastRefreshNo.current=refreshNo;
     const timer=setInterval(read,quotaCfg.interval*1000);
     return ()=>{alive=false;clearInterval(timer)};
-  },[queryWallet,quotaCfg.interval,refreshNo]);
+  },[queryWallet,quotaCfg.interval,refreshNo,walletEpoch]);
   const quotaSamples=React.useMemo(()=>({...samples,wallet}),[samples,wallet]);
   useMobileQuota(quotaCfg,plugins,quotaSamples,now);
   useEffect(()=>{call("quotaInterval",ai?.active ? quotaCfg.interval : 90)},[ai?.active,quotaCfg.interval]);
@@ -427,6 +428,7 @@ function Desk({ boot }) {
     window.addEventListener("unhandledrejection", error);
     bridge.on((e) => {
       if(e.widgetHome)navigate(false);
+      if(e.walletInvalidated){setWallet(null);resetWallet(n=>n+1)}
       if(e.walletRead)setWallet(e.walletRead);
       if (e.quick)shortcutHandler.current(e.quick);
       if (e.tasks)setTasks(e.tasks);

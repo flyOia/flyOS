@@ -143,6 +143,11 @@ async function check(){
   await walletRead("¥");
   win.webContents.send("event",{walletRead:{balance:50,currency:"USD",time:Date.now()}});
   await walletRead("$");
+  const reads = actions.filter(a=>a.op==="wallet").length;
+  win.webContents.send("event",{walletInvalidated:true});
+  await walletRead("¥");
+  assert.ok(actions.filter(a=>a.op==="wallet").length>reads);
+  assert.equal(actions.findLast(a=>a.op==="wallet").arg.background,true);
   const homeLayout=()=>evaluate(`[".banner",".darktop",".darkweek",".duo",".aiPanel",".darkbottom",".launchColumn"].map(css=>{
     const r=document.querySelector(css).getBoundingClientRect();return [r.x,r.y,r.width,r.height].map(Math.round);
   })`);

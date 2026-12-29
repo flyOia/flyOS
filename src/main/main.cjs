@@ -168,11 +168,13 @@ const approved=a=>!!(approvalState==="ready" && a?.digest && !a.invalid && (allo
   (a.id==="ai-quota" && a.digest===pins["ai-quota"]?.digest && allowed[a.id]===undefined)));
 const walletIds=["ai-quota","deepseek"];
 let walletJob, walletSnapshot;
+// A completed reading must not outlive the same pair of grants as its request.
+const walletScope=()=>JSON.stringify(walletIds.map(id=>[registry[id]?.digest,allowed[id]]));
 function walletAuthorized(job) {
   if (quitting || !walletIds.every(id=>enabled(registry[id]))) return false;
-  if (job && (job!==walletJob || job.controller.signal.aborted ||
-    walletIds.some(id=>job.digests[id]!==registry[id].digest))) return false;
-  return true;
+  const scope=walletScope();
+  if (walletSnapshot && walletSnapshot.scope!==scope) return false;
+  return !job || (job===walletJob && !job.controller.signal.aborted && job.scope===scope);
 }
 function checkWalletGrants(job) {
   if (!walletAuthorized(job)) return false;
@@ -188,7 +190,10 @@ function revokeWallet() {
   walletJob?.controller.abort();
   walletJob=undefined;
   walletSnapshot=undefined;
-  if (!quitting) mobile.changed("ai-quota");
+  if (!quitting) {
+    mobile.changed("ai-quota");
+    send({walletInvalidated:true});
+  }
 }
 function readWallet(manual,notify=false) {
   const unavailable={error:"请先启用 AI 额度和 DeepSeek 插件"};
@@ -199,8 +204,7 @@ function readWallet(manual,notify=false) {
     if (notify) walletJob.notify=true;
     return walletJob.result;
   }
-  const job={controller:new AbortController(),notify,
-    digests:Object.fromEntries(walletIds.map(id=>[id,registry[id].digest]))};
+  const job={controller:new AbortController(),notify,scope:walletScope()};
   if (manual) markManual(job);
   walletJob=job;
   job.result=Promise.resolve().then(async()=>{
@@ -218,8 +222,8 @@ function readWallet(manual,notify=false) {
       }
     } catch { value={error:"余额记录失败"}; }
     if (!checkWalletGrants(job)) return unavailable;
-    walletSnapshot=value.error ? {at:walletSnapshot?.at,failed:true} :
-      {value:value.balance,unit:value.currency==="USD"?"$":"¥",at:value.time,failed:false};
+    walletSnapshot=value.error ? {scope:job.scope,at:walletSnapshot?.at,failed:true} :
+      {scope:job.scope,value:value.balance,unit:value.currency==="USD"?"$":"¥",at:value.time,failed:false};
     if (job.notify) send({walletRead:value});
     return value;
   }).finally(()=>{
@@ -544,6 +548,11 @@ function runtimeReview(a) {
   const history=maaAudit.history().slice(0,5).map(({at,reason,busy})=>({at,reason,busy}));
   return {selection,rules:maaState.rules,history};
 }
+const quotaSource=a=>a.widgets?.some(w=>w.key==="weekly"&&w.template==="progress");
+function publishSampleState(a) {
+  mobile.changed(a.id);
+  if (a.id!=="ai-quota" && quotaSource(a)) mobile.changed("ai-quota");
+}
 function list() {
   return Object.values(registry).map((a) => ({
     id: a.id,
@@ -556,7 +565,7 @@ function list() {
     service:enabled(a)?services?.state(a):undefined,
     defaultShortcut:!!a.meta?.defaultShortcut,
     aiQuota:a.id==="ai-quota" && fixtures.compatible(pins,a),
-    quotaSource:a.widgets.some(w=>w.key==="weekly"&&w.template==="progress"),
+    quotaSource:quotaSource(a),
     audio: a.id==="soundswitch" && trustedAudio(),
     network: a.id==="flclash" && fixtures.compatible(pins,a),
     sidebar: a.id === "charger-monitor" && hasCharger(),
@@ -585,7 +594,7 @@ function beginSample(a, manual = false) {
     controller:globalThis.AbortController ? new AbortController() : null };
   if(manual)markManual(job);
   pending.set(a.id, job);
-  mobile.changed(a.id);
+  publishSampleState(a);
   return job;
 }
 function endSample(a, job) {
@@ -596,8 +605,7 @@ function endSample(a, job) {
   pending.delete(a.id);
   if(job.controller?.signal.aborted){
     // A failed disable can leave this grant enabled. Clear the phone spinner too.
-    mobile.changed(a.id);
-    if(a.id==="codex"||a.id==="deepseek")mobile.changed("ai-quota");
+    publishSampleState(a);
     return false;
   }
   return enabled(registry[a.id]) && registry[a.id].digest === job.digest;
@@ -613,8 +621,7 @@ function recordSample(a, data, refreshFailed, ms) {
     next.lastSuccess = cached.refreshFailed || cached.data?.error || cached.missingSnapshot ? cached.lastSuccess : cached;
   memory[a.id] = next;
   send({ sample: a.id, data });
-  mobile.changed(a.id);
-  if(a.id==="codex"||a.id==="deepseek")mobile.changed("ai-quota");
+  publishSampleState(a);
 }
 function interval(a){
   if(a.id==="charger-monitor"&&hasCharger())return 30;

@@ -1901,3 +1901,62 @@ test("同一插件同时读取余额和周额度时，立即停用向两条读�
   assert.ok(signals.every(s=>s.aborted));
   assert.equal((await h.ctx.action("activity")).length,0);
 });
+
+test("已完成的余额快照也按两项授权隔离，新版本首次失败没有旧时间",async t=>{
+  let ok=true;
+  const sample=async()=>ok?{currency:"CNY",balance:51,time:Date.now()}:{error:"mock"};
+  sample.record=(_,data)=>data;
+  const h=host(t,{id:"ai-quota",balance:sample});
+  const quota=()=>h.run('business.read("ai-quota",key=>({digest:registry[key].digest}))');
+  await h.ctx.action("mobileQuota",[{id:"deepseek",unit:"¥"}]);
+  await h.ctx.action("wallet");
+  assert.equal(quota().data.values[0],51);
+  assert.ok(quota().time);
+  const dir=path.join(h.layout.plugins,"deepseek");
+  const previous=read(dir);
+  const manifest=JSON.parse(fs.readFileSync(path.join(dir,"manifest.json")));
+  write(dir,"manifest.json",{...manifest,version:"2.0.1"});
+  const next=read(dir);
+  assert.notEqual(next.digest,previous.digest);
+  write(h.layout.system,"enabled.json",{"ai-quota":h.old.digest,deepseek:next.digest});
+  await h.ctx.action("retryApprovals");
+  assert.equal(h.run("enabled(registry.deepseek)"),true);
+  assert.equal(quota().data.values[0],null);
+  assert.equal(quota().time,null);
+  ok=false;
+  assert.ok((await h.ctx.action("wallet")).error);
+  assert.equal(quota().time,null);
+  assert.equal(quota().data.failures[0],true);
+});
+
+for(const stop of [false,true]){
+  test("自定义周额度来源结束后手机退出刷新 · "+(stop?"停用保存失败":"完成"),{timeout:5000},async t=>{
+    const id="weekly-test",gate=Promise.withResolvers();
+    const h=host(t,{id:"ai-quota",sample:()=>gate.promise});
+    const dir=path.join(h.layout.plugins,id);
+    write(dir,"manifest.json",{apiVersion:1,id,name:"模拟周额度",version:"1.0",
+      widgets:[{id:"weekly",template:"progress",size:"4x1"}]});
+    write(h.layout.system,"enabled.json",{"ai-quota":h.old.digest,[id]:read(dir).digest});
+    h.run("readApprovals();scan()");
+    assert.ok(h.run('list().find(p=>p.id==="weekly-test").quotaSource'));
+    await h.ctx.action("mobileQuota",[{id,value:0}]);
+    const states=[];
+    t.mock.method(h.run("mobile"),"changed",key=>{
+      if(key==="ai-quota")states.push(h.run('business.read("ai-quota",k=>({digest:registry[k].digest,refreshing:pending.has(k)})).refreshing'));
+    });
+    h.run('business.refreshSources("ai-quota")');
+    const job=h.run('pending.get("weekly-test")');
+    assert.ok(job.manual);
+    const rename=fs.renameSync;
+    t.mock.method(fs,"renameSync",(from,to)=>{
+      if(to===path.join(h.layout.system,"enabled.json"))throw Error("mock blocked permissions");
+      return rename(from,to);
+    });
+    const pending=stop?h.ctx.action("disablePlugin",{id,mode:"now"}):job.done;
+    gate.resolve({widgets:{weekly:{value:0}}});
+    if(stop)await assert.rejects(pending,/mock blocked/);
+    else await pending;
+    assert.equal(h.run('enabled(registry["weekly-test"])'),true);
+    assert.deepEqual(states,[true,false]);
+  });
+}
