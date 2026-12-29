@@ -164,7 +164,7 @@ export function PluginCenter({
           <div className="pluginOptions">
             {target.id===":quick"?quickSettings:<>
               {!target.active&&!target.approvalUnavailable&&!target.nativeMismatch&&<div className="pluginBlank"><Power/>
-                <strong>{target.runtimePending?"正在等待运行数据写入完成":target.updating?"正在验证版本":target.invalid?"请先修复校验错误":"启用插件后可使用相关功能"}</strong>
+                <strong>{target.runtimePending?"正在复核插件目录和运行文件":target.updating?"正在验证版本":target.invalid?"请先修复校验错误":"启用插件后可使用相关功能"}</strong>
                 <small>{target.runtimePending||target.updating?"复核完成前暂停业务操作。":"请先核实来源。插件脚本可能访问当前账户的文件和网络。"}</small>
               </div>}
               {target.id==="codex"&&<CodexPreferences active={target.active} info={info}/>}

@@ -9,21 +9,30 @@ const LIMITS = Object.freeze({ files:100000, bytes:5*1024**3, inline:5*1024**2 }
 const policy=require("./maa/maa-state.cjs");
 const fileCache=new Map();
 const block=Buffer.allocUnsafe(256*1024);
-function files(dir, prefix = "", list = [], strict=false) {
+function files(dir, prefix, scan, strict) {
   if(!prefix && fs.lstatSync(dir).isSymbolicLink())throw Error("插件根目录不能是链接");
-  for(const e of fs.readdirSync(dir,{withFileTypes:true}).sort((a,b)=>strict ? (a.name<b.name?-1:a.name>b.name?1:0) : a.name.localeCompare(b.name))){
+  let children;
+  try { children=fs.readdirSync(dir,{withFileTypes:true}); }
+  catch (error) {
+    if(!strict)throw error;
+    const failure=new policy.ScanError("readdir",prefix.split(p.sep).join("/"),error.code);
+    if(!failure.retryable)throw failure;
+    // Finish checking visible files, but never return a plugin from this scan.
+    scan.interrupted ??= failure;
+    return;
+  }
+  for(const e of children.sort((a,b)=>strict ? (a.name<b.name?-1:a.name>b.name?1:0) : a.name.localeCompare(b.name))){
     if(e.isSymbolicLink())throw Error(p.join(prefix,e.name)+" · 不允许链接文件");
     if(strict && /[. ]$|[:\x00-\x1f]/.test(e.name))throw Error("路径不明确");
     if(!strict && ["__pycache__",".git"].includes(e.name))continue;
     // Preserve packaged dependencies inside an application.
     if(!strict && ["node_modules",".venv"].includes(e.name) && prefix.split(p.sep)[0]!=="app")continue;
     const key=p.join(prefix,e.name);
-    if(e.isDirectory())files(p.join(dir,e.name),key,list,strict);
-    else if(e.isFile())list.push(key);
+    if(e.isDirectory())files(p.join(dir,e.name),key,scan,strict);
+    else if(e.isFile())scan.files.push(key);
     else throw Error("不支持特殊文件");
-    if(list.length>LIMITS.files)throw Error("插件文件超过 100000 个");
+    if(scan.files.length>LIMITS.files)throw Error("插件文件超过 100000 个");
   }
-  return list;
 }
 function fingerprint(st){
   return [st.dev,st.ino,st.size,st.mtimeNs,st.ctimeNs].join("/");
@@ -46,7 +55,8 @@ function inline(f,encoding){
   if(fs.lstatSync(f).size>LIMITS.inline)throw Error("清单、图标或内嵌 HTML 单项不能超过 5 MiB");
   return fs.readFileSync(f,encoding);
 }
-function digestFiles(dir,all,manifest,maaPolicy,options){
+function digestFiles(dir,scan,manifest,maaPolicy,options){
+  const all=scan.files;
   const itemFiles=maaPolicy?require("./maa/maa-items.cjs"):null;
   const items=maaPolicy?.resources?itemFiles:null;
   const pins=items&&options.maaPolicy?.pins;
@@ -84,7 +94,7 @@ function digestFiles(dir,all,manifest,maaPolicy,options){
       native.update(hash().update(JSON.stringify(contract)).digest());
     }else native.update(digest);
   }
-  let size=0, unfinished;
+  let size=0, unfinished=scan.interrupted;
   // A partial package never enters the cache. Continue hashing protected
   // files so a changed script takes precedence over a busy runtime file.
   function pending(error) {
@@ -235,10 +245,12 @@ function read(dir,options={}) {
   if(strict){
     try{m=policy.parse(fs.readFileSync(fileName)).root;if(m.id!=="maa")throw Error()}catch{throw Error("manifest.json · ID 或 JSON 存在歧义")}
   }
-  const all=files(dir,"",[],strict),index=new Set(all);
+  const scan={files:[]};
+  files(dir,"",scan,strict);
+  const all=scan.files,index=new Set(all);
   if(!index.has("manifest.json"))throw Error("缺少 manifest.json");
   const maaPolicy=strict?policy.publicChoice(options.maaPolicy):undefined;
-  const {digest,nativeDigest,size,layered,ignored,parts,mobileHashes}=digestFiles(dir,all,m,maaPolicy,options);
+  const {digest,nativeDigest,size,layered,ignored,parts,mobileHashes}=digestFiles(dir,scan,m,maaPolicy,options);
   if(raw!==inline(p.join(dir,"manifest.json"),"utf8"))throw Error("插件清单正在更新");
   const file = (k) => {
     if (typeof k !== "string" || p.isAbsolute(k) || /[:\x00]/.test(k) || (strict && (k.includes("\\") || k.split("/").some(v=>!v||v==="."||v==="..") || policy.kind(k) || (maaPolicy?.resources&&require("./maa/maa-items.cjs").eligible(k)))) || !index.has(p.normalize(k)) || ignored.has(p.normalize(k)) || k.split(/[\\/]/).includes(".."))

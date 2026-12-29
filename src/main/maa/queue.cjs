@@ -427,10 +427,10 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
           if (!pending()) {
             // The host's earlier deadline may have invalidated this grant
             // before our delay elapsed. Preserve the cause, never retry it.
-            timedOut = runtimeTimedOut(approved);
+            timedOut = runtimeTimedOut(approved,job.generation);
             return false;
           }
-          progress(pendingApproval() ? "等待重新读取插件授权" : "等待 MAA 运行文件完成写入");
+          progress(pendingApproval() ? "等待重新读取插件授权" : "等待 MAA 目录和运行文件复核");
           const remaining = deadline - performance.now();
           if (remaining <= 0) break;
           try { await delay(Math.min(ms, remaining), undefined, { signal }); }
@@ -438,7 +438,7 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
           if (performance.now() > deadline) break;
           if (verified()) { progress(previous); return true; }
         }
-        timedOut = !!pending() || runtimeTimedOut(approved);
+        timedOut = !!pending() || runtimeTimedOut(approved,job.generation);
         return false;
       }
       try {
@@ -497,7 +497,7 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
           row.detail = "执行器异常，请核对电脑端记录";
         }
       }
-      if (timedOut) row.detail = "MAA 运行文件复核超时，本轮未下发";
+      if (timedOut) row.detail = "MAA 文件复核超时，本轮未下发，请查看授权记录";
       row.ended = Date.now();
       if(stage&&(row.status===states.failed||row.status===states.unknown)) {
         const elapsed = Math.max(0,Math.floor((row.ended-row.started)/1000));
