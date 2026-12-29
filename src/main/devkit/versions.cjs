@@ -376,11 +376,8 @@ function createVersions({layout, root, busy, pause, resume, activate, enabled, c
       checkPendingChange();
       if(busy(id))state(id,"waiting","等待受影响的任务及队列结束，确认仅对当前版本有效。");
       while(busy(id)){
-        // MAA itself also requires its runtime and history to be readable.
-        if(id==="maa"){
-          const issue=queueProblem();
-          if(issue)throw Error(issue);
-        }
+        // A manual retry retains the previous error until its write commits.
+        // Check the full MAA history only after the queue is idle below.
         try{await sleep(delay,undefined,{signal:controller.signal})}
         catch(error){if(!controller.signal.aborted)throw error}
         checkPendingChange();

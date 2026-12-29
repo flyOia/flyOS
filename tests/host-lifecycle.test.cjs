@@ -746,6 +746,66 @@ for(const [id,mode] of [
   });
 }
 
+test("人工重试仍在写入时，MAA 更新等待保存和收尾完成",{timeout:9000},async t=>{
+  const h=host(t,{prepare({src}){fs.appendFileSync(path.join(src,"worker.py"),"\n# verified build");}});
+  const file=path.join(h.layout.data("maa"),"maa-queue.json");
+  let failures=0,runs=0,closed=0;
+  const rename=fs.renameSync;
+  t.mock.method(fs,"renameSync",(from,to)=>{
+    if(to===file&&failures<3&&JSON.parse(fs.readFileSync(from)).history.length){
+      failures++;
+      throw Object.assign(Error("mock"),{code:failures===1?"ENOSPC":"EBUSY"});
+    }
+    return rename(from,to);
+  });
+  const q=createQueue({layout:h.layout,allowed:()=>true,remote:{},runner:{
+    async run(_,{claim}){runs++;claim();return {state:"success"}},
+    async shutdown(){closed++;return true}
+  }});
+  h.run("q=>{maaQueue=q}")(q);
+  const {id}=await q.submit({daily:true},{requestId:"retry-once"});
+  await q.stop("drain");q.resume();
+  assert.equal(q.writePaused(),true);
+  const target=h.publish(),saving=q.command({op:"retryStorage"});
+  assert.equal(q.snapshot().saving,true);
+  const change=h.change(target);
+  await Promise.all([change,saving]);
+  assert.deepEqual([failures,runs,closed,h.prompts()],[3,1,1,1]);
+  assert.equal(read(h.live).digest,target.digest);
+  assert.equal(h.run("maaQueue.snapshot().history[0].id"),id);
+  await assert.rejects(h.run("maaQueue").submit({daily:true},{requestId:"retry-once"}),/重复/);
+});
+
+test("暂停充电站服务期间 MAA 保存失败，保留旧版并恢复服务",{timeout:9000},async t=>{
+  const id="charger-monitor";
+  const h=host(t,{id,prepare({src}){fs.appendFileSync(path.join(src,"mobile/public/index.html"),"\n<!-- update -->");}});
+  const file=path.join(h.layout.data("maa"),"maa-queue.json"),rename=fs.renameSync;
+  let runs=0;
+  const q=createQueue({layout:h.layout,allowed:()=>true,sandbox:true,runner:{
+    async run(){runs++;return {state:"success"}}
+  }});
+  h.run("q=>{maaQueue=q}")(q);
+  const fault=t.mock.method(fs,"renameSync",(from,to)=>{
+    if(to===file&&JSON.parse(fs.readFileSync(from)).history.length)
+      throw Object.assign(Error("mock"),{code:"ENOSPC"});
+    return rename(from,to);
+  });
+  h.run("during=>{const pause=business.pause;business.pause=async id=>{await pause(id);await during()}}")(async()=>{
+    await q.submit({daily:true},{requestId:"late-save"});
+    await q.stop("drain");q.resume();
+  });
+  await assert.rejects(h.change(h.publish()),/MAA 队列.*重试保存/);
+  fault.mock.restore();
+  const state=await h.dev({op:"versions"});
+  assert.equal(state.updating,false);
+  assert.equal(state.backups.length,0);
+  assert.equal(read(h.live).digest,h.old.digest);
+  assert.equal(h.run("hasCharger()"),true);
+  assert.equal(fs.existsSync(path.join(h.layout.system,"pending-plugin-update.json")),false);
+  await q.command({op:"retryStorage"});await q.stop("drain");
+  assert.equal(runs,1);
+});
+
 async function waitingChargerUpdate(t){
   const id="charger-monitor";
   const h=host(t,{id,prepare({src,layout}){
