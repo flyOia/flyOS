@@ -1,7 +1,8 @@
 .coverPhoto{position:absolute;display:block;max-width:none;max-height:none;pointer-events:none;user-select:none}
 .paperHome aside.coverSheet{width:min(850px,94vw);height:fit-content;max-height:94vh;inset:0;margin:auto;gap:4px}
-.coverStage{height:clamp(168px,38vh,350px);position:relative;display:flex;align-items:center;overflow:hidden;border-radius:10px;background:#efece3;cursor:grab;touch-action:none;user-select:none}
-.coverStage:active{cursor:grabbing}
+.coverStage{height:clamp(168px,38vh,350px);position:relative;display:flex;align-items:center;overflow:hidden;border-radius:10px;background:#efece3;user-select:none}
+.coverStage[tabindex]{cursor:grab;touch-action:none}
+.coverStage[tabindex]:active{cursor:grabbing}
 .coverStage:focus-visible{outline:2px solid #66785f}
 .coverWindow{position:relative;width:100%;background:#f3f0e8}
 .coverWindow:after{content:"";position:absolute;inset:0;box-shadow:0 0 0 100vh #1a201c99;outline:1px solid #ffffffc9}

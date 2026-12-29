@@ -518,6 +518,83 @@ async function check(){
   await click(".sceneControls input");
   await click(".sceneControls button:last-child");
   await capture("scene");
+  // Drop an in-memory fixture into the actual editor. Give its outer sheet
+  // enough overflow to observe unintended native scrolling.
+  await evaluate(`(async()=>{
+    const canvas=document.createElement("canvas");
+    canvas.width=1000;canvas.height=620;
+    const file=await new Promise(done=>canvas.toBlob(done));
+    const transfer=new DataTransfer();
+    transfer.items.add(new File([file],"sample.png",{type:"image/png"}));
+    document.querySelector(".coverEditor").dispatchEvent(new DragEvent("drop",{
+      bubbles:true,cancelable:true,dataTransfer:transfer
+    }));
+  })()`);
+  await wait(element(".coverWindow img"));
+  win.setContentSize(780,460);
+  await delay(160);
+  const cropState=()=>evaluate(`(()=>{
+    const stage=document.querySelector(".coverStage"),sheet=stage.closest("aside");
+    const r=stage.getBoundingClientRect();
+    return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2),
+      zoom:document.querySelector(".coverScale input")?.value,touch:getComputedStyle(stage).touchAction,
+      scroll:sheet.scrollTop,overflow:sheet.scrollHeight-sheet.clientHeight};
+  })()`);
+  const sendWheel=async(deltaX,deltaY)=>{
+    const {x,y}=await cropState();
+    await dev.sendCommand("Input.dispatchMouseEvent",{type:"mouseWheel",x,y,deltaX,deltaY});
+    await delay(220);
+  };
+  dev.attach("1.3");
+  try{
+    const preview=await cropState();
+    assert.equal(preview.zoom,undefined);
+    assert.notEqual(preview.touch,"none");
+    assert.ok(preview.overflow>5);
+    await sendWheel(0,35);
+    assert.ok((await cropState()).scroll>preview.scroll,"完整预览允许面板滚动");
+    await click(".coverEditor .mobileCheck input");
+    await named("放大");
+    await evaluate("document.querySelector('.coverSheet').scrollTop=0");
+    const beforeZoom=await cropState();
+    assert.equal(beforeZoom.touch,"none");
+    assert.ok(beforeZoom.overflow>50);
+    await sendWheel(0,55);
+    const smaller=await cropState();
+    assert.ok(+smaller.zoom<+beforeZoom.zoom);
+    assert.equal(smaller.scroll,beforeZoom.scroll);
+    await sendWheel(45,0);
+    assert.equal((await cropState()).zoom,smaller.zoom);
+    await sendWheel(0,-17);
+    const larger=await cropState();
+    assert.ok(+larger.zoom>+smaller.zoom);
+    assert.equal(larger.scroll,beforeZoom.scroll);
+    const oldTop=await evaluate("document.querySelector('.coverWindow img').style.top");
+    await evaluate(`document.querySelector(".coverStage").focus({preventScroll:true})`);
+    win.webContents.sendInputEvent({type:"keyDown",keyCode:"Down"});
+    win.webContents.sendInputEvent({type:"keyUp",keyCode:"Down"});
+    await wait("document.querySelector('.coverWindow img').style.top!=="+JSON.stringify(oldTop));
+    assert.equal((await cropState()).scroll,beforeZoom.scroll);
+    const flags=await evaluate(`(()=>{
+      const stage=document.querySelector(".coverStage");
+      return [{ctrlKey:true},{shiftKey:true},{metaKey:true},{altKey:true},{cancelable:false},
+        {deltaX:60,deltaY:10},{deltaX:0,deltaY:0}].map(extra=>{
+        const e=new WheelEvent("wheel",{bubbles:true,cancelable:true,deltaY:-12,...extra});
+        stage.dispatchEvent(e);
+        return e.defaultPrevented;
+      });
+    })()`);
+    await delay(80);
+    assert.ok(flags.every(x=>!x));
+    assert.equal((await cropState()).zoom,larger.zoom);
+    await click(".sceneControls button:first-of-type");
+    assert.equal((await cropState()).zoom,"1");
+    await click(".sceneControls button:last-child");
+    assert.equal((await cropState()).zoom,larger.zoom);
+  }finally{
+    dev.detach();
+    win.setContentSize(1360,900);
+  }
   await click(".coverActions .primary");
   assert.equal(errors.length,0,errors.join("\n"));
   console.log("Desktop plugin, mobile, activity and theme checks passed");

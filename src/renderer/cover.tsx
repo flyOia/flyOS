@@ -149,6 +149,7 @@ async function decode(file:File):Promise<Cover>{
   }finally{bitmap.close()}
 }
 const bound=(v:number)=>Math.max(0,Math.min(1,v));
+const boundZoom=(v:number)=>Math.min(5,Math.max(1,v));
 export function CoverEditor({appearance,save,cancel,phone=false}:{
   appearance: ReturnType<typeof useCover>; save:(value:Theme)=>Promise<void>;cancel:()=>void;phone?:boolean;
 }){
@@ -170,8 +171,33 @@ export function CoverEditor({appearance,save,cancel,phone=false}:{
   const drag=useRef<any>(null);
   const banner=document.querySelector<HTMLElement>(".darkbody .banner");
   const full=!!(mobile&&preview?.fullMobile);
+  const editable=!!draft&&!full;
+  const stage=useRef<HTMLDivElement>(null);
+  // React's delegated wheel handler is passive. Cancel native scrolling
+  // only when this editor owns a vertical zoom gesture.
+  useEffect(()=>{
+    const node=stage.current;
+    if(!editable||!node)return;
+    function wheel(event:WheelEvent){
+      if(!event.cancelable||event.defaultPrevented||event.ctrlKey||event.metaKey||
+        event.shiftKey||event.altKey||Math.abs(event.deltaX)>=Math.abs(event.deltaY))return;
+      event.preventDefault();
+      const factor=event.deltaY>0 ? .93 : 1.075;
+      change(current=>{
+        const pic=current.scenes[slot];
+        if(!pic||(mobile&&pic.fullMobile))return current;
+        const crop=mobile?pic.mobile||center:pic;
+        const zoom=boundZoom(crop.zoom*factor);
+        if(zoom===crop.zoom)return current;
+        const next=mobile?{...pic,mobile:{...crop,zoom}}:{...pic,zoom};
+        return {...current,scenes:{...current.scenes,[slot]:next}};
+      });
+    }
+    node.addEventListener("wheel",wheel,{passive:false});
+    return ()=>node.removeEventListener("wheel",wheel);
+  },[editable,mobile,slot]);
   const ratio=mobile?(preview?phoneRatio(preview):2.5):banner?.clientHeight?banner.clientWidth/banner.clientHeight:1301/150;
-  function zoom(v:number){if(draft)set({...draft,zoom:Math.min(5,Math.max(1,v))})}
+  function zoom(v:number){if(draft)set({...draft,zoom:boundZoom(v)})}
   async function read(f?:File){
     if(!f||busy)return;
     pending(true);warn("");
@@ -200,7 +226,8 @@ export function CoverEditor({appearance,save,cancel,phone=false}:{
       <input type="checkbox" checked={full} onChange={e=>replace({...source,fullMobile:e.target.checked})}/>
       完整显示整幅插画，关闭后使用手动取景
     </label>}
-    <div className="coverStage" tabIndex={0} role="group" aria-label="拖动或使用方向键裁剪背景"
+    <div className="coverStage" ref={stage} tabIndex={editable?0:undefined} role="group"
+      aria-label={editable?"拖动或使用方向键裁剪背景":"插画预览"}
       onKeyDown={e=>{
         if(full||!draft||!e.key.startsWith("Arrow"))return;
         e.preventDefault();
@@ -208,7 +235,6 @@ export function CoverEditor({appearance,save,cancel,phone=false}:{
         set({...draft,x:bound(draft.x+step*(Number(e.key==="ArrowRight")-Number(e.key==="ArrowLeft"))),
           y:bound(draft.y+step*(Number(e.key==="ArrowDown")-Number(e.key==="ArrowUp")))});
       }}
-      onWheel={e=>{if(draft&&!full)zoom(draft.zoom*(e.deltaY>0 ? 0.93 : 1.075))}}
       onPointerDown={e=>{
         if(full||!draft||e.button!==0)return;
         const g=geometry(draft,ratio);
