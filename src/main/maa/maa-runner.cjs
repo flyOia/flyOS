@@ -38,7 +38,7 @@ function windows({ layout, remote, reports }) {
     await promisify(execFile)("python", ["-B", "-X", "utf8", path.join(cwd, "open.py")],
       { ...options(), timeout: 45000 });
   }
-  async function run(round, { progress, claim, confirm, signal }) {
+  async function run(round, { progress, claim, confirm, signal, onStartRegistered }) {
     if (!remote) return {state:"failed", reason:"remote"};
     let lease;
     try { lease = remote.reserve(); }
@@ -84,8 +84,15 @@ function windows({ layout, remote, reports }) {
           if (!await verified()) throw Object.assign(Error(), {reason:"auth"});
           if (op === "confirm") return true;
         }
-        if (["online", "heartbeat"].includes(op) || (round.daily && ["start", "status", "stop"].includes(op)))
-          return lease.request(op, op === "start" ? verified : undefined);
+        if (round.daily && op === "start") {
+          const id = await lease.request(op, verified);
+          // Registration is the boundary for preflight diagnostics. Only
+          // getTask and the eventual receipt can confirm delivery and result.
+          onStartRegistered?.();
+          return id;
+        }
+        if (["online", "heartbeat"].includes(op) || (round.daily && ["status", "stop"].includes(op)))
+          return lease.request(op);
         throw Error("未知操作");
       }
       try {
