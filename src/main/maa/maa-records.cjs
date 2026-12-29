@@ -317,9 +317,15 @@ function ledger(layout){
  try{return openLedger(layout).value ?? {}}catch{return {}}
 }
 const scanned=r=>r.steps?.some(s=>s.end&&/仓库识别/.test(s.name))
+const endOfRun=run=>Date.parse(run.id)+run.seconds*1000
 function scanWindow(run,at){
- const start=Date.parse(run.id)
- return at>=start&&at<start+run.seconds*1000+1500&&reportDate({id:at})===run.day
+ const start=Date.parse(run.id),end=endOfRun(run)
+ // Allow second-resolution logs, but never extend a round across the
+ // 04:00 boundary solely because of that timestamp tolerance.
+ return at>=start&&at<end+1500&&(at<=end||reportDate({id:at})===reportDate({id:end}))
+}
+function sameOutcome(run,row){
+ return run.state==="已完成"&&row.status==="成功" || run.state==="有报错"&&row.status==="失败"
 }
 // A receipt can survive expiry or cancellation of push notifications. Recover
 // only an independently verified, unique daily run. A newer scan always wins.
@@ -335,7 +341,8 @@ function reconcileDepot(layout){
    if(!scanned(source)||!source.verified||!["已完成","有报错"].includes(source.state))continue
    const r={...source,day:reportDate(source)}
    const prior=days[r.day]?.at
-   if(prior>=Date.parse(r.id))continue
+   const sameDay=reportDate({id:endOfRun(r)})===r.day
+   if(sameDay&&prior>=Date.parse(r.id))continue
    if(r.roundId){
      const start=Number(r.roundId.slice(6))*1000
      if(!Number.isFinite(start)||Math.abs(Date.parse(r.id)-start)>330000||
@@ -346,15 +353,15 @@ function reconcileDepot(layout){
      const candidates=history.filter(row=>matches(r,row))
      if(candidates.length!==1)continue
      const [row]=candidates
-     if(row.status!==(r.state==="已完成"?"成功":"失败")||
+     if(!sameOutcome(r,row)||
         runs.filter(run=>matches(run,row)).length!==1)continue
      r.closed=row.closed
    }
-   if(harvest(layout,r,dir))days[r.day]={at:Date.parse(r.id)}
+   if(harvest(layout,r,dir)&&sameDay)days[r.day]={at:Date.parse(r.id)}
  }
 }
 function harvest(layout,r,dir=folder(layout)){
- if(!dir||!r?.verified||(!r.closed&&r.state!=='已完成')||!r.pid||!scanned(r))return false
+ if(!dir||!r?.verified||r.queueUnconfirmed||(!r.closed&&r.state!=='已完成')||!r.pid||!scanned(r))return false
  const valid=at=>scanWindow(r,at)
  let scan
  // MAA may keep DepotData.json in memory until the GUI exits.
@@ -388,8 +395,9 @@ function harvest(layout,r,dir=folder(layout)){
  const data=scan.data
  const snapshot=openLedger(layout)
  const days=snapshot.value??{}
- if(days[r.day]?.at>=scan.at)return false
- days[r.day]={at:scan.at,data}
+ const day=reportDate({id:scan.at})
+ if(days[day]?.at>=scan.at)return false
+ days[day]={at:scan.at,data}
  const keys=Object.keys(days).filter(k=>/^\d{4}-\d\d-\d\d$/.test(k)).sort().slice(-400)
  snapshot.save(Object.fromEntries(keys.map(k=>[k,days[k]])))
  return true
@@ -425,6 +433,11 @@ function summary(layout,target,reportFor=row=>row.report){
    const matches=run.roundId?[]:rounds.filter(row=>withinRound(run,row))
    if(target&&matches.length&&(matches.length!==1||matches[0].id!==target.id))return {runs:[]}
    if(matches.some(row=>row.status==="未确认"))run.queueUnconfirmed=true
+   if(run.verified&&run.state!=="未确认"&&
+      ((target&&!sameOutcome(run,target))||(matches.length===1&&!sameOutcome(run,matches[0])))){
+     run.queueUnconfirmed=true
+     run.queueConflict=true
+   }
    if(matches.length===1){
      const [match]=matches
      run.window={started:match.started,ended:match.ended}
@@ -437,9 +450,9 @@ function summary(layout,target,reportFor=row=>row.report){
    }
    run.day=reportDate(run)
    if(scanned(run)){
-     const at=days[run.day]?.at
+     const times=[days[run.day]?.at,days[reportDate({id:endOfRun(run)})]?.at]
      run.depotStatus=!run.verified||run.queueUnconfirmed?"本轮未确认":
-       scanWindow(run,at)?"已入库":at>Date.parse(run.id)?"当天已有更新记录":"尚未入库，请核对本轮扫描和历史文件"
+       times.some(at=>scanWindow(run,at))?"已入库":times.some(at=>at>Date.parse(run.id))?"当天已有更新记录":"尚未入库，请核对本轮扫描和历史文件"
    }
    if(!loot[run.day]){
      loot[run.day]=dayLoot(dir,run.day,true,unconfirmed)
