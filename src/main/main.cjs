@@ -93,8 +93,21 @@ function publishApprovals(grants){
   approvalState="ready";
 }
 let approvalTimer, approvalAttempts=0, setupDeferred=false, interruptedGrant;
+// All readers of the MAA grant must enter the same bounded retry path.
+// A cached grant may identify a waiting request, never authorize it.
+function suspendApprovals(){
+  if(approvalState==="ready"){
+    interruptedGrant=allowed.maa;
+    if(interruptedGrant)noteMaaGrantReadFailure();
+  }
+  approvalState="unknown";
+  allowed=Object.create(null);
+  persistedApprovals=undefined;
+  approvalIssue=approvalFile.unreadable;
+}
 function readApprovals(initial=false){
   try{
+    const previousMaa=allowed.maa||interruptedGrant;
     const grants=approvalFile.read(fs,permissions,initial);
     if(grants===null)approvalState="first";
     else{
@@ -105,21 +118,16 @@ function readApprovals(initial=false){
         for(const id of changed)developer?.authorizationChanged(id);
       }
       publishApprovals(grants);
+      // Switching directly between two enabled versions also ends the old grant.
+      if(previousMaa && grants.maa!==previousMaa)revokeMaaGrant();
     }
     approvalIssue="";
     interruptedGrant=undefined;
-    approvalAttempts=0;
     clearTimeout(approvalTimer);
     approvalTimer=undefined;
     return true;
   }catch{
-    // Retain a comparison value only, never an effective grant.
-    if(approvalState==="ready")interruptedGrant=allowed.maa;
-    approvalState="unknown";
-    // An earlier startup read is not authoritative after a failed refresh.
-    allowed=Object.create(null);
-    persistedApprovals=undefined;
-    approvalIssue=approvalFile.unreadable;
+    suspendApprovals();
     return false;
   }
 }
@@ -335,23 +343,60 @@ const maaAudit=maaAuth.audit(home);
 const maaBaseline=p.join(home,"maa-authorized-files.json");
 let baseline=maaAuth.readBaseline(maaBaseline),checkingMaa=false,maaRetry=0,maaTimer;
 let maaWriteStarted=null;
+// The whole package, including enabled.json, has one bounded review.
+// Preserve the earliest observation even when no client is polling.
+function noteMaaGrantReadFailure(){
+  if(allowed.maa && maaWriteStarted?.grant!==allowed.maa){
+    maaWriteStarted={grant:allowed.maa,at:Date.now(),busy:!!maaQueue?.busy(),
+      reason:"enabled.json · 授权文件暂不可读"};
+  }
+}
 function invalidateMaa(){
   checkingMaa=true;appCache.delete(maaKey);
+}
+// Nested checks share one decision. Timestamp successful validation itself:
+// reading a report or synchronizing services afterwards is not verification.
+let maaReview=null;
+function markMaaVerified(){
+  if(maaReview && maaWriteStarted){
+    maaReview.wait=maaWriteStarted;
+    maaReview.verifiedAt=Date.now();
+  }
+}
+function withMaaReview(check){
+  if(maaReview)return check();
+  maaReview={};
+  try{
+    const result=check();
+    const {wait,verifiedAt}=maaReview;
+    // A later failed grant read leaves the original wait open for its retry.
+    if(wait && wait===maaWriteStarted && enabled(registry.maa) && wait.grant===allowed.maa){
+      maaWriteStarted=null;
+      if(!wait.expired && verifiedAt-wait.at>=maaAuth.waitLimit){
+        revokeMaaGrant(true);
+        maaAudit.observe({invalid:true,problem:maaAuth.timeoutReason(wait)},wait.grant,baseline,wait.busy,wait.at);
+        return false;
+      }
+    }
+    return result;
+  }finally{maaReview=null}
 }
 function readMaa(name = "maa") {
   // During a concurrent enabled.json retry, this is a comparison value only.
   // approved() still requires a fresh grant before any execution.
   const interrupted = approvalTimer && interruptedGrant;
+  const grant = allowed.maa || interrupted;
   const status = maaAuth.review(() => {
     if (name !== "maa") throw Error("MAA 目录名称无效");
     return readInstalled(p.join(root,name));
-  }, {grant:allowed.maa || interrupted, baseline, wait:maaWriteStarted, version:registry.maa?.version,
+  }, {grant, baseline, wait:maaWriteStarted, version:registry.maa?.version,
       busy:!!maaQueue?.busy(), paused:paused.has("maa")});
   const a = status.plugin;
   // Losing the grant file must neither reset a file review deadline nor
   // conceal an observed change to the protected files.
   if (interrupted && !a.runtimePending && a.digest!==interrupted) interruptedGrant=undefined;
-  if (!(interrupted && a.digest===interrupted)) maaWriteStarted = status.wait;
+  if(!grant || a.digest!==grant || maaWriteStarted?.grant!==grant)maaWriteStarted=status.wait;
+  else if(!interrupted)markMaaVerified();
   checkingMaa = !!(a.invalid || a.runtimePending);
   clearTimeout(maaTimer);
   if (!checkingMaa) maaRetry=0;
@@ -366,6 +411,9 @@ function readMaa(name = "maa") {
 let pluginErrors = [];
 function recheckMaa() {
   if (quitting || paused.has("maa")) return false;
+  return withMaaReview(reloadMaa);
+}
+function reloadMaa() {
   const previous = registry.maa, active = enabled(previous);
   invalidateMaa();
   // A change to shared grants has to reach every affected service.
@@ -379,7 +427,8 @@ function recheckMaa() {
   baseline=maaAuth.recoverBaseline(maaBaseline,allowed.maa,baseline);
   const current = readMaa();
   registry.maa = current;
-  if (!previous || active !== enabled(current) || previous.digest !== current.digest ||
+  // A pending check can already make active false before an actual withdrawal.
+  if (!previous || before.maa !== allowed.maa || active !== enabled(current) || previous.digest !== current.digest ||
       previous.problem !== current.problem || previous.runtimePending !== current.runtimePending ||
       previous.invalid !== current.invalid) publishPlugins(true);
   return enabled(current);
@@ -391,25 +440,24 @@ function retireMaaGeneration(timedOut=false) {
   maaGeneration.timedOut = timedOut;
   maaGeneration = {timedOut:false};
 }
-// Bind an unclaimed LinkStart to the same continuous authorization.
+function revokeMaaGrant(timedOut=false){
+  retireMaaGeneration(timedOut);
+  maaRemote?.revoke?.(timedOut);
+  maaReports?.revoke?.();
+}
+// A review can finish between polls. Check for a continuous grant even
+// when the plugin has returned to the same version since the last poll.
 function captureMaaGrant() {
   const grant = allowed.maa, generation = maaGeneration;
-  let deadline = Infinity;
+  const retired = () => generation.timedOut ? "timeout" : "deny";
   return () => {
-    const expired = () => generation.timedOut ||
-      (generation === maaGeneration && Date.now() >= deadline);
     if (quitting || !grant) return "deny";
-    if (expired()) return "timeout";
-    if (generation !== maaGeneration) return "deny";
+    if (generation !== maaGeneration) return retired();
     const valid = recheckMaa();
-    if (expired()) return "timeout";
-    if (generation !== maaGeneration) return "deny";
+    if (generation !== maaGeneration) return retired();
     if (valid && allowed.maa === grant) return "allow";
     if ((registry.maa?.runtimePending && maaWriteStarted?.grant === grant) ||
-        (approvalTimer && interruptedGrant === grant)) {
-      deadline = Math.min(deadline, (maaWriteStarted?.at ?? Date.now()) + maaAuth.waitLimit);
-      return "wait";
-    }
+        (approvalTimer && interruptedGrant === grant)) return "wait";
     return "deny";
   };
 }
@@ -433,6 +481,9 @@ function readInstalled(dir){
   return plugin;
 }
 function scan() {
+  return withMaaReview(scanPlugins);
+}
+function scanPlugins() {
   const retryingApproval=approvalState==="unknown";
   if(retryingApproval){
     if(setupDeferred)setupPlugins();
@@ -463,15 +514,21 @@ function scan() {
   }
   if(!next.maa){
     clearTimeout(maaTimer);
+    // A missing installation ends the old grant even during an enabled.json retry.
+    const missingGrant=allowed.maa || interruptedGrant;
+    interruptedGrant=undefined;
     maaWriteStarted=null;
-    if(allowed.maa)next.maa={id:"maa",name:"MAA · 明日方舟",version:"未通过校验",widgets:[],invalid:true,
+    if(missingGrant)next.maa={id:"maa",name:"MAA · 明日方舟",version:"未通过校验",widgets:[],invalid:true,
       problem:"MAA · manifest.json · 授权目录不存在或不是普通目录"};
   }
   pluginErrors=bad;
   registry = next;
   if(ready&&maaRuntimeReady&&!maaQueue&&!paused.has("maa"))startMaaRuntime();
   publishPlugins(false);
-  if(retryingApproval&&!approvalTimer)maaQueue?.approvalSettled?.(ready&&!quitting);
+  // Publication can recheck the same file for a report. Reset retries only
+  // when that read has also succeeded.
+  if(approvalState==="ready")approvalAttempts=0;
+  if(retryingApproval&&!approvalTimer)maaQueue?.approvalSettled?.(approvalState==="ready"&&!quitting);
   if(startupSchedules.length&&(maaQueue||(!approvalTimer&&!runtimeTimer)))releaseStartupSchedules();
 }
 function publishPlugins(onlyMaa) {
@@ -751,9 +808,7 @@ async function approve(a,change) {
   }
   saveApproval(a.id,a.digest,{plugin:a});
   if(change){
-    retireMaaGeneration();
-    maaRemote?.revoke?.();
-    maaReports?.revoke?.();
+    revokeMaaGrant();
     invalidateMaa();
   }
   scan();
@@ -976,8 +1031,26 @@ function queueChanged(){
 let maaRuntimeReady=false,runtimeTimer,runtimeAttempts=0,runtimeIssue="";
 function currentMaaGrant(){
   if(quitting||!enabled(registry.maa))return false;
-  try{return approvalFile.read(fs,permissions).maa===registry.maa.digest}
-  catch{return false}
+  try{
+    if(approvalFile.read(fs,permissions).maa===registry.maa.digest){
+      markMaaVerified();
+      return true;
+    }
+  }catch{
+    // Also covers a read from resumeReports inside publishPlugins. A normal
+    // scan must now reread the file before it can settle the original review.
+    invalidateMaa();
+    suspendApprovals();
+    retryApprovalsLater();
+    if(!approvalTimer)revokeMaaGrant();
+    return false;
+  }
+  // A final disk check can see a withdrawal that occurred during a scan.
+  // A later grant, even for identical files, must never adopt old requests.
+  invalidateMaa();
+  revokeMaaGrant();
+  maaTimer=setTimeout(recheckMaa,approvalRetryDelays[0]);
+  return false;
 }
 function startMaaRuntime(){
   const file=p.join(layout.data("maa"),"remote.json");
@@ -998,7 +1071,7 @@ function startMaaRuntime(){
   clearTimeout(runtimeTimer);
   runtimeTimer=undefined;
   runtimeIssue="";
-  if(remoteConfig)maaRemote=require("./maa/maa-remote.cjs")(remoteConfig,currentMaaGrant,captureMaaGrant);
+  if(remoteConfig)maaRemote=require("./maa/maa-remote.cjs")(remoteConfig,currentMaaGrant,captureMaaGrant,withMaaReview);
   if(maaRemote)maaReports=require("./maa/maa-bark.cjs").service(layout,maaRemote,{
     authorized:currentMaaGrant,
     receiptChanged:()=>{if(!quitting)maaQueue?.syncReports()},
@@ -1482,6 +1555,7 @@ else {
   function stopServices(){
     quitting = true;
     revokeWallet();
+    clearTimeout(maaTimer);
     clearTimeout(approvalTimer);
     clearTimeout(runtimeTimer);
     maaQueue?.approvalSettled?.(false);

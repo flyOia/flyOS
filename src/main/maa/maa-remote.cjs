@@ -74,8 +74,8 @@ async function launch(){
  finally{launching=false;checked=0}
 }
 const http=require('node:http'),{randomUUID}=require('node:crypto')
-module.exports=({user,device,port},allowed,captureGrant)=>{
- const startChecks=new WeakMap()
+module.exports=({user,device,port},allowed,captureGrant,withReview=check=>check())=>{
+ const claimChecks=new WeakMap()
  const types=['HeartBeat','StopTask','CaptureImageNow','LinkStart',...['Combat','Recruiting','Base','Mission','Mall','WakeUp'].map(v=>'LinkStart-'+v)]
  const logStarts=new WeakMap()
  let captured=0,seen=0,history=[],image='',imageId='',error='',generation=0
@@ -86,6 +86,20 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
      if(t.state==='已下发'&&now-t.time>(t.type.startsWith('LinkStart')?86400000:60000))t.state='未收到回执'
    }
    return now-seen<6000
+ }
+ function canDeliver(){
+   // A poll can be the first observation of a partial write, before any file event.
+   for(const task of history){
+     if(task.state!=="等待领取")continue
+     if(task!==owner?.heartbeat&&!task.type.startsWith("LinkStart"))continue
+     const decision=claimChecks.get(task)?.()??"deny"
+     if(decision!=="allow"){
+       if(decision!=="wait")task.state=decision==="timeout"?"复核超时":"授权失效"
+       return false
+     }
+     if(task.type.startsWith("LinkStart"))logStarts.set(task,records.begin())
+   }
+   return allowed()
  }
  const server=http.createServer(async(req,res)=>{
    const send=(code,obj={})=>{res.writeHead(code,{'Content-Type':'application/json'});res.end(JSON.stringify(obj))}
@@ -102,19 +116,10 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
      if(req.url.endsWith('getTask')){
        seen=Date.now()
        const tasks=[]
-       // The worker can take seconds to poll. Check only an unclaimed start,
-       // before changing its status or handing its ID to the application.
-       const start=history.find(t=>t.state==="等待领取"&&t.type.startsWith("LinkStart"))
-       if(start){
-         const decision=startChecks.get(start)()
-         if(decision!=="allow"){
-           if(decision!=="wait")start.state=decision==="timeout"?"复核超时":"授权失效"
-           return send(200,{tasks})
-         }
-       }
-       if(!allowed())return send(200,{tasks})
+       if(!withReview(canDeliver))return send(200,{tasks})
+       // Reading the plugin, log metadata or grants can cross the pickup limit.
+       refresh()
        for(const t of history.slice().reverse())if(t.state==='等待领取'){
-         if(t.type.startsWith('LinkStart'))logStarts.set(t,records.begin())
          t.state='已下发';tasks.push({id:t.id,type:t.type})
        }
        return send(200,{tasks})
@@ -146,7 +151,10 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
    if(type?.startsWith("LinkStart")&&owner&&owner!==token)throw Error("自动队列已占用 MAA")
    if(!allowed())throw denied('auth','请先启用 MAA 插件')
    if(captured&&Date.now()-captured>600000){image='';imageId='';captured=0}
-   const check=type?.startsWith("LinkStart") ? token?.check ?? captureGrant() : null
+   // An unclaimed heartbeat must not consume the later start's review deadline.
+   const queueHeartbeat=token&&type==="HeartBeat"
+   const check=queueHeartbeat ? captureGrant() :
+     type?.startsWith("LinkStart") ? token?.check ?? captureGrant() : null
    const warning=singleTaskWarning(type)
    if(warning)throw Error(warning)
    if(type==='launchVm'){await launch();type=''}
@@ -171,7 +179,8 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
      if(type.startsWith("LinkStart")&&owner&&owner!==token)throw Error("自动队列已占用 MAA")
      if(history.some(t=>pending(t)&&(t.type===type||(type.startsWith('LinkStart')&&t.type.startsWith('LinkStart')))))throw Error('已有任务等待回执')
      history.unshift({id:randomUUID(),type,time:Date.now(),state:'等待领取'})
-     if(check)startChecks.set(history[0],check)
+     if(check)claimChecks.set(history[0],check)
+     if(queueHeartbeat)token.heartbeat=history[0]
      history=history.filter((t,i)=>i<25||pending(t))
      if(token)return history[0]
    }
@@ -183,11 +192,16 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
    // Keep tracking results of tasks that were already dispatched.
    // Only an unsubmitted queue reservation can survive a verified
    // temporary config write. Prior revocation is final for this owner.
-   if(owner&&(!keepReservation||timedOut||owner.registered))owner.revoked=true
+   if(owner&&(!keepReservation||timedOut||owner.registered))
+     owner.revoked??=timedOut?"reviewTimeout":"auth"
    generation++
    image='';imageId='';captured=0
    for(const t of history){
-     if(t.type.startsWith("LinkStart")&&t.state==="等待领取")
+     // Keep only this reservation's read-only preflight, with its original
+     // ID and expiry. Dashboard commands and registered starts never qualify.
+     if(t===owner?.heartbeat&&pending(t)){
+       if(owner.revoked)t.state=owner.revoked==="reviewTimeout"?"复核超时":"授权失效"
+     }else if(t.type.startsWith("LinkStart")&&t.state==="等待领取")
        t.state=timedOut?"复核超时":"授权失效"
      else if(t.state==='等待领取'||(t.type==='CaptureImageNow'&&t.state==='已下发'))t.state='已取消'
    }
@@ -212,6 +226,9 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
        if(op==="heartbeat"){
          const beat=await api({type:"HeartBeat"},token)
          for(let i=0;i<30&&pending(beat);i++)await new Promise(resolve=>setTimeout(resolve,500))
+         if(beat.state==="复核超时"||token.revoked==="reviewTimeout")
+           throw denied("reviewTimeout","心跳复核超时")
+         if(owner!==token||token.revoked||beat.state==="授权失效")throw denied("auth","MAA 授权已变化")
          return beat.state
        }
        if(op==="start"&&!task){
@@ -229,6 +246,7 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
      },
      release(){
        if(owner!==token)return
+       if(token.heartbeat&&pending(token.heartbeat))token.heartbeat.state="已取消"
        if(task?.state==="等待领取")task.state="已取消"
        if(task?.state==="已下发")task.state="未确认完成"
        owner=null
