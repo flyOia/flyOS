@@ -370,6 +370,59 @@ test("保留队列启动位置时，不恢复看板发起的查询或取图",asy
   assert.deepEqual(Array.from((await remote()).history,t=>t.state),["已取消","已取消"]);
 });
 
+for(const type of ["HeartBeat","CaptureImageNow","StopTask"]){
+  for(const mode of ["ready","config","frame","script","revoked","timeout"]){
+    test("看板指令在文件通知前轮询也须复核原授权 · "+type+" "+mode,async t=>{
+      const h=fixture(t,true),{remote,poll,report,ctx}=mockRemote(h,h.run("currentMaaGrant"));
+      h.run("api=>{maaRemote=api}")(remote);
+      const advance=simulatedClock(t,h,ctx);
+      await poll();
+      const [task]=(await remote({type})).history;
+      const {id}=task;
+      if(mode!=="ready"){
+        const frameWrite=mode==="frame"||mode==="timeout";
+        const file=frameWrite?h.file:mode==="revoked"?h.grants:
+          path.join(h.dir,mode==="script"?"worker.py":"app/config/gui.new.json");
+        const original=frameWrite?png:fs.readFileSync(file);
+        const changed={revoked:"{}",script:"# changed",config:original.subarray(0,-2)};
+        // No scan or file notification between the write and the first poll.
+        fs.writeFileSync(file,frameWrite?png.subarray(0,25):changed[mode]);
+        assert.deepEqual(await poll(),[]);
+        assert.equal(task.state,frameWrite?"等待领取":"已取消");
+        assert.equal(await report(id,false),404);
+        advance(mode==="timeout"?3200:200);
+        fs.writeFileSync(file,original);
+        if(mode==="timeout"){
+          assert.deepEqual(await poll(),[]);
+          assert.equal(task.state,"已取消");
+        }
+        if(mode!=="frame")assert.ok(h.check());
+      }
+      const delivered=mode==="ready"||mode==="frame";
+      assert.deepEqual(await poll(),delivered?[{id,type}]:[]);
+      assert.equal(task.state,delivered?"已下发":"已取消");
+      assert.deepEqual(await poll(),[]);
+      assert.equal(await report(id,png.toString("base64")),delivered?200:404);
+      assert.equal(!!remote.snapshot(id),delivered&&type==="CaptureImageNow");
+    });
+  }
+}
+
+for(const mode of ["deny","timeout"]){
+  test("看板指令复核明确失败时无需等待撤销通知 · "+mode,async t=>{
+    const h=fixture(t),{remote,poll}=mockRemote(h,h.run("currentMaaGrant"));
+    await poll();
+    const [task]=(await remote({type:"StopTask"})).history;
+    if(mode==="timeout"){
+      fs.writeFileSync(h.file,png.subarray(0,25));
+      assert.deepEqual(await poll(),[]);
+      h.run("maaWriteStarted.at-=4000");
+    }else fs.appendFileSync(path.join(h.dir,"worker.py"),"# changed");
+    assert.deepEqual(await poll(),[]);
+    assert.equal(task.state,"已取消");
+  });
+}
+
 // Keep the real remote reservation from before ADB becomes ready. A short
 // config rewrite must not grant access, nor cancel a still-valid reservation.
 for(const mode of ["date","combined","command","script","timeout","regrant","registered"]){

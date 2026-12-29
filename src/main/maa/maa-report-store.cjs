@@ -78,6 +78,32 @@ function createReportStore(home) {
   function save(patch,current=load()) {
     remember(file.save(patch,current));
   }
+  // POSTs are serialized, but a manual link can finish during this write
+  // or after a newer POST of the same image in the same millisecond.
+  let latest;
+  function saveLast(entry) {
+    let original;
+    return retryStorage(()=>{
+      const s=load(), prior=JSON.stringify(s.last ?? null);
+      original ??= prior;
+      // The previous link can have settled locally during backoff. Only
+      // that live entry may replace the original observed on the first try.
+      if (prior!==original && prior!==JSON.stringify(latest)) throw Error("最近一次推送记录已更改");
+      // Read the live status on each attempt, including a GET during backoff.
+      save({last:entry},s);
+      latest=entry;
+    });
+  }
+  function settleLast(entry) {
+    return retryStorage(()=>{
+      if (latest!==entry) return;
+      const s=load();
+      // The same source ID and timestamp alone cannot identify an
+      // externally replaced record. Only advance our exact waiting entry.
+      if (JSON.stringify(s.last)===JSON.stringify({...entry,status:waitingImage}))
+        save({last:entry},s);
+    });
+  }
   // The policy is a comparison value only. A fresh successful read is
   // required to register or claim anything. It cannot grant permission.
   function capture() {
@@ -229,7 +255,8 @@ function createReportStore(home) {
     } catch { /* Keep the final receipt in memory. Never call POST again. */ }
     return receipt(id) ?? status;
   }
-  return {load,save,capture,eligible,retireExpiredDaily,setAutomatic,register,restore,restoreReceipt,flush,close,holdConflict,claim,finish,receipt};
+  return {load,save,saveLast,settleLast,capture,eligible,retireExpiredDaily,setAutomatic,register,restore,restoreReceipt,
+    flush,close,holdConflict,claim,finish,receipt};
 }
 
 module.exports={createReportStore,unknown,cancelled,unregistered,staged,registered,conflicting,

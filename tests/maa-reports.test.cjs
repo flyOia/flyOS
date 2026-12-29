@@ -5,6 +5,7 @@ const fs = require("node:fs"), path = require("node:path"), os = require("node:o
 const {setImmediate:flush} = require("node:timers/promises");
 const {createQueue} = require("../src/main/maa/queue.cjs");
 const {service} = require("../src/main/maa/maa-bark.cjs");
+const {waitingImage,readImage,closedImage,expiredImage,unknown} = require("../src/main/maa/maa-report-store.cjs");
 
 function setup(t) {
   const home=fs.mkdtempSync(path.join(os.tmpdir(),"flyos-report-flow-"));
@@ -26,6 +27,173 @@ function setup(t) {
     service:()=>service(layout,null,deps)};
 }
 const lock=code=>Object.assign(Error("simulated lock"),{code});
+
+function imageFlow(t){
+  const h=setup(t),reads=[],date=new Date();
+  date.setDate(date.getDate()-1);
+  let now=date.setHours(12,0,0,0);
+  t.mock.method(Date,"now",()=>now);
+  const day=[date.getFullYear(),date.getMonth()+1,date.getDate()].map(n=>String(n).padStart(2,"0")).join("-");
+  fs.mkdirSync(path.join(h.layout.logs,"maa"));
+  fs.writeFileSync(path.join(h.layout.logs,"maa","daily.log"),
+    ["已读取勾选 · 模拟任务","已收到 MAA 远程回执","队列已结束"]
+      .map((msg,i)=>day.slice(5)+" 12:00:0"+i+" "+msg).join("\n"));
+  Object.assign(h.deps,{
+    network:async()=>({}),render:async()=>Buffer.from("preview"),
+    async publish(_net,_buf,_ttl,read){
+      reads.push(read);
+      return {url:"https://mock.invalid/"+reads.length,close(){}};
+    },
+    post:async msg=>h.sent.push(msg.image),
+    receiptChanged:()=>queue.syncReports()
+  });
+  const reports=service(h.layout,{snapshot:()=>Buffer.from("screen")},h.deps);
+  const queue=createQueue({layout:h.layout,remote:{},reports,allowed:h.deps.authorized,
+    runner:{async run(){now+=5000;return {state:"success"}}}});
+  t.after(()=>reports.revoke());
+  return {...h,reports,queue,reads,expire(){now+=13*3600000},
+    send:op=>reports.action({op,id:op==="screen"?"mock":day+"T12:00:00"}),
+    async idle(){while(reports.isBusy())await new Promise(resolve=>setTimeout(resolve,5))}};
+}
+
+function blockOnce(t,h,match,after){
+  const rename=fs.renameSync;
+  let blocked=false;
+  t.mock.method(fs,"renameSync",(from,to)=>{
+    if(!blocked&&to===h.file&&match(JSON.parse(fs.readFileSync(from)))){
+      blocked=true;
+      if(after)queueMicrotask(after);
+      throw lock("EBUSY");
+    }
+    return rename(from,to);
+  });
+  return ()=>assert.ok(blocked);
+}
+
+for(const mode of ["read","handoff","revoke","expired","early-expiry","timeout","last-busy","finish-busy","late"]){
+  test("图片回执跨过 POST 确认与按轮保存时仍以终态为准 · "+mode,{timeout:5000},async t=>{
+    const h=imageFlow(t),{reports,queue}=h;
+    const settle=()=>{
+      if(mode==="revoke"||mode==="finish-busy")return reports.revoke();
+      if(mode==="expired"||mode==="early-expiry")h.expire();
+      h.reads[0]();
+    };
+    let checkFault;
+    if(mode.endsWith("-busy"))checkFault=blockOnce(t,h,s=>mode==="last-busy"?
+      s.last?.status===waitingImage:s.roundResults?.[0][1]===waitingImage,settle);
+    if(mode==="handoff"){
+      // Schedule at the last synchronous step of send(), even if saving
+      // "last" itself adds more awaits between the POST and the return.
+      const append=fs.appendFileSync;
+      t.mock.method(fs,"appendFileSync",(file,line,...args)=>{
+        if(path.basename(file)==="bark.log"&&line.includes(waitingImage))queueMicrotask(settle);
+        return append(file,line,...args);
+      });
+    }
+    h.deps.post=msg=>{
+      h.sent.push(msg.image);
+      if(mode==="timeout"||mode==="early-expiry")settle();
+      if(mode==="timeout")return Promise.reject(Error("mock timeout"));
+      const post=Promise.withResolvers();
+      queueMicrotask(()=>{
+        post.resolve();
+        // Resume send() first, then settle the link before deliver() unwinds.
+        if(["read","revoke","expired"].includes(mode))queueMicrotask(settle);
+      });
+      return post.promise;
+    };
+    const {id}=await queue.submit({daily:true});
+    await queue.stop("drain");queue.resume();
+    checkFault?.();
+    if(mode==="late"){
+      assert.equal(h.history()[0].report,waitingImage);
+      settle();
+    }
+    assert.equal(h.reads.length,1);
+    await h.idle();
+    const expected=({revoke:closedImage,expired:expiredImage,"early-expiry":expiredImage,
+      timeout:unknown,"finish-busy":closedImage})[mode]||readImage;
+    assert.equal(reports.receipt(id),expected);
+    assert.equal(h.read().last.roundId,id);
+    assert.equal(h.read().last.status,expected);
+    assert.equal(h.read().last.accepted===true,mode!=="timeout");
+    assert.deepEqual(h.read().roundResults,[[id,expected]]);
+    assert.equal(queue.snapshot().history[0].report,expected);
+    assert.equal(h.history()[0].report,expected);
+    h.reads[0]();
+    reports.revoke();
+    const restart=h.service();
+    await restart.resume();
+    assert.equal(restart.receipt(id),expected);
+    assert.equal((await restart.action({op:"summary"})).bark.last.status,expected);
+    assert.deepEqual(h.sent,["https://mock.invalid/1"]);
+  });
+}
+
+for(const op of ["screen","report"])for(const mode of ["initial","during","read","revoke","newer","external","replaced"]){
+  test("手动图片推送只重试对应的最近回执 · "+op+" "+mode,{timeout:5000},async t=>{
+    const h=imageFlow(t),initial=["initial","during","replaced"].includes(mode);
+    let external;
+    const replace=()=>{
+      const last={...h.read().last,kind:"external"};
+      external=JSON.stringify({auto:false,roundIds:["external","prior"],last});
+      fs.writeFileSync(h.file,external);
+    };
+    const checkFault=blockOnce(t,h,s=>s.last?.status===(initial?waitingImage:mode==="revoke"?closedImage:readImage),
+      mode==="during"?()=>h.reads[0]():mode==="replaced"?replace:undefined);
+    await h.send(op);
+    if(mode==="initial")assert.equal(h.read().last?.status,waitingImage);
+    if(mode==="revoke")h.reports.revoke();
+    else h.reads[0]();
+    checkFault();
+    if(mode==="external")replace();
+    if(mode==="newer")await h.send(op); // Same clock tick and same source ID.
+    await h.idle();
+    if(mode==="external"||mode==="replaced")assert.equal(fs.readFileSync(h.file,"utf8"),external);
+    else{
+      const status=mode==="newer"?waitingImage:mode==="revoke"?closedImage:readImage;
+      assert.equal(h.read().last?.status,status);
+      assert.equal((await h.reports.action({op:"summary"})).bark.last.status,status);
+      assert.deepEqual(h.read().roundIds,["prior"]);
+    }
+    assert.equal(h.sent.length,mode==="newer"?2:1);
+    h.reports.revoke();
+    await h.idle();
+  });
+}
+
+test("新截图回执写入重试时，旧轮取图只推进原轮记录",{timeout:5000},async t=>{
+  const h=imageFlow(t),{queue}=h;
+  const {id}=await queue.submit({daily:true});
+  await queue.stop("drain");queue.resume();
+  assert.equal(h.history()[0].report,waitingImage);
+  const checkFault=blockOnce(t,h,s=>s.last?.kind==="模拟器截图",h.reads[0]);
+  await h.send("screen");
+  checkFault();
+  await h.idle();
+  assert.deepEqual(h.read().roundResults,[[id,readImage]]);
+  assert.equal(h.history()[0].report,readImage);
+  assert.equal(h.read().last.id,"mock");
+  assert.equal(h.read().last.status,waitingImage);
+  h.reads[1]();
+  await h.idle();
+  assert.equal(h.read().last.status,readImage);
+  assert.equal(h.sent.length,2);
+});
+
+test("手动截图回执一直被占用，四次重试后停止且不重投",{timeout:8000},async t=>{
+  const h=imageFlow(t),rename=fs.renameSync;
+  let attempts=0;
+  t.mock.method(fs,"renameSync",(from,to)=>{
+    if(to===h.file){attempts++;throw lock("EBUSY")}
+    return rename(from,to);
+  });
+  assert.equal(await h.send("screen"),waitingImage);
+  assert.equal(attempts,5);
+  assert.equal(h.reports.isBusy(),false);
+  assert.deepEqual(h.read(),{auto:true,roundIds:["prior"]});
+  assert.equal(h.sent.length,1);
+});
 
 for(const mode of ["normal","read-once","read-twice","read-four","write","disk-full","off-on","expired"]){
   test("首次登记待发战报失败保留原编号，只恢复未投递轮次 · "+mode,{timeout:6000},async t=>{
