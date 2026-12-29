@@ -943,3 +943,65 @@ for(const type of ["HeartBeat","LinkStart"]){
     });
   }
 }
+
+for(const type of ["HeartBeat","LinkStart"]){
+  for(const mode of ["report","recheck","slow-grant","blocked-again","services"]){
+    test("按最后一次有效授权和整包校验完成时间结算 · "+type+" "+mode,{timeout:5000},async t=>{
+      const {h,at,poll,verify}=await waitingClaim(t,type);
+      const epoch=h.run("maaGeneration");
+      fs.writeFileSync(h.file,png.subarray(0,25));
+      assert.equal(h.check(),false);
+      const since=h.run("maaWriteStarted.at");
+      fs.writeFileSync(h.file,png);
+      const file=path.join(h.home,"reports.json"),read=fs.readFileSync;
+      fs.writeFileSync(file,JSON.stringify({auto:false}));
+      let resumed, inside=false, delayed=false, reads=0;
+      if(mode==="services"){
+        // There is no report read in this control. Service synchronization
+        // happens after the package scan and cannot extend its duration.
+        h.run("sync=>{services={sync,state(){}}}")(()=>{delayed=true;at(3330)});
+      }else{
+        const reports=require("../src/main/maa/maa-bark.cjs").service(h.run("layout"),null,{
+          authorized:h.run("currentMaaGrant"),
+          post:()=>assert.fail("unexpected post")
+        });
+        t.after(()=>reports.revoke());
+        t.mock.method(fs,"readFileSync",(f,...args)=>{
+          if(inside && f===h.grants){
+            reads++;
+            if(mode==="slow-grant")at(3200);
+            if(mode==="blocked-again"&&delayed)throw Object.assign(Error("busy"),{code:"EBUSY"});
+          }
+          if(inside && f===file&&!delayed){
+            assert.equal(reads,1);
+            delayed=true;at(3330);
+          }
+          return read(f,...args);
+        });
+        h.run("resume=>{maaQueue={busy:()=>true};maaReports={resume}}")(()=>{
+          if(resumed)return resumed;
+          inside=true;
+          try{
+            resumed=reports.resume();
+            if(mode==="blocked-again")assert.equal(h.run("currentMaaGrant()"),false);
+            return resumed;
+          }finally{inside=false}
+        });
+      }
+      at(3000);
+      if(mode==="recheck")h.check();
+      else h.run("scan()");
+      await resumed;
+      assert.ok(delayed);
+      if(mode==="blocked-again"){
+        assert.equal(reads,2);
+        assert.equal(h.run("maaWriteStarted?.at"),since,"授权再次受阻时须保留首次时刻");
+        at(3460);h.check();assert.ok(h.check());
+      }
+      const timedOut=mode==="slow-grant"||mode==="blocked-again";
+      at(4100);
+      await verify(await poll(),timedOut?"reviewTimeout":"allow");
+      assert.equal(h.run("maaGeneration")===epoch,!timedOut);
+    });
+  }
+}

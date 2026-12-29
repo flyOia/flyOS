@@ -354,25 +354,32 @@ function noteMaaGrantReadFailure(){
 function invalidateMaa(){
   checkingMaa=true;appCache.delete(maaKey);
 }
-// A scan may synchronously resume reports or run inside a getTask poll.
-// Only the outermost check can finish the review, after its last disk read.
-let reviewingMaa=false;
+// Nested checks share one decision. Timestamp successful validation itself:
+// reading a report or synchronizing services afterwards is not verification.
+let maaReview=null;
+function markMaaVerified(){
+  if(maaReview && maaWriteStarted){
+    maaReview.wait=maaWriteStarted;
+    maaReview.verifiedAt=Date.now();
+  }
+}
 function withMaaReview(check){
-  if(reviewingMaa)return check();
-  reviewingMaa=true;
+  if(maaReview)return check();
+  maaReview={};
   try{
     const result=check();
-    const wait=maaWriteStarted;
-    if(wait && enabled(registry.maa) && wait.grant===allowed.maa){
+    const {wait,verifiedAt}=maaReview;
+    // A later failed grant read leaves the original wait open for its retry.
+    if(wait && wait===maaWriteStarted && enabled(registry.maa) && wait.grant===allowed.maa){
       maaWriteStarted=null;
-      if(!wait.expired && Date.now()-wait.at>=maaAuth.waitLimit){
+      if(!wait.expired && verifiedAt-wait.at>=maaAuth.waitLimit){
         revokeMaaGrant(true);
         maaAudit.observe({invalid:true,problem:maaAuth.timeoutReason(wait)},wait.grant,baseline,wait.busy,wait.at);
         return false;
       }
     }
     return result;
-  }finally{reviewingMaa=false}
+  }finally{maaReview=null}
 }
 function readMaa(name = "maa") {
   // During a concurrent enabled.json retry, this is a comparison value only.
@@ -389,6 +396,7 @@ function readMaa(name = "maa") {
   // conceal an observed change to the protected files.
   if (interrupted && !a.runtimePending && a.digest!==interrupted) interruptedGrant=undefined;
   if(!grant || a.digest!==grant || maaWriteStarted?.grant!==grant)maaWriteStarted=status.wait;
+  else if(!interrupted)markMaaVerified();
   checkingMaa = !!(a.invalid || a.runtimePending);
   clearTimeout(maaTimer);
   if (!checkingMaa) maaRetry=0;
@@ -1024,7 +1032,10 @@ let maaRuntimeReady=false,runtimeTimer,runtimeAttempts=0,runtimeIssue="";
 function currentMaaGrant(){
   if(quitting||!enabled(registry.maa))return false;
   try{
-    if(approvalFile.read(fs,permissions).maa===registry.maa.digest)return true;
+    if(approvalFile.read(fs,permissions).maa===registry.maa.digest){
+      markMaaVerified();
+      return true;
+    }
   }catch{
     // Also covers a read from resumeReports inside publishPlugins. A normal
     // scan must now reread the file before it can settle the original review.
