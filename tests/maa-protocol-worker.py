@@ -42,9 +42,14 @@ def control(action):
     assert action == "launch"
     (app / "launch.marker").write_text("one", encoding="ascii")
 
+# These scenarios ask the host for optional OCR permission immediately
+# after registration. They do not start OCR or require a recruit screen.
+tasks = [{"TaskType":"Fight"}]
+if mode.startswith("scan-"):
+    tasks.append({"TaskType":"Recruit"})
 execute.__globals__.update(
     source=lambda: app, updating=lambda: False, control=control, Tail=Tail,
-    config=lambda p: (None, {"Gui":config}, [{"TaskType":"Fight"}]),
+    config=lambda p: (None, {"Gui":config}, tasks),
     vm=lambda: {"is_process_started":mode=="warm", "is_android_started":elapsed >= 30},
     session=lambda: (app,19), alive=lambda pid: True, cmd=lambda *args:"1",
     time=types.SimpleNamespace(time=lambda:elapsed, monotonic=lambda:elapsed, sleep=advance),

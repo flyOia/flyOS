@@ -414,7 +414,7 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
       // Retain accepted IDs, but never execute work owned by the old one.
       const verified = () => !signal.aborted && !writeFault && recheck() &&
         generation() === job.generation && digest() === approved;
-      let timedOut = false, enteredRunner = false, stage;
+      let timedOut = false, enteredRunner = false, startRegistered = false, stage;
       // Only expose our own reason labels, never a filesystem or runner error.
       let preflightProblem = reasons.auth;
       async function waitForWrite() {
@@ -466,6 +466,7 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
         enteredRunner = true;
         const result = await runner.run(round, {
           signal, progress, confirm, claim: () => { claimed = true; },
+          onStartRegistered: () => { startRegistered = true; },
         });
         if (Object.hasOwn(runnerStages,result?.stage)) stage=runnerStages[result.stage];
         row.status = Object.hasOwn(states, result?.state) ? states[result.state] : states.unknown;
@@ -497,7 +498,11 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
           row.detail = "执行器异常，请核对电脑端记录";
         }
       }
-      if (timedOut) row.detail = "MAA 文件复核超时，本轮未下发，请查看授权记录";
+      // Optional recruit recognition can recheck permissions after LinkStart.
+      // Its timeout must not supersede the task's actual remote outcome.
+      if (timedOut) row.detail = startRegistered
+        ? [row.detail, "公招识别复核超时，请查看授权记录"].filter(Boolean).join(" · ")
+        : "MAA 文件复核超时，本轮未下发，请查看授权记录";
       row.ended = Date.now();
       if(stage&&(row.status===states.failed||row.status===states.unknown)) {
         const elapsed = Math.max(0,Math.floor((row.ended-row.started)/1000));
