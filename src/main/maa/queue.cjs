@@ -58,6 +58,9 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
   const waiting = [], schedules = [];
   let writeFault = "", saving = false, lastSaved, admitting, settling = false;
   const busy = () => !!(current || waiting.length || schedules.length || closing || opening || saving || admitting);
+  // A failed checkpoint can leave a result to save even with no FIFO tail.
+  // Automatic backoff still counts as active work until it settles.
+  const writePaused = () => !!writeFault && !saving;
 
   let history = [], requests = new Map(), checkedFile, constructed = false;
   let dailyReceipts = new Map();
@@ -852,7 +855,7 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
     if (arg?.op === "stats") return statistics(layout, history, arg.period, arg.offset, sandbox);
     throw Error("MAA 队列操作不可用");
   }
-  return { snapshot, widget, submit, busy, stop, command, storageProblem, syncReports, dailyReceipt, approvalSettled, reviewSettled, resume() {
+  return { snapshot, widget, submit, busy, writePaused, stop, command, storageProblem, syncReports, dailyReceipt, approvalSettled, reviewSettled, resume() {
     if (draining) { draining = false; notify(); }
   } };
 }

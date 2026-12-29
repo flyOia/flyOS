@@ -649,6 +649,163 @@ for(const [scenario,bad,duringPause] of [
   });
 }
 
+// The updater waits on MAA even when it is switching the charger or the
+// mobile service. A paused last round has no worker and may have no FIFO tail.
+for(const [id,mode] of [
+  ["charger-monitor","last"],["charger-monitor","waiting"],["charger-monitor","conflict"],
+  ["charger-monitor","closed"],["charger-monitor","report"],["charger-monitor","paused"],
+  ["flyos-mobile","last"],["flyos-mobile","waiting"],["maa","last"],
+  ["charger-monitor","transient"],["hello","unrelated"]
+]){
+  test("插件更新遇到 MAA 队列写入故障 · "+id+" "+mode,{timeout:9000},async t=>{
+    const h=host(t,{id,prepare({live,src}){
+      if(id==="maa")fs.appendFileSync(path.join(src,"worker.py"),"\n# new build");
+      else if(id==="flyos-mobile")fs.appendFileSync(path.join(live,"ui/app.js"),"\n// older mobile");
+      else fs.appendFileSync(path.join(src,id==="hello"?"widget.html":"mobile/public/index.html"),"\n<!-- candidate -->");
+    }});
+    const entered=Promise.withResolvers(),release=Promise.withResolvers(),runs=[],reports=[];
+    let closes=0;
+    const q=createQueue({layout:h.layout,remote:{},allowed:()=>true,reports:{
+      async round(row){reports.push(row.id);return "模拟回执"}
+    },runner:{
+      async run(_,{claim}){
+        claim();runs.push(q.snapshot().current.id);
+        entered.resolve();await release.promise;
+        return {state:"success"};
+      },
+      async shutdown(){closes++;return true}
+    }});
+    h.run("q=>{maaQueue=q}")(q);
+    const file=path.join(h.layout.data("maa"),"maa-queue.json");
+    const first=await q.submit({daily:true},{requestId:"desktop-one"});
+    await entered.promise;
+    const ids=[first.id];
+    if(["waiting","conflict","paused","transient"].includes(mode))
+      ids.push((await q.submit({daily:true},{source:"定时",requestId:"timer-two"})).id);
+    const original=fs.readFileSync(file),target=h.publish();
+    const change=()=>h.change(target).then(value=>({value}),error=>({error}));
+    let outcome;
+    if(mode!=="paused"&&mode!=="unrelated"){
+      outcome=change();
+      await delay(0);
+      assert.equal((await h.dev({op:"versions"})).status.phase,"waiting");
+    }
+    const rename=fs.renameSync;
+    let hits=0;
+    const fault=t.mock.method(fs,"renameSync",(from,to)=>{
+      if(to===file&&!hits){
+        const row=JSON.parse(fs.readFileSync(from)).history[0];
+        if(mode==="report"?row?.report==="模拟回执":mode==="closed"?row?.cleanup==="closed":!!row){
+          hits++;
+          throw Object.assign(Error("private-fault"),{code:mode==="transient"?"EBUSY":"ENOSPC"});
+        }
+      }
+      return rename(from,to);
+    });
+    if(mode==="conflict")write(path.dirname(file),path.basename(file),{...JSON.parse(original),requests:[["foreign-id","foreign-round"]]});
+    release.resolve();
+    await q.stop("drain");
+    q.resume();
+    fault.mock.restore();
+    assert.equal(hits,mode==="conflict"?0:1);
+    assert.equal(q.snapshot().storagePaused,mode!=="transient");
+    const result=await Promise.race([outcome||change(),delay(4000,null,{ref:false})]);
+    assert.ok(result,"写入暂停时不能一直占用更新位置");
+    const state=await h.dev({op:"versions"});
+    const blocked=mode!=="transient"&&mode!=="unrelated";
+    if(blocked){
+      assert.match(result.error?.message||"",/MAA 队列.*重试保存/);
+      assert.equal(state.status.phase,"failed");
+      assert.match(state.status.message,/MAA 队列.*重试保存/);
+      assert.doesNotMatch(state.status.message,/private-fault|foreign-id/);
+      assert.equal(state.updating,false);
+      assert.equal(state.backups.length,0);
+      assert.equal(read(h.live).digest,h.old.digest);
+      assert.equal(fs.existsSync(path.join(h.layout.system,"pending-plugin-update.json")),false);
+      assert.equal(runs.length,1);
+      assert.equal(reports.length,Number(mode==="report"));
+      assert.equal(closes,Number(["closed","report"].includes(mode)));
+    }else assert.equal(result.value?.ok,true);
+    if(mode==="conflict"){
+      assert.equal(JSON.parse(fs.readFileSync(file)).requests[0][0],"foreign-id");
+      fs.writeFileSync(file,original);
+    }
+    if(mode!=="transient"){
+      await q.command({op:"retryStorage"});
+      await q.stop("drain");q.resume();
+    }
+    if(blocked)assert.equal((await h.change(target)).ok,true);
+    assert.equal(h.prompts(),blocked?2:1);
+    assert.equal(read(h.live).digest,target.digest);
+    assert.deepEqual(runs,ids);
+    assert.deepEqual(reports,ids);
+    assert.equal(closes,1);
+    assert.equal(q.storageProblem(),"");
+    const active=h.run("maaQueue");
+    await assert.rejects(active.submit({daily:true},{requestId:"desktop-one"}),/重复/);
+  });
+}
+
+test("人工重试仍在写入时，MAA 更新等待保存和收尾完成",{timeout:9000},async t=>{
+  const h=host(t,{prepare({src}){fs.appendFileSync(path.join(src,"worker.py"),"\n# verified build");}});
+  const file=path.join(h.layout.data("maa"),"maa-queue.json");
+  let failures=0,runs=0,closed=0;
+  const rename=fs.renameSync;
+  t.mock.method(fs,"renameSync",(from,to)=>{
+    if(to===file&&failures<3&&JSON.parse(fs.readFileSync(from)).history.length){
+      failures++;
+      throw Object.assign(Error("mock"),{code:failures===1?"ENOSPC":"EBUSY"});
+    }
+    return rename(from,to);
+  });
+  const q=createQueue({layout:h.layout,allowed:()=>true,remote:{},runner:{
+    async run(_,{claim}){runs++;claim();return {state:"success"}},
+    async shutdown(){closed++;return true}
+  }});
+  h.run("q=>{maaQueue=q}")(q);
+  const {id}=await q.submit({daily:true},{requestId:"retry-once"});
+  await q.stop("drain");q.resume();
+  assert.equal(q.writePaused(),true);
+  const target=h.publish(),saving=q.command({op:"retryStorage"});
+  assert.equal(q.snapshot().saving,true);
+  const change=h.change(target);
+  await Promise.all([change,saving]);
+  assert.deepEqual([failures,runs,closed,h.prompts()],[3,1,1,1]);
+  assert.equal(read(h.live).digest,target.digest);
+  assert.equal(h.run("maaQueue.snapshot().history[0].id"),id);
+  await assert.rejects(h.run("maaQueue").submit({daily:true},{requestId:"retry-once"}),/重复/);
+});
+
+test("暂停充电站服务期间 MAA 保存失败，保留旧版并恢复服务",{timeout:9000},async t=>{
+  const id="charger-monitor";
+  const h=host(t,{id,prepare({src}){fs.appendFileSync(path.join(src,"mobile/public/index.html"),"\n<!-- update -->");}});
+  const file=path.join(h.layout.data("maa"),"maa-queue.json"),rename=fs.renameSync;
+  let runs=0;
+  const q=createQueue({layout:h.layout,allowed:()=>true,sandbox:true,runner:{
+    async run(){runs++;return {state:"success"}}
+  }});
+  h.run("q=>{maaQueue=q}")(q);
+  const fault=t.mock.method(fs,"renameSync",(from,to)=>{
+    if(to===file&&JSON.parse(fs.readFileSync(from)).history.length)
+      throw Object.assign(Error("mock"),{code:"ENOSPC"});
+    return rename(from,to);
+  });
+  h.run("during=>{const pause=business.pause;business.pause=async id=>{await pause(id);await during()}}")(async()=>{
+    await q.submit({daily:true},{requestId:"late-save"});
+    await q.stop("drain");q.resume();
+  });
+  await assert.rejects(h.change(h.publish()),/MAA 队列.*重试保存/);
+  fault.mock.restore();
+  const state=await h.dev({op:"versions"});
+  assert.equal(state.updating,false);
+  assert.equal(state.backups.length,0);
+  assert.equal(read(h.live).digest,h.old.digest);
+  assert.equal(h.run("hasCharger()"),true);
+  assert.equal(fs.existsSync(path.join(h.layout.system,"pending-plugin-update.json")),false);
+  await q.command({op:"retryStorage"});await q.stop("drain");
+  assert.equal(runs,1);
+});
+
 async function waitingChargerUpdate(t){
   const id="charger-monitor";
   const h=host(t,{id,prepare({src,layout}){

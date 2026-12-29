@@ -18,6 +18,7 @@ function save(file,value){
   fs.renameSync(file+".tmp",file);
 }
 function check(value,message){ if(!value)throw Error(message); }
+const queuePausedMessage="MAA 队列保存已暂停。请先在「运行与战报」核对记录并重试保存，再重新确认版本切换。";
 const bundledRepair = id => ["flyos-mobile","charger-monitor","ai-quota"].includes(id);
 
 function validate(dir, id, maaPolicy) {
@@ -134,7 +135,7 @@ function restoreData(layout,transaction,dir) {
 }
 
 function createVersions({layout, root, busy, pause, resume, activate, enabled, confirm, getMaaPolicy,
-  queueProblem=()=>"", prepareQueue=()=>undefined, retainApproval=()=>true,
+  queueProblem=()=>"", queueWritePaused=()=>false, prepareQueue=()=>undefined, retainApproval=()=>true,
   notify=()=>{}, delay=500, verify, committed=async()=>{}, settled=()=>{}}) {
   const releases=p.join(layout.lab,"releases");
   const backups=p.join(root,".versions");
@@ -356,10 +357,14 @@ function createVersions({layout, root, busy, pause, resume, activate, enabled, c
       const active=enabled(original);
       const controller=new AbortController();
       pendingApproval={id,controller};
-      function checkApproval(){
+      function checkPendingChange(){
         check(!closed,"应用正在退出");
         if(controller.signal.aborted||enabled(original)!==active)
           throw Object.assign(Error("等待期间插件授权已改变，已取消切换"),{code:"APPROVAL_CHANGED"});
+        // A paused queue needs operator recovery. Check independently of
+        // busy(): a final round may have stopped before shutdown or reporting.
+        if(queueWritePaused(id))
+          throw Object.assign(Error(queuePausedMessage),{code:"MAA_QUEUE_PAUSED"});
       }
       check(original.dataVersion===target.a.dataVersion,"配置与数据版本不兼容，请先迁移并验证");
       const release=checkRelease(original,target.a);
@@ -368,27 +373,23 @@ function createVersions({layout, root, busy, pause, resume, activate, enabled, c
         nativeDigest:target.a.nativeDigest,priorNativeDigest:original.nativeDigest,priorDigest:original.digest,
         entry:target.a.provider?.type||"static",launch:!!target.a.launch};
       if(!await confirm(detail))return {cancelled:true};
-      checkApproval();
+      checkPendingChange();
       if(busy(id))state(id,"waiting","等待受影响的任务及队列结束，确认仅对当前版本有效。");
       while(busy(id)){
-        // A paused MAA queue has no active executor to drain its waiting
-        // list. Surface the recovery action instead of holding the update.
-        if(id==="maa"){
-          const issue=queueProblem();
-          if(issue)throw Error(issue);
-        }
+        // A manual retry retains the previous error until its write commits.
+        // Check the full MAA history only after the queue is idle below.
         try{await sleep(delay,undefined,{signal:controller.signal})}
         catch(error){if(!controller.signal.aborted)throw error}
-        checkApproval();
+        checkPendingChange();
       }
-      checkApproval();
+      checkPendingChange();
       // An intact file is not enough: it may have been replaced by a valid
       // empty queue while the running instance still has committed requests.
       if(id==="maa")priorQueue=queueBaseline();
       state(id,"installing","正在停止服务并检查备份");
       paused=true;
       await pause(id);
-      checkApproval();
+      checkPendingChange();
       pendingApproval=null;
       check(!busy(id)&&!closed,"有新任务进入，已停止切换");
       const before=installedAt(live,id);
@@ -513,6 +514,8 @@ function createVersions({layout, root, busy, pause, resume, activate, enabled, c
         }
       }else if(error.code==="APPROVAL_CHANGED"){
         state(id,"cancelled",error.message);
+      }else if(error.code==="MAA_QUEUE_PAUSED"){
+        state(id,"failed",queuePausedMessage);
       }else if(releaseUnknown){
         state(id,"unconfirmed","未能确认监控放行结果。已保留恢复记录和通知冷却，请重启宿主核对。");
       }else state(id,"failed",deployed?"版本已切换，收尾检查失败，请检查服务状态。":"未切换版本，请检查授权、文件和数据兼容性。");
