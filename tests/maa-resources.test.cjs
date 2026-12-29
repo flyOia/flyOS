@@ -111,6 +111,21 @@ test("发布清单只访问固定的官方元数据地址，拒绝重定向和�
   await assert.rejects(items.download());
 });
 
+test("官方物品索引在时限后才写完，原授权失效后才重新核验",t=>{
+  t.mock.method(items,"verify",items.verifier(items.inventory(document())).verify);
+  const {write,review,original,current}=setup(t);
+  write(index,item("新版").slice(0,-1));
+  const {wait}=review();
+  assert.ok(wait);
+  write(index,item("新版"));
+  const check=(prior,ms)=>auth.review(current,{grant:original.digest,baseline:original,wait:prior,now:()=>wait.at+ms});
+  assert.equal(check(wait,auth.waitLimit-1).plugin.digest,original.digest);
+  const late=check(wait,auth.waitLimit);
+  assert.equal(late.plugin.digest,undefined);
+  assert.ok(late.plugin.runtimeTimedOut);
+  assert.equal(check(late.wait,auth.waitLimit+300).plugin.digest,original.digest);
+});
+
 test("分段写物品索引期间暂停，完成后复核，受保护文件变更优先阻断",t=>{
   t.mock.method(items,"verify",items.verifier(items.inventory(document())).verify);
   const {write,review,original,current}=setup(t);

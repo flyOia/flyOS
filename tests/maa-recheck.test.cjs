@@ -169,7 +169,7 @@ test("下发前不复用启动中的旧探测，重新确认 ADB 后才登记一
 });
 
 // No loopback server, real account or native application is involved.
-for(const mode of ["ready","partial","revoked","edited","reauthorized","expired","user","unclaimed","late-revoke","early-revoke","timer","directory","directory-expired","directory-changed"]){
+for(const mode of ["ready","partial","revoked","edited","reauthorized","expired","user","unclaimed","late-revoke","early-revoke","timer","late-frame","late-restored","directory","directory-expired","directory-changed"]){
   test("领取 LinkStart 时按原授权复核且不重复下发 · "+mode,async t=>{
     const h=fixture(t);
     const file=path.resolve(__dirname,"../src/main/maa/maa-remote.cjs"), load=createRequire(file);
@@ -209,6 +209,15 @@ for(const mode of ["ready","partial","revoked","edited","reauthorized","expired"
       fs.writeFileSync(h.grants,JSON.stringify({maa:h.digest}));
       assert.equal(h.check(),true);
     }
+    if(mode==="late-frame"||mode==="late-restored"){
+      // No getTask between the first incomplete read and its late recovery.
+      h.run("api=>{maaRemote=api}")(remote);
+      fs.writeFileSync(h.file,png.subarray(0,25));
+      assert.equal(h.check(),false);
+      h.run("maaWriteStarted.at-=4000");
+      fs.writeFileSync(h.file,png);
+      if(mode==="late-restored"){h.check();assert.ok(h.check());}
+    }
     if(mode.startsWith("directory")){
       h.run("api=>{maaRemote=api}")(remote);
       const dir=path.join(h.dir,"app","temporary");
@@ -236,7 +245,7 @@ for(const mode of ["ready","partial","revoked","edited","reauthorized","expired"
     assert.deepEqual(await poll(),["ready","partial","directory"].includes(mode)?[{id,type:"LinkStart"}]:[]);
     assert.deepEqual(await poll(),[]);
     const expected={ready:"已下发",partial:"已下发",directory:"已下发","directory-expired":"复核超时",
-      "late-revoke":"已下发",expired:"复核超时",
+      "late-revoke":"已下发",expired:"复核超时","late-frame":"复核超时","late-restored":"复核超时",
       user:"已取消",timer:"复核超时",unclaimed:"已过期"};
     assert.equal(await lease.request("status"),expected[mode]||"授权失效");
     lease.release();
