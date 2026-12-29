@@ -10,7 +10,7 @@ const clock=(t:number)=>t?new Date(t).toLocaleString("zh-CN",{hour12:false}):"�
 const tabs=["运行诊断","双端预览","版本管理","Codex 交接"];
 const scenarios=["正常","空数据","电脑离线","登录失效","加载中","刷新失败"];
 
-type Row={id:string;name:string;health:string;version:string;digest?:string;time?:number;ms?:number;error?:string;
+type Row={id:string;name:string;health:string;version:string;diagnostic?:string;digest?:string;time?:number;ms?:number;error?:string;
   active:boolean;nativeMismatch?:boolean;interval:number;revision?:{number:number;hint:string}};
 type Release={id:string;key:string;installed?:boolean;version:string;time:number;digest:string;dataVersion:number;note:string;checks?:string[]};
 type Snapshot={items:Row[];sandbox:boolean;updating:boolean};
@@ -59,7 +59,9 @@ function Report({d,refresh,busy}:{d:Detail;refresh:()=>void;busy:boolean}){
 function Frame({url,event,title}:{url:string;event:object;title:string}){
   const ref=useRef<HTMLIFrameElement>(null);
   const sync=()=>ref.current?.contentWindow?.postMessage(event,"*");
-  useEffect(sync,[url,event]);
+  // A status poll alone should not reset controls inside either preview.
+  const content=JSON.stringify({...event,updatedAt:undefined});
+  useEffect(sync,[url,content]);
   return <iframe ref={ref} sandbox="allow-scripts" title={title} src={url} onLoad={sync}/>;
 }
 function Preview({d,select,showKit}:{d:Detail;select:(k:string)=>void;showKit:()=>void}){

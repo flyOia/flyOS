@@ -482,3 +482,78 @@ test("短交接和长度边界不改写原文，超长单段仍可找到原文",
   assert.match(view.handoff,/省略.*docs\/handoffs\/demo\.md/);
   assert.doesNotMatch(view.handoff,/🙌/);
 });
+
+test("开发者中心列表和复制诊断使用同一时刻的业务状态",async t=>{
+  const {lab}=environment(t);
+  const {createCenter}=require("../src/main/devkit/center.cjs");
+  const {sources}=require("../src/main/devkit/fixtures.cjs");
+  const registry={},data={};
+  for(const id of ["homework","charger-monitor","dorm-ddns","flyos-mobile"])registry[id]=read(sources(id));
+  let now=Date.now();
+  t.mock.method(Date,"now",()=>now);
+  const center=createCenter({layout:lab,root:lab.plugins,registry:()=>registry,enabled:()=>true,
+    approved:()=>true,interval:()=>30,failures:()=>"",memory:id=>data[id],audit:{history:()=>[]},
+    business:require("../src/main/business.cjs").createBusiness({root:lab.plugins,sandbox:true,enabled:()=>true,trusted:()=>true})});
+  t.after(()=>center.close());
+  const latest=async id=>(await center.command({op:"list"})).items.find(r=>r.id===id);
+  data.homework={time:now,ms:5,data:{widgets:{board:{rows:[]}}}};
+  assert.equal((await latest("homework")).health,"正常");
+  now+=61000;
+  assert.match((await latest("homework")).diagnostic,/数据过期/);
+  for(const [id,widgets,status] of [
+    ["charger-monitor",{availability:{loginRequired:true}},"授权失效"],
+    ["charger-monitor",{availability:{stateUnavailable:true}},"插件异常"],
+    ["charger-monitor",{availability:{failed:true}},"插件异常"],
+    ["homework",{board:{stale:true}},"数据过期"],
+    ["homework",{board:{snapshotMissing:true}},"等待采样"],
+    ["dorm-ddns",{summary:{subdomains_expired:true}},"数据过期"]
+  ]){
+    data[id]={time:now,ms:10,data:{widgets,token:"do-not-export"}};
+    const row=await latest(id),detail=await center.command({op:"inspect",id});
+    assert.equal(row.health,status);
+    assert.equal(row.diagnostic,detail.diagnostic);
+    assert.ok(row.diagnostic.includes(status));
+    assert.doesNotMatch(row.diagnostic,/do-not-export/);
+  }
+  data.homework={time:now,ms:99,data:{error:"timeout do-not-export"}};
+  const failed=await latest("homework");
+  assert.match(failed.diagnostic,/插件异常[\s\S]*99 ms[\s\S]*超时/);
+  assert.doesNotMatch(failed.diagnostic,/do-not-export/);
+  for(const [id,entry] of [["charger-monitor","app/host.py"],["flyos-mobile","services/server.cjs"]]){
+    const detail=await center.command({op:"inspect",id});
+    assert.ok(detail.manifest.entry.includes(entry));
+  }
+});
+
+test("沙盒预览按页面内容刷新，公共手机样式通知使用它的插件",async t=>{
+  const {lab}=environment(t);
+  const {createCenter}=require("../src/main/devkit/center.cjs");
+  const {source,sources}=require("../src/main/devkit/fixtures.cjs");
+  const registry={homework:read(sources("homework")),hello:read(sources("hello"))};
+  const events=new Map();
+  t.mock.method(fs,"watch",(dir,options,change)=>{events.set(dir,change);return {on(){},close(){}}});
+  const center=createCenter({layout:lab,root:lab.plugins,registry:()=>registry,enabled:()=>true,
+    approved:()=>true,interval:()=>30,failures:()=>"",memory:()=>null,
+    business:require("../src/main/business.cjs").createBusiness({root:lab.plugins,sandbox:true,enabled:()=>true,trusted:()=>true})});
+  t.after(()=>center.close());
+  const list=()=>center.command({op:"list"});
+  const show=async()=>(await center.command({op:"inspect",id:"homework",key:"board"})).preview;
+  await list();
+  const a=await show(),again=await show();
+  assert.equal(a.widget.html,again.widget.html);
+  assert.equal(a.mobile.widget,again.mobile.widget);
+  const readFile=fs.readFileSync;
+  t.mock.method(fs,"readFileSync",(file,...args)=>{
+    const raw=readFile(file,...args);
+    return file===p.join(sources("flyos-mobile"),"ui/card.css")?raw+"\n/* synthetic */":raw;
+  });
+  events.get(source)("change",p.join("flyos-mobile","ui","card.css"));
+  const {items}=await list();
+  assert.ok(items.find(r=>r.id==="homework").revision?.number);
+  assert.equal(items.find(r=>r.id==="hello").revision,undefined);
+  const b=await show();
+  assert.equal(b.widget.html,a.widget.html);
+  assert.notEqual(b.mobile.widget,a.mobile.widget);
+  assert.equal(center.html(new URL(a.mobile.widget).pathname.slice(1)),undefined);
+  assert.ok(center.html(new URL(a.widget.html).pathname.slice(1)));
+});
