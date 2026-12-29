@@ -1,4 +1,4 @@
-// Static phone layout check with a synthetic image, no server or profile.
+// Phone layout and connection checks using synthetic images and an isolated session.
 const {app,BrowserWindow}=require("electron");
 const fs=require("node:fs"),os=require("node:os"),path=require("node:path");
 const assert=require("node:assert/strict");
@@ -34,5 +34,56 @@ app.whenReady().then(async()=>{
     }
   }
   console.log("Phone cover dimensions and card gaps passed");
+  // Load the real shell and handle every request in this temporary session.
+  // Simulate a transient 503, then reconnect with exactly the same URL.
+  const address="https://flyos.invalid";
+  const state={device:{name:"模拟手机",revision:1,expiresAt:null},plugins:[],
+    cover:"/api/cover/11111111-1111-1111-1111-111111111111.webp"};
+  const image=Buffer.from(await win.webContents.executeJavaScript(
+    'document.querySelector("#cover").src.split(",")[1]'),"base64");
+  const calls=[];
+  const response=(body,type,status=200)=>new Response(body,{status,
+    headers:{"Content-Type":type+"; charset=utf-8","Cache-Control":"no-store"}});
+  win.webContents.session.protocol.handle("https",req=>{
+    const url=new URL(req.url);
+    if(url.origin!==address||req.method!=="GET")return new Response(null,{status:403});
+    const source=file=>fs.readFileSync(path.join(ui,file),"utf8");
+    if(url.pathname==="/")return response(source("index.html"),"text/html");
+    if(url.pathname==="/style.css")return response(source("style.css"),"text/css");
+    if(url.pathname==="/app.js")return response(
+      'window.EventSource=class extends EventTarget{constructor(){super();window.stream=this}close(){}};\n'+source("app.js"),
+      "text/javascript");
+    if(url.pathname==="/api/state")return response(JSON.stringify(state),"application/json");
+    if(url.pathname===state.cover){
+      calls.push(url.pathname);
+      return calls.length===1?response("","text/plain",503):response(image,"image/webp");
+    }
+    return new Response(null,{status:404});
+  });
+  await win.loadURL(address);
+  const page=code=>win.webContents.executeJavaScript(code);
+  async function wait(condition){
+    for(let i=0;i<80;i++){
+      if(await page(condition))return;
+      await new Promise(resolve=>setTimeout(resolve,50));
+    }
+    throw Error("等待头图状态超时 "+condition);
+  }
+  await wait('!!window.stream&&document.querySelector("#cover").hasAttribute("src")&&document.querySelector("#cover").complete');
+  const publish=()=>page("window.stream.dispatchEvent(new MessageEvent('state',{data:"+JSON.stringify(JSON.stringify(state))+"}))");
+  await publish();
+  assert.ok(await page('document.querySelector("#cover").hidden&&!document.querySelector("#landscape").hasAttribute("hidden")'));
+  assert.equal(calls.length,1);
+  await page("window.dispatchEvent(new Event('offline'));window.dispatchEvent(new Event('online'))");
+  await wait('!document.querySelector("#cover").hidden&&document.querySelector("#cover").naturalWidth>0');
+  await publish();await publish();
+  assert.deepEqual(calls,[state.cover,state.cover]);
+  await page("location.hash='device'");
+  await wait('document.querySelector("#cover").hidden&&document.querySelector("#landscape").hasAttribute("hidden")');
+  await page("location.hash='home'");
+  await wait('!document.querySelector("#cover").hidden');
+  await page("window.stream.dispatchEvent(new MessageEvent('revoked',{data:'{}'}))");
+  assert.ok(await page('document.querySelector("#board").hidden&&!document.querySelector("#cover").hasAttribute("src")'));
+  console.log("Phone cover failure, reconnect, navigation and revocation passed");
   win.destroy();app.quit();
 }).catch(error=>{console.error(error);app.exit(1)});

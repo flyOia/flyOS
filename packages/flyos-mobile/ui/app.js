@@ -107,7 +107,7 @@ function createClient(view, request = api, listen = () => new EventSource("/api/
     try {
       const snapshot = await request(pair ? "pair" : "state", pair);
       if (generation !== current) return;
-      view.render(snapshot);
+      view.render(snapshot, { connected: true });
       let revision = snapshot.device?.revision;
       stream = listen();
       function heartbeat() {
@@ -217,6 +217,34 @@ function sampleLabel(plugin) {
   return (message ? message + " · " : "") + "更新于 " + day + time;
 }
 
+// Reconnect can return the same artwork URL after a transient image error.
+// Only retry a failed load on a fresh connection, not on every SSE update.
+function renderCover(cover, landscape, tab, shared, connected = false) {
+  const artwork = tab === "home" && typeof shared === "string" &&
+    /^\/api\/cover\/[a-f0-9-]{36}\.webp$/.test(shared) && shared;
+  if (!artwork) {
+    cover.onload = cover.onerror = null;
+    cover.hidden = true;
+    cover.removeAttribute("src");
+  } else if (cover.getAttribute("src") !== artwork ||
+             (connected && cover.complete && !cover.naturalWidth)) {
+    cover.hidden = true;
+    function loaded() {
+      if (cover.onload !== loaded) return;
+      cover.hidden = false;
+      landscape.toggleAttribute("hidden", true);
+    }
+    cover.onload = loaded;
+    cover.onerror = () => {
+      if (cover.onload !== loaded) return;
+      cover.hidden = true;
+      landscape.toggleAttribute("hidden", false);
+    };
+    cover.src = artwork;
+  }
+  landscape.toggleAttribute("hidden", tab !== "home" || !cover.hidden);
+}
+
 function mount() {
   const $ = id => document.getElementById(id);
   const board = $("board"), gate = $("gate"), dialog = $("confirm"), cards = new Map();
@@ -263,8 +291,7 @@ function mount() {
     snapshot = null;
     for (const card of cards.values()) card.element.remove();
     cards.clear();
-    cover.hidden = true;
-    cover.removeAttribute("src");
+    renderCover(cover, $("landscape"), "out");
     $("unavailable").textContent = "";
     $("choices").replaceChildren();
     $("shortcutTitle").textContent = "";
@@ -422,7 +449,7 @@ function mount() {
     return card;
   }
 
-  function render(state, navigation = false) {
+  function render(state, { navigation = false, connected = false } = {}) {
     snapshot = state;
     const { plugins, device } = state;
     gate.hidden = true;
@@ -437,18 +464,7 @@ function mount() {
     }
     $("back").hidden = !detail;
     if (!detail) $("back").href = "#" + tab;
-    const artwork = tab === "home" && /^\/api\/cover\/[a-f0-9-]{36}\.webp$/.test(state.cover) && state.cover;
-    if (artwork && cover.getAttribute("src") !== artwork) {
-      cover.hidden = true;
-      cover.onload = () => { cover.hidden = false; $("landscape").toggleAttribute("hidden", true); };
-      cover.onerror = () => { cover.hidden = true; $("landscape").toggleAttribute("hidden", false); };
-      cover.src = artwork;
-    } else if (!artwork) {
-      cover.onload = null;
-      cover.hidden = true;
-      cover.removeAttribute("src");
-    }
-    $("landscape").toggleAttribute("hidden", tab !== "home" || !cover.hidden);
+    renderCover(cover, $("landscape"), tab, state.cover, connected);
     $("unavailable").hidden = !state.unavailable || !!detail;
     $("unavailable").textContent = state.unavailable
       ? state.unavailable + " 个已授权插件暂停共享。请在电脑上检查插件状态和设备权限。" : "";
@@ -540,7 +556,7 @@ function mount() {
       history.replaceState(null, "", location.pathname);
       token = pair;
       client.end();
-    } else if (snapshot) render(snapshot, true);
+    } else if (snapshot) render(snapshot, { navigation: true });
     else if (!token) client.connect();
     window.scrollTo(0, 0);
   }
@@ -548,5 +564,5 @@ function mount() {
   navigate();
 }
 
-if (typeof module !== "undefined") module.exports = { api, createClient, frameRequest, sampleLabel, quickActions, actionSummary };
+if (typeof module !== "undefined") module.exports = { api, createClient, frameRequest, sampleLabel, quickActions, actionSummary, renderCover };
 else mount();
