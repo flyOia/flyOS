@@ -42,15 +42,14 @@ function sources(cfg,plugins,samples,time){
       history:!notice&&Array.isArray(d?.history)?d.history.filter(a=>Array.isArray(a)&&Number.isFinite(a[0])&&Number.isFinite(a[1])).slice(-2000):[]};
   });
 }
-// The desktop page owns display preferences and wallet reads. Project only
-// selected numeric totals, even while the dashboard itself is unmounted.
+// The host owns wallet amounts and timestamps. Send only the display choice
+// for this source, even when the dashboard itself is unmounted.
 export function useMobileQuota(cfg,plugins,samples,now:Date){
   const active=plugins.some(p=>p.aiQuota&&p.active);
   const selected=active ? sources(cfg,plugins,samples,now.getTime())
     .filter(r=>!cfg.hidden.includes(r.id)&&(r.manual||plugins.some(p=>p.id===r.id&&p.active)))
-    .map(r=>({id:r.id,manual:!!r.manual,value:r.value,unit:r.currency||"%",
-      walletTime:r.currency?samples.wallet?.time:undefined,
-      failed:r.notice==="读取失败"||!!(r.currency&&samples.wallet?.error)})) : [];
+    .map(r=>r.currency?{id:r.id,unit:r.currency}:
+      {id:r.id,manual:!!r.manual,value:r.value,unit:"%",failed:r.notice==="读取失败"}) : [];
   const payload=JSON.stringify(selected);
   React.useEffect(()=>{
     void (window as any).fly.call("mobileQuota",JSON.parse(payload)).catch(()=>{});

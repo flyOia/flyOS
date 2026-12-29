@@ -31,7 +31,7 @@ const plugins = [
   source:"static",
 }));
 let win, boot, runs=[], actions=[],devices=[{id:"test",name:"测试手机",grants:[],createdAt:Date.now(),expiresAt:Date.now()+60000}];
-let handoff, walletTime = Date.now();
+let handoff;
 function mock(event,op,arg) {
   if(event.sender!==win.webContents)throw Error("unexpected IPC sender");
   actions.push({op,arg});
@@ -54,7 +54,7 @@ function mock(event,op,arg) {
       win.webContents.send("event",{plugins,errors:[]});
       return true;
     }
-    case "wallet":return {balance:50,currency:"CNY",time:walletTime};
+    case "wallet":return {balance:50,currency:"CNY",time:Date.now()};
     case "mobile":
       if(arg.op==="updateDevice"){
         devices=devices.map(d=>({...d,expiresAt:arg.expiresAt,grants:arg.grants,revision:1}));
@@ -127,20 +127,22 @@ async function check(){
   const width=()=>evaluate("document.querySelector('.pluginShelf').scrollWidth - document.querySelector('.pluginShelf').clientWidth");
   await win.loadFile(path.join(built,"index.html"));
   await wait(element(".rail"));
-  // Exercise the same IPC event as an authorized phone refresh, with an unchanged balance.
+  // Phone refresh updates the desktop, which returns only the wallet display choice.
   const walletRead = async expected => {
     for(let i=0;i<80;i++){
       const rows=actions.findLast(a=>a.op==="mobileQuota")?.arg;
       const row=rows?.find(r=>r.id==="deepseek");
-      if(row?.walletTime===expected && row.value===50 && row.unit==="¥")return;
+      if(row?.unit===expected){
+        assert.deepEqual(Object.keys(row).sort(),["id","unit"]);
+        return;
+      }
       await delay(50);
     }
-    assert.fail("手机额度没有收到模拟钱包的新采样时间");
+    assert.fail("桌面未同步模拟钱包的币种");
   };
-  await walletRead(walletTime);
-  walletTime+=1;
-  win.webContents.send("event",{refreshWallet:true});
-  await walletRead(walletTime);
+  await walletRead("¥");
+  win.webContents.send("event",{walletRead:{balance:50,currency:"USD",time:Date.now()}});
+  await walletRead("$");
   const homeLayout=()=>evaluate(`[".banner",".darktop",".darkweek",".duo",".aiPanel",".darkbottom",".launchColumn"].map(css=>{
     const r=document.querySelector(css).getBoundingClientRect();return [r.x,r.y,r.width,r.height].map(Math.round);
   })`);

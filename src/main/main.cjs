@@ -166,14 +166,81 @@ function saveApproval(id,grant,{plugin,user=true}={}){
 }
 const approved=a=>!!(approvalState==="ready" && a?.digest && !a.invalid && (allowed[a.id]===a.digest ||
   (a.id==="ai-quota" && a.digest===pins["ai-quota"]?.digest && allowed[a.id]===undefined)));
+const walletIds=["ai-quota","deepseek"];
+let walletJob, walletSnapshot;
+function walletAuthorized(job) {
+  if (quitting || !walletIds.every(id=>enabled(registry[id]))) return false;
+  if (job && (job!==walletJob || job.controller.signal.aborted ||
+    walletIds.some(id=>job.digests[id]!==registry[id].digest))) return false;
+  return true;
+}
+function checkWalletGrants(job) {
+  if (!walletAuthorized(job)) return false;
+  try {
+    const grants=approvalFile.read(fs,permissions);
+    if (walletIds.every(id=>grants[id]===allowed[id])) return true;
+  } catch { /* An unreadable grant cannot authorize a balance write. */ }
+  revokeWallet();
+  return false;
+}
+function revokeWallet() {
+  if (!walletJob && !walletSnapshot) return;
+  walletJob?.controller.abort();
+  walletJob=undefined;
+  walletSnapshot=undefined;
+  if (!quitting) mobile.changed("ai-quota");
+}
+function readWallet(manual,notify=false) {
+  const unavailable={error:"请先启用 AI 额度和 DeepSeek 插件"};
+  if (walletIds.some(id=>tasks.stopping(id))) return {error:"插件即将停用"};
+  if (!checkWalletGrants(walletJob)) { revokeWallet(); return unavailable; }
+  if (walletJob) {
+    if (manual) markManual(walletJob);
+    if (notify) walletJob.notify=true;
+    return walletJob.result;
+  }
+  const job={controller:new AbortController(),notify,
+    digests:Object.fromEntries(walletIds.map(id=>[id,registry[id].digest]))};
+  if (manual) markManual(job);
+  walletJob=job;
+  job.result=Promise.resolve().then(async()=>{
+    if (!walletAuthorized(job)) return unavailable;
+    let value;
+    try {
+      if (sandbox||test) value={currency:"CNY",balance:50,bonus:5,time:Date.now(),history:[]};
+      else if (process.platform!=="win32") value={error:"需要 Windows Harness"};
+      else {
+        const balance=require("../../packages/ai-quota/services/hostbalance.cjs");
+        const raw=await balance(job.controller.signal);
+        // No asynchronous gap between the last grant check and the history write.
+        if (!checkWalletGrants(job)) return unavailable;
+        value=balance.record(home,raw);
+      }
+    } catch { value={error:"余额记录失败"}; }
+    if (!checkWalletGrants(job)) return unavailable;
+    walletSnapshot=value.error ? {at:walletSnapshot?.at,failed:true} :
+      {value:value.balance,unit:value.currency==="USD"?"$":"¥",at:value.time,failed:false};
+    if (job.notify) send({walletRead:value});
+    return value;
+  }).finally(()=>{
+    job.finish?.();
+    if (walletJob===job) {
+      walletJob=undefined;
+      mobile.changed("ai-quota");
+    }
+  });
+  mobile.changed("ai-quota");
+  return job.result;
+}
 const business=require("./business.cjs").createBusiness({
   root,inbox:p.join(home,"inbox"),sandbox:sandbox||test,enabled:id=>!!enabled(registry[id]),
   trusted:id=>!!enabled(registry[id])&&fixtures.compatible(pins,registry[id]),
   queue:()=>maaQueue,changed:id=>mobile.changed(id),refresh:(id,manual)=>void tick(id,false,manual),
-  refreshWallet:()=>send({refreshWallet:true})
+  refreshWallet:()=>void readWallet(true,true),wallet:()=>walletSnapshot
 });
 const tasks=require("./tasks.cjs").createTasks({
   queue:()=>maaQueue,pending,plugin:id=>registry[id],isEnabled:enabled,
+  related:()=>walletJob?walletIds.map(id=>[id,walletJob]):[],
   changed:()=>send({plugins:list(),errors}),
   async disable(id){
     assertMutable(id);
@@ -188,7 +255,7 @@ const mobile = require("./mobile.cjs").mobileBridge({
   sampleFor(id) {
     const digest = registry[id]?.digest;
     const latest = memory[id]?.digest === digest ? memory[id] : null;
-    const refreshing = pending.get(id)?.digest === digest;
+    const refreshing = pending.get(id)?.digest === digest || (id==="ai-quota" && !!walletJob);
     return { digest, ...latest, refreshing };
   },
   resample(id, digest) {
@@ -414,6 +481,7 @@ function publishPlugins(onlyMaa) {
   if(approvalState==="ready"&&!paused.has("maa")&&(!next.maa?.runtimePending||next.maa.problem))
     maaAudit.observe(next.maa,allowed.maa,baseline,maaWriteStarted?.busy??maaQueue?.busy(),maaWriteStarted?.at);
   if(runtimeIssue)bad.push(runtimeIssue);
+  if(!onlyMaa&&!walletAuthorized(walletJob))revokeWallet();
   for (const [id, job] of pending) {
     if (onlyMaa && id!=="maa") continue;
     if (!enabled(next[id]) || next[id].digest !== job.digest) pending.delete(id);
@@ -526,7 +594,13 @@ function endSample(a, job) {
   job.finish?.();
   if (pending.get(a.id) !== job) return false;
   pending.delete(a.id);
-  return !job.controller?.signal.aborted && enabled(registry[a.id]) && registry[a.id].digest === job.digest;
+  if(job.controller?.signal.aborted){
+    // A failed disable can leave this grant enabled. Clear the phone spinner too.
+    mobile.changed(a.id);
+    if(a.id==="codex"||a.id==="deepseek")mobile.changed("ai-quota");
+    return false;
+  }
+  return enabled(registry[a.id]) && registry[a.id].digest === job.digest;
 }
 function recordSample(a, data, refreshFailed, ms) {
   data=plugins.normalizeSample(a.id,data);
@@ -549,7 +623,7 @@ function interval(a){
 }
 async function readSample(a, signal) {
   const data=a.id==="flyos-mobile"?mobile.summary():
-    await business.sample(a,()=>sandbox?fixtures.sample(a.id,a.provider?.type==="static"?a.provider.data:{}):plugins.sample(bundled.provider(a),signal));
+    await business.sample(a,()=>sandbox?fixtures.sample(a.id,a.provider?.type==="static"?a.provider.data:{}):plugins.sample(bundled.provider(a),signal),signal);
   if(a.id!=="maa")return data;
   // Older providers report configuration errors inside the MAA object even
   // on exit code zero. Preserve that detail and normalize the common status.
@@ -1007,12 +1081,7 @@ async function action(op, arg) {
     case "charger": return business.openCharger();
     case "chargerReserve": return business.reserve(arg);
     case "stationPower": return business.power(arg);
-    case "wallet":
-      if(!enabled(registry.deepseek)||!enabled(registry["ai-quota"])||!fixtures.compatible(pins,registry["ai-quota"]))
-        return {error:"请先启用 AI 额度和 DeepSeek 插件"};
-      if(sandbox||test)return {currency:"CNY",balance:50,bonus:5,time:Date.now(),history:[]};
-      if(process.platform!=="win32")return {error:"需要 Windows Harness"};
-      return require("../../packages/ai-quota/services/hostbalance.cjs")(home);
+    case "wallet": return readWallet(arg?.background!==true);
     case "quotaInterval":
       if(![30,60,90,180,300,600].includes(arg))throw Error("无效的读取间隔");
       quotaSeconds=arg;
@@ -1254,7 +1323,7 @@ function createDeveloper(){
       return !!(permits(allowed)&&(setupDeferred||permits(approvalFile.read(fs,permissions))));
     },
     queueWritePaused:id=>waitsForMaa(id)&&maaQueue?.writePaused(),
-    busy:id=>authorizing.has(id)||tasks.stopping(id)||pending.has(id)||
+    busy:id=>authorizing.has(id)||tasks.stopping(id)||pending.has(id)||!!(walletJob&&walletIds.includes(id))||
       (id==="maa"&&maaReports?.isBusy?.())||(waitsForMaa(id)&&maaQueue?.busy()),
     async confirm({id,from,to,digest,active,entry,launch,rollback,nativeDigest,priorNativeDigest,priorDigest}){
       if(id==="flyos-mobile"){
@@ -1282,6 +1351,7 @@ function createDeveloper(){
     },
     async pause(id){
       paused.add(id);
+      if(walletIds.includes(id))revokeWallet();
       verifying=id;
       send({plugins:list(),errors});
       if(id==="maa"){
@@ -1404,6 +1474,7 @@ else {
   });
   function stopServices(){
     quitting = true;
+    revokeWallet();
     clearTimeout(approvalTimer);
     clearTimeout(runtimeTimer);
     maaQueue?.approvalSettled?.(false);

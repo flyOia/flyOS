@@ -21,7 +21,7 @@ function write(dir,file,value){
 
 // Real desktop IPC, registry, update manager, mobile catalog and scheduler.
 // No Electron, real task executors, accounts, notification senders or sockets.
-function host(t,{id="maa",pair=false,prepare=()=>{},sample=async()=>({maa:{checked:["模拟"]}})}={}){
+function host(t,{id="maa",pair=false,prepare=()=>{},balance,sample=async()=>({maa:{checked:["模拟"]}})}={}){
   const home=fs.mkdtempSync(path.join(os.tmpdir(),"flyos-lifecycle-"));
   const settings={bin:home,profile:path.join(home,"daily"),appData:home,userData:path.join(home,"user")};
   const layout=initialize(paths(settings)),lab=initialize(paths({...settings,sandbox:true}));
@@ -30,6 +30,11 @@ function host(t,{id="maa",pair=false,prepare=()=>{},sample=async()=>({maa:{check
   copyCode(read(sources(id)),src);
   prepare({home,live,src,layout});
   const old=read(live),allowed={[id]:old.digest};
+  if(balance){
+    const dir=path.join(layout.plugins,"deepseek");
+    copyCode(read(sources("deepseek")),dir);
+    allowed.deepseek=read(dir).digest;
+  }
   if(id==="maa")write(layout.system,"maa-authorized-files.json",{digest:old.digest,parts:old.parts});
   if(pair){
     const name="flyos-mobile",dir=path.join(layout.plugins,name);
@@ -48,13 +53,14 @@ function host(t,{id="maa",pair=false,prepare=()=>{},sample=async()=>({maa:{check
     electron:{app:{getPath:()=>layout.system,setPath(){},commandLine:{appendSwitch(){}},requestSingleInstanceLock:()=>false,quit(){}},
       protocol:{registerSchemesAsPrivileged(){}},dialog:{showMessageBox:async()=>{prompts++;return {response:1}}}},
     "./layout.cjs":layout,
+    "../../packages/ai-quota/services/hostbalance.cjs":balance,
     "./plugins.cjs":{...loader("./plugins.cjs"),sample:(a,signal)=>sample(a,old,layout,signal)},
     "./maa/queue.cjs":{createQueue:options=>createQueue({...options,remote:{},runner:{
       async run(round,{claim}){claim();calls.push({title:round.title,digest:options.digest()});return {state:"success"}},
       async shutdown(){return true}
     }})}
   };
-  const ctx=vm.createContext({__dirname:path.dirname(main),process:{env:{}},Date,clearTimeout,setTimeout,AbortController,Buffer,console,
+  const ctx=vm.createContext({__dirname:path.dirname(main),process:{env:{},platform:balance?"win32":undefined},Date,clearTimeout,setTimeout,AbortController,Buffer,console,
     require:key=>overrides[key]??loader(key)});
   const run=code=>vm.runInContext(code,ctx,{filename:main});
   run(fs.readFileSync(main,"utf8"));
@@ -1766,4 +1772,132 @@ test("手动刷新失败且日志被占用仍能完成停用",{timeout:5000},asy
   assert.equal(blocked,1);
   assert.equal((await h.ctx.action("activity")).length,0);
   assert.equal(h.run('enabled(registry.homework)'),false);
+});
+
+for(const mode of ["stop-ai","stop-source","after","promote","revoke","external","background"]){
+  test("钱包采样绑定两个插件的授权和停用 · "+mode,{timeout:5000},async t=>{
+    const started=Promise.withResolvers(),first=Promise.withResolvers();
+    const rows=[],signals=[];
+    const sample=async signal=>{
+      signals.push(signal);
+      started.resolve();
+      if(signals.length===1)await first.promise;
+      return {currency:"CNY",balance:signals.length===1?51:52,time:Date.now()};
+    };
+    sample.record=(_,data)=>{rows.push(data.balance);return data};
+    const h=host(t,{id:"ai-quota",balance:sample});
+    const id=mode==="stop-ai"?"ai-quota":"deepseek";
+    const read=()=>h.run('business.read("ai-quota",key=>({digest:registry[key].digest}))');
+    const permission=path.join(h.layout.system,"enabled.json");
+    const original=fs.readFileSync(permission);
+    const select=()=>h.ctx.action("mobileQuota",[{id:"deepseek",unit:"¥",value:77}]);
+    await select();
+    const result=h.ctx.action("wallet",{background:mode==="background"||mode==="promote"});
+    await started.promise;
+    if(mode==="promote")h.run('business.refreshSources("ai-quota")');
+    const activity=await h.ctx.action("activity");
+    if(mode==="background"){
+      assert.equal(activity.length,0);
+      await h.ctx.action("disablePlugin",{id,mode:"idle"});
+    }else{
+      for(const name of ["ai-quota","deepseek"]){
+        assert.ok(activity.some(row=>row.id===name));
+        assert.equal((await h.ctx.action("disablePlugin",{id:name,mode:"idle"})).id,name);
+      }
+    }
+    assert.equal(signals.length,1);
+    let stop;
+    if(mode==="revoke"||mode==="external"){
+      fs.writeFileSync(permission,"{}");
+      if(mode==="revoke"){
+        await h.ctx.action("retryApprovals");
+        fs.writeFileSync(permission,original);
+        await h.ctx.action("retryApprovals");
+      }
+    }else if(mode!=="background"){
+      stop=h.ctx.action("disablePlugin",{id,mode:mode==="after"?"after":"now"});
+      assert.ok((await h.ctx.action("wallet")).error);
+      assert.equal(signals[0].aborted,mode!=="after");
+    }
+    first.resolve();
+    const data=await result;
+    await stop;
+    if(mode==="after"){
+      assert.deepEqual(rows,[51]);
+    }else{
+      assert.ok(data.error);
+      assert.deepEqual(rows,[]);
+    }
+    assert.equal((await h.ctx.action("activity")).length,0);
+    fs.writeFileSync(permission,original);
+    await h.ctx.action("retryApprovals");
+    await select();
+    assert.equal(read().data.values[0],null);
+    assert.equal((await h.ctx.action("wallet")).balance,52);
+    assert.equal(read().data.values[0],52);
+    assert.equal(signals.length,2);
+  });
+}
+
+test("取消读取后停用保存失败也要向手机恢复原采样状态",{timeout:5000},async t=>{
+  const gate=Promise.withResolvers();
+  const h=host(t,{id:"homework",sample:()=>gate.promise});
+  h.run('memory.homework={digest:registry.homework.digest,time:10,data:{widgets:{board:{rows:[]}}}}');
+  const flags=[];
+  t.mock.method(h.run("mobile"),"changed",id=>{if(id==="homework")flags.push(h.run('pending.has("homework")'))});
+  const rename=fs.renameSync;
+  t.mock.method(fs,"renameSync",(from,to)=>{
+    if(to===path.join(h.layout.system,"enabled.json"))throw Error("mock blocked permissions");
+    return rename(from,to);
+  });
+  await h.ctx.action("refresh","homework");
+  assert.equal(flags.at(-1),true);
+  const stopped=h.ctx.action("disablePlugin",{id:"homework",mode:"now"});
+  gate.resolve({widgets:{board:{rows:[{name:"must not be stored"}]}}});
+  await assert.rejects(stopped,/mock blocked/);
+  assert.ok(h.run("enabled(registry.homework)"));
+  assert.equal(h.run("memory.homework.time"),10);
+  assert.equal(flags.at(-1),false);
+});
+
+test("钱包从主进程发布成功时间，失败与过期桌面回传不能覆盖授权结果",async t=>{
+  let now=Date.now(),fail=false;
+  const sample=async()=>fail?{error:"mock"}:{currency:"CNY",balance:0,time:now};
+  sample.record=(_,data)=>data;
+  const h=host(t,{id:"ai-quota",balance:sample});
+  const select=()=>h.ctx.action("mobileQuota",[{id:"deepseek",value:999,unit:"$",walletTime:now+1234}]);
+  const read=()=>h.run('business.read("ai-quota",key=>({digest:registry[key].digest}))');
+  await select();
+  assert.equal(read().time,null);
+  assert.equal((await h.ctx.action("wallet")).balance,0);
+  await select();
+  assert.equal(read().time,now);
+  assert.equal(read().data.values[0],0);
+  assert.equal(read().data.units[0],"¥");
+  fail=true;
+  assert.ok((await h.ctx.action("wallet")).error);
+  assert.equal(read().time,now);
+  assert.equal(read().data.failures[0],true);
+  fail=false;
+  now+=2000;
+  await h.ctx.action("wallet");
+  assert.equal(read().time,now);
+  assert.equal(read().data.failures[0],false);
+});
+
+test("同一插件同时读取余额和周额度时，立即停用向两条读取都发出取消",{timeout:5000},async t=>{
+  const signals=[],both=Promise.withResolvers();
+  const wait=signal=>new Promise((_,reject)=>{
+    signals.push(signal);
+    signal.addEventListener("abort",()=>reject(signal.reason),{once:true});
+    if(signals.length===2)both.resolve();
+  });
+  const h=host(t,{id:"ai-quota",balance:wait,sample:(_,old,layout,signal)=>wait(signal)});
+  const wallet=h.ctx.action("wallet");
+  await h.ctx.action("refresh","deepseek");
+  await both.promise;
+  await h.ctx.action("disablePlugin",{id:"deepseek",mode:"now"});
+  assert.ok((await wallet).error);
+  assert.ok(signals.every(s=>s.aborted));
+  assert.equal((await h.ctx.action("activity")).length,0);
 });

@@ -8,6 +8,7 @@
     "revision",
     "selected",
     "names",
+    "stationRefs",
     "now",
     "hourly",
     "idle",

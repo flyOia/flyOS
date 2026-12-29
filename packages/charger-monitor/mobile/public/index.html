@@ -53,7 +53,7 @@ function plot() {
   $("forecast").textContent = "";
   $("bucket").textContent = "尚无连续采样";
   if (i < 0 || i >= d.names.length) { hour = undefined; return; }
-  if (hour && (hour.index !== i || hour.name !== d.names[i])) hour = undefined;
+  if (hour && hour.station !== station(d,i)) hour = undefined;
   const points = d.hourly.slice(i * 24, (i+1) * 24);
   const top = Math.max(1, ...points);
   // Windows slide with the snapshot. Follow the midpoint the user selected.
@@ -75,7 +75,7 @@ function plot() {
     if (j === chosen) { active = button; $("bucket").textContent = line; }
     button.onclick = () => {
       if (button.disabled) return;
-      hour = { index:i, name:d.names[i], at:t + 1800 };
+      hour = { station:station(d,i), at:t + 1800 };
       active?.setAttribute("aria-pressed", "false");
       active = button;
       button.setAttribute("aria-pressed", "true");
@@ -88,18 +88,25 @@ function plot() {
       + " 分钟 · 可信度" + d.confidence[i] + " · " + d.days[i] + " 天样本";
   }
 }
+function station(d,i) {
+  return d.stationRefs?.[i] || i + ":" + d.names[i];
+}
 fly.mount((d, state) => {
-  const previous = $("pick").selectedIndex;
-  const sameStation = snapshot && previous >= 0 && previous < d.names.length &&
-    snapshot.names[previous] === d.names[previous];
+  const pick = $("pick"), previous = pick.selectedIndex;
+  const changed = !snapshot || snapshot.names.length !== d.names.length ||
+    d.names.some((name,i) => name !== snapshot.names[i] || station(d,i) !== station(snapshot,i));
+  if (changed) {
+    const ref = snapshot && previous >= 0 ? station(snapshot,previous) : null;
+    const index = d.names.findIndex((_,i) => station(d,i) === ref);
+    pick.replaceChildren();
+    d.names.forEach((name,i) => { node(pick,"option",name).value = String(i); });
+    pick.value = String(Math.max(index,0));
+    if (index < 0) hour = undefined;
+  }
   snapshot = d;
   if (revision !== d.revision) {
     selected = d.armed ? d.selected.slice() : d.names.map((_, i) => i);
     revision = d.revision;
-    $("pick").replaceChildren();
-    d.names.forEach((name, i) => { node($("pick"), "option", name).value = String(i); });
-    $("pick").value = sameStation ? String(previous) : "0";
-    if (!sameStation) hour = undefined;
   }
   const permitted = fly.can("reserve");
   $("warning").textContent = d.stateUnavailable ? "电脑暂时无法读取排队状态，已暂停新排队和提醒" :

@@ -1,7 +1,8 @@
 "use strict";
 // Sampling is background work. Only a manual refresh and finite queue jobs
 // block a shutdown. Long-running station monitoring can be stopped directly.
-function createTasks({queue, pending, plugin, disable, changed, isEnabled}) {
+function createTasks({queue, pending, related=()=>[], plugin, disable, changed, isEnabled}) {
+  const refreshes=()=>[...pending,...related()].filter(([,job])=>job.manual);
   const stopping=new Map();
   function activity(){
     const rows=[];
@@ -14,7 +15,7 @@ function createTasks({queue, pending, plugin, disable, changed, isEnabled}) {
         waiting:waiting.length,stopping:stopping.get("maa"),
         progress:count&&+count[2]?Math.round(100*+count[1]/+count[2]):undefined});
     }
-    for(const [id,job] of pending)if(job.manual&&!rows.some(r=>r.id===id))
+    for(const [id] of refreshes())if(!rows.some(r=>r.id===id))
       rows.push({id,title:(plugin(id)?.name||id)+" 正在刷新",waiting:0,stopping:stopping.get(id)});
     return rows;
   }
@@ -34,11 +35,9 @@ function createTasks({queue, pending, plugin, disable, changed, isEnabled}) {
         const issue=q.storageProblem?.();
         if(issue)throw Error(issue);
       }
-      const refresh=pending.get(id);
-      if(refresh?.manual){
-        if(mode==="now")refresh.controller?.abort();
-        await refresh.done;
-      }
+      const jobs=refreshes().filter(([key])=>key===id).map(([,job])=>job);
+      if(mode==="now")for(const job of jobs)job.controller?.abort();
+      if(jobs.length)await Promise.all(jobs.map(job=>job.done));
       if(plugin(id)?.digest!==digest||q?.busy())throw Error("状态已变化，请重新确认");
       await disable(id);
       return null;
