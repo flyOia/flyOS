@@ -8,7 +8,7 @@ const {createQueue}=require("../src/main/maa/queue.cjs");
 
 // Keep the real JSON protocol, queue, persistence and child process. Only
 // the emulator/MAA boundaries and the clock inside the child are simulated.
-for(const mode of ["cold","warm","adb-review","heartbeat","before-start","unclaimed","lost","interrupted",
+for(const mode of ["cold","warm","adb-review","heartbeat","heartbeat-auth","heartbeat-timeout","before-start","unclaimed","lost","interrupted",
                    "manager-relative","adb-relative","plugin-change",
                    "scan-before","scan-success","scan-unknown","scan-failed","scan-expired"]){
   test("日常执行器管道与阶段定位 · "+mode,{timeout:20000},async t=>{
@@ -43,7 +43,11 @@ for(const mode of ["cold","warm","adb-review","heartbeat","before-start","unclai
     const remote={reserve:()=>({release(){calls.push("release")},async request(op,verify){
       calls.push(op);
       if(op==="online")return true;
-      if(op==="heartbeat")return mode==="heartbeat"?"远程任务运行中":"无远程任务";
+      if(op==="heartbeat"){
+        if(mode==="heartbeat-timeout"||mode==="heartbeat-auth")
+          throw Object.assign(Error("test-private-error"),{reason:mode==="heartbeat-auth"?"auth":"reviewTimeout"});
+        return mode==="heartbeat"?"远程任务运行中":"无远程任务";
+      }
       if(op==="start"){
         if(mode==="scan-before"){
           timedOut=true;
@@ -84,6 +88,8 @@ for(const mode of ["cold","warm","adb-review","heartbeat","before-start","unclai
       "adb-review":/ADB 就绪后复核.*授权/,
       "plugin-change":/ADB 就绪后复核.*授权/,
       heartbeat:/心跳.*未确认/,
+      "heartbeat-auth":/等待远程心跳.*授权已变化/,
+      "heartbeat-timeout":/等待远程心跳.*复核超时.*未下发/,
       "before-start":/下发前复核.*授权/,
       unclaimed:/等待领取.*领取超时/,
       lost:/等待领取.*回执/,
@@ -108,7 +114,7 @@ for(const mode of ["cold","warm","adb-review","heartbeat","before-start","unclai
     assert.equal(row.closed,true);
     assert.equal(calls.filter(x=>x==="release").length,1);
     assert.equal(calls.filter(x=>x==="shutdown").length,1);
-    assert.equal(calls.filter(x=>x==="start").length,["adb-review","plugin-change","before-start","heartbeat"].includes(mode)?0:1);
+    assert.equal(calls.filter(x=>x==="start").length,["adb-review","plugin-change","before-start","heartbeat","heartbeat-auth","heartbeat-timeout"].includes(mode)?0:1);
     assert.equal(fs.existsSync(path.join(layout.data(),"launch.marker")),!["warm","adb-relative"].includes(mode));
     if(mode.endsWith("-relative")||mode==="plugin-change"){
       assert.ok(fs.existsSync(path.join(layout.data(),"tool.marker")));

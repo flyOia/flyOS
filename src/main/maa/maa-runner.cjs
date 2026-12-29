@@ -22,6 +22,7 @@ const failures = {
   vm: "MuMu 或 ADB 未就绪，未下发",
   remote: "MAA 远程连接不可用，请检查远程服务和连接状态",
   heartbeat: "MAA 远程队列忙或心跳未确认，未下发",
+  reviewTimeout: "领取前复核超时，未下发",
 };
 // MuMu and ADB inherit their caller's working directory. Relative scratch
 // files must not be created inside the plugin covered by authorization.

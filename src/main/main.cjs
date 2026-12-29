@@ -391,13 +391,14 @@ function retireMaaGeneration(timedOut=false) {
   maaGeneration.timedOut = timedOut;
   maaGeneration = {timedOut:false};
 }
-// Bind an unclaimed LinkStart to the same continuous authorization.
+// A grant review can finish between two MAA polls. Measure the blocked
+// interval, not the time until the client asks for the pending command again.
 function captureMaaGrant() {
   const grant = allowed.maa, generation = maaGeneration;
-  let deadline = Infinity;
+  let review;
   return () => {
     const expired = () => generation.timedOut ||
-      (generation === maaGeneration && Date.now() >= deadline);
+      (generation === maaGeneration && review && (review.ended ?? Date.now()) >= review.deadline);
     if (quitting || !grant) return "deny";
     if (expired()) return "timeout";
     if (generation !== maaGeneration) return "deny";
@@ -407,7 +408,9 @@ function captureMaaGrant() {
     if (valid && allowed.maa === grant) return "allow";
     if ((registry.maa?.runtimePending && maaWriteStarted?.grant === grant) ||
         (approvalTimer && interruptedGrant === grant)) {
-      deadline = Math.min(deadline, (maaWriteStarted?.at ?? Date.now()) + maaAuth.waitLimit);
+      const deadline = (maaWriteStarted?.at ?? Date.now()) + maaAuth.waitLimit;
+      review = generation.claimReview ??= {deadline};
+      review.deadline = Math.min(review.deadline, deadline);
       return "wait";
     }
     return "deny";
@@ -479,6 +482,11 @@ function publishPlugins(onlyMaa) {
   if(next.maa?.problem&&!next.maa.runtimePending)bad.push(next.maa.problem);
   if(!next.maa?.runtimePending && !(approvalTimer && interruptedGrant)){
     if(!enabled(next.maa))retireMaaGeneration(next.maa?.runtimeTimedOut===true);
+    else if(maaGeneration.claimReview){
+      // Existing waiters retain this result. A later interruption gets its own clock.
+      maaGeneration.claimReview.ended=Date.now();
+      delete maaGeneration.claimReview;
+    }
     maaQueue?.reviewSettled?.();
   }
   if(next.maa?.runtimePending&&!next.maa.invalid&&allowed.maa)suspended.set("maa",allowed.maa);
