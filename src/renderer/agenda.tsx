@@ -3,7 +3,7 @@ import {
   ArrowLeft, ArrowUpRight, Bell, BookOpen, CalendarDays, Check, ChevronLeft, ChevronRight,
   CircleCheck, Clock3, ListTodo, Pencil, Plus, RefreshCw, Timer, Trash2, X,
 } from "lucide-react";
-import {atNoon,dayKey,entriesFor,homeworkRows,reminders,repeats,shift,shiftMonth,span} from "../main/agenda-model.mjs";
+import {atNoon,dayAfterSave,dayKey,entriesFor,homeworkRows,reminders,repeats,shift,shiftMonth,span} from "../main/agenda-model.mjs";
 import "./agenda.css";
 
 type Personal = {
@@ -159,7 +159,8 @@ export function AgendaCenter({page,now,tasks,dailyIssue,homework,openPage,home,a
       setPersonal(next.items);setReadOnly(next.readOnly);loaded(true);
       if(arg.op!=="list"){
         edit(null);confirmMove(null);
-        if(arg.day&&arg.op!=="complete")select(arg.day);
+        const previous=arg.op==="edit"?personal.find(item=>item.id===arg.id):undefined;
+        select(current=>dayAfterSave(current,arg,previous));
         if(arg.op==="add"){setKind("all");setStatus("all")}
         say(arg.op==="delete"?"日程已删除":"日程已保存");
       }

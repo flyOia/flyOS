@@ -34,6 +34,13 @@ export function occurs(row,day) {
     default:return day===row.day;
   }
 }
+// An editor carries the series start even when opened from a later occurrence.
+// Moving the series explicitly takes precedence over retaining the viewed day.
+export function dayAfterSave(day,change,previous){
+  if(change.op==="add")return change.day;
+  if(change.op!=="edit")return day;
+  return change.day===previous?.day&&occurs(change,day)?day:change.day;
+}
 // Share local calendar semantics with the phone projection. A date without
 // a clock stays a date, including when choosing a limited set of assignments.
 export function homeworkTiming(row,now) {
