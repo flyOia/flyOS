@@ -851,3 +851,65 @@ test("进程返回成功但自选回执越界时，磁盘、战报和统计均�
   assert.equal(totals.medicine,0);
   assert.equal(totals.drops[0].qty,1);
 });
+
+for(const [mode, expected] of [
+  ["regrant",/授权已变化/], ["denied",/授权/], ["check-error",/授权/],
+  ["stage",/指定关卡.*重新选关/], ["material",/指定材料/],
+  ["config",/配置.*MuMu/], ["version",/版本/], ["non-fight",/配置/],
+  ["remote",/连接 MAA.*远程连接/], ["runner-error",/执行器异常/], ["unchanged",null],
+]){
+  test("排队后的执行前复核与重启记录 · "+mode, async t=>{
+    const layout=fixture(t), {app}=appFixture(layout);
+    const entered=Promise.withResolvers(),finish=Promise.withResolvers();
+    let epoch=1, running=true, calls=0, shutdowns=0;
+    const options={layout,remote:{},allowed:allow,generation:()=>epoch,digest:()=>"same-build",
+      recheck(){
+        if(!running&&mode==="check-error")throw Error("test-private-path");
+        return running||mode!=="denied";
+      },
+      runner:{
+        async run(round,ctx){
+          calls++;
+          if(calls===1){ctx.claim();entered.resolve();await finish.promise;}
+          else if(mode==="remote")return {state:"failed",reason:"remote",stage:"online"};
+          else if(mode==="runner-error")throw Error("test-private-path");
+          return {state:"success"};
+        },
+        async shutdown(){shutdowns++;return true}
+      }};
+    const q=createQueue(options);
+    await q.submit(daily);
+    await entered.promise;
+    const fight={stage:"1-7",times:1};
+    if(mode==="material")fight.material={id:"30012",count:1};
+    const input=mode==="non-fight"?{tasks:["Award"]}:
+      ["regrant","denied","check-error","remote"].includes(mode)?daily:{tasks:["Fight"],fight};
+    await q.submit(input);
+    assert.equal(q.snapshot().waiting.length,1);
+    if(mode==="regrant")epoch++;
+    if(mode==="stage")json(path.join(app,"resource/stages.json"),[]);
+    if(mode==="material")json(path.join(app,"resource/item_index.json"),{});
+    if(mode==="config"||mode==="non-fight")json(path.join(app,"config/gui.new.json"),{});
+    if(mode==="version")fs.unlinkSync(path.join(app,"MAA.deps.json"));
+    running=false;
+    finish.resolve();
+    await q.stop("drain");
+    const [second,first]=q.snapshot().history;
+    assert.equal(first.status,"成功");
+    assert.equal(second.status,expected?"失败":"成功");
+    const rejected=!!expected&&!["remote","runner-error"].includes(mode);
+    assert.equal(calls,rejected?1:2);
+    assert.equal(shutdowns,1);
+    if(expected){
+      assert.match(second.detail,expected);
+      if(rejected)assert.match(second.detail,/执行前复核.*未下发/);
+      else assert.doesNotMatch(second.detail,/执行前复核/);
+      assert.doesNotMatch(second.detail,/test-private-path|未通过授权、连接或任务校验/);
+    }
+    running=true;
+    const saved=createQueue(options).snapshot().history;
+    assert.equal(saved.length,2);
+    assert.equal(saved[0].detail,second.detail);
+    assert.equal(shutdowns,1);
+  });
+}
