@@ -2,7 +2,7 @@
   "apiVersion": 1,
   "id": "maa",
   "name": "MAA · 明日方舟",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "provider": {
     "type": "python",
     "entry": "worker.py",

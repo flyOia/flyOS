@@ -28,7 +28,7 @@ ol { padding-left:20px; margin-bottom:0 }
   <section data-detail class="stack" id="start">
     <h2>新一轮任务</h2>
     <div id="tasks" class="split"></div>
-    <small>自选基建使用自动换班，公开招募最多 4 次。信用购物包含访问好友。</small>
+    <small>按勾选顺序执行，取消后重新勾选会排到末尾。基建自动换班，公开招募最多 4 次，信用购物包含访问好友。</small>
     <div id="fight" hidden>
       <label for="stage">关卡指定</label>
       <select id="stage"></select>
@@ -40,7 +40,10 @@ ol { padding-left:20px; margin-bottom:0 }
           <input id="quantity" aria-label="指定材料数量" type="number" value="1" min="1" max="999" inputmode="numeric">
         </div>
         <select id="material" aria-label="选择材料"></select>
-        <div class="row"><label for="series">代理倍率</label><select id="series"></select></div>
+        <div class="row">
+          <label><input type="checkbox" id="useSeries">代理倍率</label>
+          <select id="series" aria-label="本轮代理倍率" disabled></select>
+        </div>
       </details>
     </div>
     <div class="tint"><b>本轮顺序</b><p id="preview"></p><p id="limits" class="muted"></p></div>
@@ -56,9 +59,14 @@ ol { padding-left:20px; margin-bottom:0 }
 const { $, node } = fly;
 const tasks = { Fight:"刷理智", Infrast:"基建换班", Recruit:"公开招募", Mall:"信用购物", Award:"领取奖励" };
 const counts = { medicine:"使用药剂", stone:"使用源石", times:"指定次数" };
+const taskOrder = new Set();
 for (const [key, name] of Object.entries(tasks)) {
   const label = node($("tasks"), "label");
   const check = node(label, "input"); check.type = "checkbox"; check.id = key;
+  check.oninput = () => {
+    if (check.checked) taskOrder.add(key);
+    else taskOrder.delete(key);
+  };
   node(label, "span", name);
 }
 for (const [key, name] of Object.entries(counts)) {
@@ -85,12 +93,14 @@ function options(select, ids, titles, placeholder) {
   if (ids.includes(selected)) select.value = selected;
 }
 function preview() {
-  const list = Object.keys(tasks).filter(key => $(key).checked);
-  const payload = { tasks:list };
-  $("fight").hidden = !list.includes("Fight");
-  let valid = list.length > 0, limits = "";
-  if (list.includes("Fight")) {
-    const fight = payload.fight = { stage:$("stage").value, series:Number($("series").value) };
+  const payload = { tasks:[...taskOrder] };
+  const fighting = taskOrder.has("Fight");
+  $("fight").hidden = !fighting;
+  let valid = taskOrder.size > 0, limits = "";
+  if (fighting) {
+    const series = $("series");
+    series.disabled = !$("useSeries").checked;
+    const fight = payload.fight = { stage:$("stage").value, series:series.disabled ? 1 : Number(series.value) };
     valid = valid && !!fight.stage;
     for (const key of Object.keys(counts)) {
       const input = $(key + "Count");
@@ -108,16 +118,19 @@ function preview() {
     if (fight.times && fight.times < fight.series) valid = false;
     limits = "药剂最多 " + (fight.medicine || 0) + " · 源石最多 " + (fight.stone || 0)
       + (fight.times ? " · 最多 " + fight.times + " 次" : " · 不限次数")
-      + " · " + $("series").selectedOptions[0].textContent
+      + " · 代理倍率 " + (fight.series === 0 ? "自动" : fight.series + " 倍")
       + (fight.material ? " · " + $("material").selectedOptions[0].textContent + " × " + (fight.material.count || "—") : "");
   }
   $("limits").textContent = limits;
-  $("preview").textContent = list.length ? ["唤醒游戏", ...list.map(k => k === "Fight" ? payload.fight.stage || "未选关卡" : tasks[k])].join(" → ") : "勾选任务以预览顺序";
+  const steps = payload.tasks.map(key => key === "Fight"
+    ? (payload.fight.stage || "未选关卡") + (payload.fight.times ? " × " + payload.fight.times : "")
+    : tasks[key]);
+  $("preview").textContent = steps.length ? ["唤醒游戏", ...steps].join(" → ") : "勾选任务以预览顺序";
   const disabled = !fly.can("setStage") || snapshot?.draining || snapshot?.closing || snapshot?.blocked || snapshot?.opening;
   $("run").disabled = disabled || !valid;
   $("note").textContent = snapshot?.saving ? "电脑正在核对队列记录" :
     snapshot?.storagePaused ? "请在电脑的双端队列中检查存储并恢复" : disabled ? snapshot?.blocked ? "电脑无法确认 MAA 配置或开放关卡" : "请检查电脑授权和队列状态"
-    : !valid ? "请选择任务和关卡。数量为 1–999，倍率不能高于指定次数。" : "按提交顺序执行，最后一轮完成后将关闭模拟器。";
+    : !valid ? "请选择任务和关卡。数量为 1–999，倍率不能高于指定次数。" : "各轮按提交顺序执行，最后一轮完成后将关闭模拟器。";
   return payload;
 }
 $("start").oninput = preview;
