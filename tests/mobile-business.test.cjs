@@ -239,6 +239,16 @@ function card(id) {
   return { send, elements, sent };
 }
 
+function maaInput(e, key, value) {
+  const field = e[key];
+  if (typeof value === "boolean") field.checked = value;
+  else field.value = String(value);
+  // An input event reaches the control before it bubbles up to the form.
+  const event = {target:field};
+  field.oninput?.(event);
+  e.start.oninput(event);
+}
+
 test("六张业务卡片均可无窗口切换详情，断线禁止操作，选关范围只取当前输入", () => {
   for (const id of ids) {
     const { send,elements:e,sent } = card(id);
@@ -250,11 +260,10 @@ test("六张业务卡片均可无窗口切换详情，断线禁止操作，选�
     assert.equal(e.content.hidden,false);
     send(data,true);
     if (id==="maa") {
-      e.Fight.checked = true;
-      e.stage.value = "1-7";
-      e.times.checked = true;
-      e.timesCount.value = "6";
-      e.start.oninput();
+      maaInput(e,"Fight",true);
+      maaInput(e,"stage","1-7");
+      maaInput(e,"times",true);
+      maaInput(e,"timesCount",6);
       assert.equal(e.run.disabled,false);
       e.run.onclick();
       assert.deepEqual(JSON.parse(JSON.stringify(sent[0].payload)),{tasks:["Fight"],fight:{stage:"1-7",times:6,series:1}});
@@ -276,6 +285,117 @@ test("六张业务卡片均可无窗口切换详情，断线禁止操作，选�
       send(data,true,{online:false,actions:[]});
       assert.equal(e.reserve.disabled,true);
     } else assert.equal(sent.length,0);
+  }
+});
+
+test("MAA 手机按勾选顺序预览和提交，重勾排到末尾，刷新与重复事件不改顺序", () => {
+  const {send,elements:e,sent} = card("maa");
+  const data = projection("maa",sandboxCatalog);
+  const input = (key,value) => maaInput(e,key,value);
+  send(data,true);
+  assert.equal(e.run.disabled,true);
+  for (const task of ["Award","Mall","Fight","Recruit","Infrast"]) input(task,true);
+  assert.equal(e.run.disabled,true);
+  input("stage","1-7");
+  assert.equal(e.preview.textContent,"唤醒游戏 → 领取奖励 → 信用购物 → 1-7 → 公开招募 → 基建换班");
+  input("Mall",false);
+  assert.equal(e.preview.textContent,"唤醒游戏 → 领取奖励 → 1-7 → 公开招募 → 基建换班");
+  input("Mall",true);
+  input("Award",true);
+  input("target",true);
+  assert.equal(e.run.disabled,true);
+  input("material","30012");
+  input("quantity",7);
+  for (let i=0;i<3;i++) send({...data,waitingCount:i},true);
+  const order = ["Award","Fight","Recruit","Infrast","Mall"];
+  assert.equal(e.preview.textContent,"唤醒游戏 → 领取奖励 → 1-7 → 公开招募 → 基建换班 → 信用购物");
+  assert.match(e.limits.textContent,/药剂最多 0 · 源石最多 0 .*固源岩 × 7/);
+  assert.equal(e.run.disabled,false);
+  e.run.onclick();
+  send(data,true);
+  e.run.onclick();
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].action,"setStage");
+  const payload = structuredClone(sent[0].payload);
+  assert.deepEqual(payload,{tasks:order,fight:{stage:"1-7",series:1,material:{id:"30012",count:7}}});
+  const summary = actionSummary({data},"setStage",payload);
+  assert.equal(summary.split("\n")[0],"领取奖励 → 刷理智 → 公开招募 → 基建换班 → 信用购物");
+  assert.match(summary,/关卡 1-7 · 次数不限\n药剂上限 0 · 源石上限 0\n代理倍率 1 倍\n指定材料 固源岩 × 7/);
+  const {steps,title} = plan(payload,sandboxCatalog,true);
+  assert.deepEqual(steps.map(step=>step.type),["StartUp",...order]);
+  assert.equal(e.preview.textContent,"唤醒游戏 → "+title);
+  assert.deepEqual(steps[2].params.drops,{"30012":7});
+  assert.deepEqual([steps[2].params.medicine,steps[2].params.stone],[0,0]);
+  send(null,true,{type:"fly:receipt",requestId:sent[0].requestId,ok:true});
+  input("Fight",false);
+  assert.equal(e.fight.hidden,true);
+  assert.equal(e.limits.textContent,"");
+  e.run.onclick();
+  assert.deepEqual(structuredClone(sent[1].payload),{tasks:["Award","Recruit","Infrast","Mall"]});
+});
+
+test("MAA 手机只校验和提交生效倍率，开关保留自动和固定选择，资源上限独立", () => {
+  const {send,elements:e,sent} = card("maa");
+  const data = projection("maa",sandboxCatalog);
+  const input = (key,value) => maaInput(e,key,value);
+  send(data,true);
+  input("Fight",true);
+  input("stage","1-7");
+  input("times",true);
+  input("timesCount",3);
+  assert.equal(e.useSeries.checked,false);
+  assert.equal(e.series.disabled,true);
+  assert.deepEqual(e.series.children.map(option=>Number(option.value)),[0,1,2,3,4,5,6,7,8,9,10]);
+  const submit = (series,times,medicine=0,stone=0) => {
+    const label = series === 0 ? "自动" : series+" 倍";
+    assert.ok(e.limits.textContent.includes("代理倍率 "+label));
+    assert.equal(e.run.disabled,false);
+    const before = sent.length;
+    e.run.onclick();
+    assert.equal(sent.length,before+1);
+    const {payload,requestId} = sent[before];
+    assert.equal(payload.fight.series,series);
+    assert.ok(actionSummary({data},"setStage",payload).includes("代理倍率 "+label));
+    const {title,steps} = plan(payload,sandboxCatalog,true);
+    assert.equal(e.preview.textContent,"唤醒游戏 → "+title);
+    const {params} = steps[1];
+    assert.deepEqual([params.series,params.times,params.medicine,params.stone],[series,times,medicine,stone]);
+    send(null,true,{type:"fly:receipt",requestId,ok:true});
+  };
+  submit(1,3);
+  input("useSeries",true);
+  assert.equal(e.series.disabled,false);
+  input("series",10);
+  assert.equal(e.run.disabled,true);
+  e.run.onclick();
+  assert.equal(sent.length,1);
+  input("useSeries",false);
+  send(data,true);
+  assert.equal(e.series.disabled,true);
+  submit(1,3);
+  input("useSeries",true);
+  assert.equal(e.series.value,"10");
+  assert.equal(e.run.disabled,true);
+  input("timesCount",10);
+  input("medicine",true);
+  input("medicineCount",2);
+  input("stone",true);
+  input("stoneCount",1);
+  submit(10,10,2,1);
+  input("medicine",false);
+  input("stone",false);
+  input("series",0);
+  input("timesCount",1);
+  submit(0,1);
+  input("useSeries",false);
+  submit(1,1);
+  input("useSeries",true);
+  assert.equal(e.series.value,"0");
+  input("times",false);
+  submit(0,undefined);
+  for (let series=1;series<=10;series++) {
+    input("series",series);
+    submit(series,undefined);
   }
 });
 
