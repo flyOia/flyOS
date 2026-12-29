@@ -2,7 +2,7 @@ const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),
 const {randomBytes,createHash}=require('node:crypto')
 const {parse}=require('./maa-state.cjs')
 const {spawn}=require('node:child_process')
-const {createReportStore,unknown,cancelled,unregistered}=require('./maa-report-store.cjs')
+const {createReportStore,unknown,cancelled,unregistered,waitingImage,readImage,closedImage,expiredImage,reportStatus}=require('./maa-report-store.cjs')
 const {summary,harvest,reconcileDepot,roundLoot,legacyRun}=require('./maa-records.cjs')
 function program(file,args,stdin,timeout=12000,env={}){
  return new Promise((ok,fail)=>{
@@ -78,7 +78,47 @@ function service(layout,remote,deps={}){
  const log=msg=>{try{fs.appendFileSync(path.join(layout.logs,'maa','bark.log'),new Date().toISOString()+' '+msg+'\n')}catch{}}
  let busy=false,cache,pending
  const shares=new Map()
- let generation=0, resumedGeneration
+ let generation=0, resumedGeneration, latest, imageWrites=0
+ function receipt(id){
+   const status=store.receipt(id)
+   if(status!==waitingImage)return status
+   // Image servers are process-local. A restart cannot restore a link.
+   const share=[...shares.values()].find(s=>s.entry.roundId===id)
+   if(!share)return closedImage
+   return Date.now()>=share.until?expiredImage:status
+ }
+ // On restart there may be many orphaned links. Retire them in one
+ // local write, keeping the original delivery order and claim IDs.
+ function reconcileImages(state){
+   const missing=new Set()
+   for(const [id,status] of state.roundResults||[]){
+     if(status===waitingImage&&receipt(id)===closedImage)missing.add(id)
+   }
+   if(!missing.size)return
+   const patch={roundResults:state.roundResults.map(pair=>missing.has(pair[0])?[pair[0],closedImage]:pair)}
+   if(state.last?.status===waitingImage&&missing.has(state.last.roundId))
+     patch.last={...state.last,status:closedImage}
+   save(patch,state)
+ }
+ function settleImage(entry,status){
+   if(entry.status!==waitingImage)return
+   entry.status=status
+   if(entry.roundId){
+     if(store.receipt(entry.roundId)!==waitingImage)return
+     imageWrites++
+     void store.finish(entry.roundId,status).finally(()=>{
+       imageWrites--
+       try{deps.receiptChanged?.()}catch{log("队列稍后同步取图记录")}
+     })
+   }else if(latest===entry){
+     // A manual report or screenshot has no automatic delivery claim.
+     try{
+       const s=load()
+       if(s.last?.status===waitingImage&&s.last.id===entry.id&&s.last.at===entry.at&&!s.last.roundId)
+         save({last:{...s.last,status}},s)
+     }catch{log("取图记录未保存")}
+   }
+ }
  function discard(link){
    const share=shares.get(link)
    if(share){
@@ -89,17 +129,28 @@ function service(layout,remote,deps={}){
  }
  function revoke(){
    generation++
-   for(const link of shares.keys())discard(link)
+   for(const [link,share] of shares){
+     discard(link)
+     settleImage(share.entry,Date.now()>=share.until?expiredImage:closedImage)
+   }
  }
  function permitted(ticket){
    try{return ticket===generation&&deps.authorized?.()!==false}
    catch{return false}
  }
+ // Older releases could record a GET after an unsuccessful POST. Keep
+ // unconfirmed claims ambiguous unless there is separate acceptance evidence.
+ function lastStatus(last){
+   if(last.status===readImage&&last.roundId&&last.accepted!==true&&store.receipt(last.roundId)===unknown)return unknown
+   return last.status
+ }
  const prefs=()=>{
    const s=load(),last=s.last
-   if(last?.status==="Bark 已接收 · 等待取图"){
-     if(Date.now()-last.at>=(last.lifetime||600000))last.status="取图链接已过期 · 未检测到下载"
-     else if(![...shares.values()].some(v=>v.at===last.at&&v.id===last.id))last.status="Bark 已接收 · 取图链接已关闭"
+   if(last)last.status=lastStatus(last)
+   if(last?.status===waitingImage){
+     if(last.roundId)last.status=reportStatus({id:last.roundId,report:last.status},receipt)
+     else if(Date.now()-last.at>=(last.lifetime||600000))last.status=expiredImage
+     else if(![...shares.values()].some(v=>v.entry.at===last.at&&v.entry.id===last.id))last.status=closedImage
    }
    return {auto:s.auto===true,recruitScan:s.recruitScan===true,hasKey:fs.existsSync(keyfile),last,busy}
  }
@@ -154,16 +205,22 @@ function service(layout,remote,deps={}){
     if(net){
      const buffer=screen?bytes:await poster(r)
      if(shares.size>=6)throw Error('图片链接数量已达上限')
-     const share=deps.publish|| (async (net,buf,ttl,read)=>{
+     const makeLink=deps.publish|| (async (net,buf,ttl,read)=>{
        return publish(net,buf,ttl,read,active)
      })
-     link=await share(net,buffer,lifetime,()=>{
-       if(!active())return
+     link=await makeLink(net,buffer,lifetime,()=>{
+       const share=shares.get(link)
+       if(!active()||share?.entry!==entry||fetched)return
+       if(Date.now()>=share.until){settleImage(entry,expiredImage);return}
        fetched=true
-       try{if(load().last?.at===entry.at)save({last:{...entry,status:'图片已被读取'}})}catch{}
+       // A GET during POST is provisional until Bark confirms acceptance.
+       settleImage(entry,readImage)
      })
-     const timer=setTimeout(()=>shares.delete(link),lifetime).unref()
-     shares.set(link,{at:entry.at,id:entry.id,timer})
+     const timer=setTimeout(()=>{
+       shares.delete(link)
+       settleImage(entry,expiredImage)
+     },lifetime).unref()
+     shares.set(link,{entry,until:Date.now()+lifetime,timer})
     }
    }catch{fallback='图片服务不可用'}
    if(screen&&!link)throw Error(fallback+'，未发送截图')
@@ -184,10 +241,11 @@ function service(layout,remote,deps={}){
     return skip
    }
    await (deps.post||post)(message)
+   if(link&&entry.roundId)entry.accepted=true
    if(!link)entry.status="已发纯文字 · "+fallback
-   else if(fetched)entry.status="图片已被读取"
-   else entry.status=ticket===generation?"Bark 已接收 · 等待取图":"Bark 已接收 · 取图链接已关闭"
-   try{save({last:entry})}catch{log("最近一次推送记录未保存")}
+   else if(fetched)entry.status=readImage
+   else entry.status=ticket===generation?waitingImage:closedImage
+   try{save({last:entry});latest=entry}catch{log("最近一次推送记录未保存")}
    log(entry.kind+' '+entry.status)
    return entry.status
   }catch(e){
@@ -343,14 +401,14 @@ function service(layout,remote,deps={}){
  let resuming
  return {
   // The updater must also wait for background retries and receipt writes.
-  isBusy:()=>busy||!!resuming||active.size>0,
+  isBusy:()=>busy||!!resuming||active.size>0||imageWrites>0,
   canScanRecruitment(){
     try{return load().recruitScan===true&&deps.authorized?.()===true}catch{return false}
   },
   capture,stage,
   restore:store.restore,
   restoreReceipt:store.restoreReceipt,
-  receipt:store.receipt,
+  receipt,
   async round(row,authorized,ticket=store.capture(),onRegistered,canResume){
     // Depot history is independent of whether automatic notifications are on.
     const record=authorized&&dailyRecord(row)
@@ -389,9 +447,10 @@ function service(layout,remote,deps={}){
      store.retireExpiredDaily()
      restore()
      const {last}=load()
-     if(last?.roundId)store.restoreReceipt(last.roundId,last.status)
+     if(last?.roundId)store.restoreReceipt(last.roundId,lastStatus(last))
      await store.flush()
      const current=load()
+     try{reconcileImages(current)}catch{log("取图链接状态未保存")}
      pending=current.pending
      const ticket={auto:current.auto,cycle:current.autoCycle}
      for(const row of current.pendingRounds||[]){
@@ -439,13 +498,13 @@ function service(layout,remote,deps={}){
   revoke,
   async action({op,id,value}={}){
     if(op==='summary'){
-      const data=summary(layout)
+      const data=summary(layout,undefined,row=>reportStatus(row,receipt))
       try{
         const bark=prefs()
         const pendingIds=new Set(load().pendingRounds?.map(row=>row.id))
         for(const run of data.runs)if(run.roundId){
           if(closing.has(run.roundId))run.closingNote="正在核实模拟器关闭结果"
-          run.report=store.receipt(run.roundId)||(active.has(run.roundId)?"等待战报回执":pendingIds.has(run.roundId)?"战报待发":undefined)
+          run.report=receipt(run.roundId)||(active.has(run.roundId)?"等待战报回执":pendingIds.has(run.roundId)?"战报待发":undefined)
         }
         return {...data,bark}
       }catch(e){return {...data,reportProblem:e.message}}

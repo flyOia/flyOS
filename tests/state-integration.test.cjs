@@ -170,6 +170,23 @@ test("图片发送后停用，关闭链接并保留已接收结论，迟到的�
   assert.equal(h.state.posts,1);
 });
 
+test("同毫秒再次发送同一张截图，旧链接的取图不能改写最近回执",async t=>{
+  const reads=[],now=Date.now();
+  t.mock.method(Date,"now",()=>now);
+  const h=fixture(t,{publish:async(net,buf,ttl,read)=>{
+    reads.push(read);
+    return {url:"https://mock.invalid/"+reads.length,close(){}};
+  }});
+  await h.send();await h.send();
+  const status=async()=>(await h.reports.action({op:"summary"})).bark.last.status;
+  reads[0]();
+  assert.equal(await status(),"Bark 已接收 · 等待取图");
+  reads[1]();
+  assert.equal(await status(),"图片已被读取");
+  h.reports.revoke();
+  assert.equal(h.state.posts,2);
+});
+
 test("已发布的取图地址每次访问都检查当前授权",async t=>{
   const http=require("node:http");
   let handle,granted=true,reads=0;

@@ -10,7 +10,7 @@ const { normalizeRecruitment } = require("./maa-recruit.cjs");
 const { statistics, validCombatStats } = require("./maa-records.cjs");
 const storage = require("./queue-state.cjs");
 const { waitLimit } = require("./maa-auth.cjs");
-const {unknown,unregistered,staged,registered} = require("./maa-report-store.cjs");
+const {unknown,unregistered,staged,registered,reportStatus} = require("./maa-report-store.cjs");
 
 const transientIO = new Set(["EBUSY", "EACCES", "EPERM", "EAGAIN", "EINTR", "EMFILE", "ENFILE", "ETXTBSY"]);
 const retryDelays = [80, 240, 600, 1200];
@@ -271,9 +271,7 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
     return (row.report === unregistered || row.report === staged) && !!row.reportTicket;
   }
   function reportFor(row) {
-    if (!row.report || ["等待授权后发送", "战报准备失败，等待重试", unregistered, unknown, staged, registered].includes(row.report))
-      return reports?.receipt?.(row.id) || row.report;
-    return row.report;
+    return reportStatus(row, reports?.receipt);
   }
   function syncReports() {
     // The queue remains the only writer of queue history. A concurrent task

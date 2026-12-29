@@ -36,6 +36,165 @@ function setup(t) {
   return {layout,start,day,lines,save,depot,scan,daily,history,report,posts,renders,allowed,open,
     authorize(value){authorized=value},advance(ms){now+=ms}};
 }
+// Prior versions only wrote a delayed GET to "last". That GET could
+// arrive even after a timeout. It cannot establish acceptance by itself.
+for(const mode of ["waiting","unknown","accepted"]){
+  test("升级后按同轮证据恢复取图，保留未知的投递结果 · "+mode,async t=>{
+    const h=setup(t),id="older-round";
+    const prior=mode==="waiting"?"Bark 已接收 · 等待取图":"战报未确认送达";
+    const expected=mode==="unknown"?prior:"图片已被读取";
+    const last={id:"fixture",roundId:id,status:"图片已被读取",at:h.start};
+    if(mode==="accepted")last.accepted=true;
+    write(h.report,{auto:true,last,roundIds:[id],roundResults:[[id,prior]]});
+    write(h.history,{history:[{id,title:"完整日常",report:prior}],pending:[],requests:[]});
+    for(let i=0;i<2;i++){
+      const reports=h.open(),queue=createQueue({layout:h.layout,remote:{},reports,allowed:h.allowed});
+      await reports.resume();queue.syncReports();
+      assert.equal(reports.receipt(id),expected);
+      assert.equal((await reports.action({op:"summary"})).bark.last.status,expected);
+      assert.equal(queue.snapshot().history[0].report,expected);
+      assert.equal(readState(h.history).history[0].report,expected);
+    }
+    assert.deepEqual(h.posts,[]);
+  });
+}
+
+// Both pending reports can be prepared in the same millisecond on recovery.
+// The GET callbacks belong to the individual links, not to the latest POST.
+for(const mode of ["first","second","reverse","early","closed","restart","lost","expired","busy"]){
+  test("双轮补发后按原轮同步取图回执 · "+mode,{timeout:5000},async t=>{
+    const h=setup(t),reads=[],posts=[];
+    h.lines.push("队列已结束");
+    write(h.daily,[0,1].flatMap(n=>h.lines.map((s,i)=>h.day.slice(5)+" 12:00:"+n+i+" "+s)).join("\n"));
+    h.advance(20000);
+    const rows=[0,1].map(n=>({id:"round-"+n,source:n?"定时":"电脑",daily:true,title:"完整日常",
+      started:h.start+n*10000,ended:h.start+n*10000+6000,status:"成功",report:"等待授权后发送"}));
+    write(h.history,{history:[...rows].reverse(),pending:[],requests:[]});
+    let q;
+    const open=()=>service(h.layout,null,{authorized:h.allowed,key:async()=>"mock",network:async()=>({}),
+      render:async()=>Buffer.from("mock"),publish:async(net,buf,ttl,read)=>{
+        reads.push(read);return {url:"https://mock.invalid/"+reads.length,close(){}};
+      },post:async message=>{
+        posts.push(message.image);
+        if(mode==="early")reads.at(-1)();
+        if(mode==="lost"&&posts.length===2)throw Error("mock timeout");
+      },receiptChanged:()=>q.syncReports()});
+    const reports=open();
+    for(const row of rows)await reports.round(row,false);
+    q=createQueue({layout:h.layout,remote:{},reports,allowed:h.allowed});
+    await reports.resume();q.syncReports();
+    assert.deepEqual(posts,["https://mock.invalid/1","https://mock.invalid/2"]);
+    const waiting="Bark 已接收 · 等待取图",read="图片已被读取",closed="Bark 已接收 · 取图链接已关闭";
+    const expired="取图链接已过期 · 未检测到下载",unknown="战报未确认送达";
+    const expected=mode==="early"?[read,read]:[waiting,mode==="lost"?unknown:waiting];
+    const order=JSON.parse(fs.readFileSync(h.report)).roundResults.map(([id])=>id);
+    const check=async svc=>{
+      const summary=await svc.action({op:"summary"});
+      assert.deepEqual(rows.map(r=>svc.receipt(r.id)),expected);
+      assert.deepEqual(q.snapshot().history.map(r=>r.report).reverse(),expected);
+      assert.deepEqual(summary.runs.map(r=>r.report).reverse(),expected);
+      assert.deepEqual(readState(h.history).history.map(r=>r.report).reverse(),expected);
+      assert.equal(summary.bark.last.roundId,rows[1].id);
+      if(mode!=="lost")assert.equal(summary.bark.last.status,expected[1]);
+      else assert.doesNotMatch(summary.bark.last.status,/已接收|已被读取/);
+    };
+    await check(reports);
+    if(mode==="busy"){
+      const rename=fs.renameSync;
+      let locked=true;
+      t.mock.method(fs,"renameSync",(from,to)=>{
+        if(to===h.report&&locked){locked=false;throw Object.assign(Error("busy"),{code:"EBUSY"});}
+        return rename(from,to);
+      });
+    }
+    if(mode==="closed"){reports.revoke();expected.fill(closed);}
+    if(mode==="expired"){h.advance(13*3600000);expected.fill(expired);}
+    for(const index of ({first:[0,0],second:[1],reverse:[1,0],closed:[0,1],expired:[0,1],lost:[1],busy:[0]})[mode]||[]){
+      reads[index]();
+      if(expected[index]===waiting)expected[index]=read;
+      while(reports.isBusy())await new Promise(r=>setTimeout(r,10));
+      await check(reports);
+    }
+    const reboot=open();
+    q=createQueue({layout:h.layout,remote:{},reports:reboot,allowed:h.allowed});
+    await reboot.resume();q.syncReports();
+    for(const i of [0,1])if(expected[i]===waiting)expected[i]=closed;
+    await check(reboot);
+    assert.equal(posts.length,2);
+    const saved=JSON.parse(fs.readFileSync(h.report));
+    assert.equal(saved.pendingRounds.length,0);
+    const receipts=new Map(saved.roundResults);
+    assert.deepEqual([...receipts.keys()],order);
+    assert.deepEqual(rows.map(row=>receipts.get(row.id)),expected);
+    reports.revoke();reboot.revoke();
+  });
+}
+
+for(const mode of ["executing","retry","reboot"]){
+  test("图片已读取时保留同轮回执，不重做发送 · "+mode,{timeout:5000},async t=>{
+    const h=setup(t),blocked=Promise.withResolvers(),release=Promise.withResolvers();
+    h.lines.push("队列已结束");h.save();
+    let q,read,posts=0,attempts=0,writes,writeFaults=0;
+    const open=()=>service(h.layout,null,{authorized:h.allowed,key:async()=>"mock",network:async()=>({}),
+      render:async()=>Buffer.from("mock"),publish:async(_net,_buf,_ttl,onRead)=>{
+        read=onRead;
+        return {url:"https://mock.invalid/image",close(){}};
+      },post:async()=>{posts++},receiptChanged:()=>q.syncReports()});
+    const reports=open();
+    const queue=reports=>createQueue({layout:h.layout,remote:{},allowed:h.allowed,reports,runner:{
+      async run(){
+        if(!attempts++){h.advance(6000);return {state:"success"};}
+        blocked.resolve();
+        await release.promise;
+        return {state:"success"};
+      }
+    }});
+    q=queue(reports);
+    const rename=fs.renameSync;
+    if(mode!=="executing")writes=t.mock.method(fs,"renameSync",(from,to)=>{
+      if(to===h.report){
+        const status=JSON.parse(fs.readFileSync(from)).roundResults?.[0]?.[1];
+        if((mode==="retry"&&status==="Bark 已接收 · 等待取图")||(mode==="reboot"&&status==="图片已被读取")){
+          writeFaults++;
+          blocked.resolve();
+          throw Object.assign(Error("test write"),{code:mode==="retry"?"EBUSY":"ENOSPC"});
+        }
+      }
+      return rename(from,to);
+    });
+    const {id}=await q.submit({daily:true});
+    if(mode==="retry"){
+      await blocked.promise;read();writes.mock.restore();
+      await q.stop("drain");
+    }else{
+      await q.stop("drain");q.resume();
+      if(mode==="executing"){
+        await reports.action({op:"auto",value:false});
+        await q.submit({daily:true});await blocked.promise;
+      }
+      read();
+      if(mode==="reboot")writes.mock.restore();
+    }
+    while(reports.isBusy())await new Promise(r=>setTimeout(r,5));
+    const page=await reports.action({op:"summary"});
+    assert.equal(q.snapshot().history[0].report,"图片已被读取");
+    assert.equal(writeFaults,mode==="executing"?0:1);
+    assert.equal(page.runs[0].report,"图片已被读取");
+    if(mode==="executing"){
+      assert.equal(readState(h.history).pending.length,1);
+      release.resolve();
+      while(q.busy())await new Promise(r=>setTimeout(r,5));
+    }
+    assert.equal(readState(h.history).history.find(r=>r.id===id).report,"图片已被读取");
+    const restored=open();
+    q=queue(restored);
+    await restored.resume();
+    assert.equal(restored.receipt(id),"图片已被读取");
+    assert.equal(posts,1);
+    reports.revoke();restored.revoke();
+  });
+}
+
 for(const mode of ["normal","off","switched","expired","missing","different","busy"]){
   test("恢复独立核对仓库和投递，不重跑或关机 · "+mode,async t=>{
     const h=setup(t),reports=h.open();

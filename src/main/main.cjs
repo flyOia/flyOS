@@ -904,7 +904,10 @@ function startMaaRuntime(){
   runtimeTimer=undefined;
   runtimeIssue="";
   if(remoteConfig)maaRemote=require("./maa/maa-remote.cjs")(remoteConfig,currentMaaGrant,captureMaaGrant);
-  if(maaRemote)maaReports=require("./maa/maa-bark.cjs").service(layout,maaRemote,{authorized:currentMaaGrant});
+  if(maaRemote)maaReports=require("./maa/maa-bark.cjs").service(layout,maaRemote,{
+    authorized:currentMaaGrant,
+    receiptChanged:()=>{if(!quitting)maaQueue?.syncReports()},
+  });
   maaQueue=createMaaQueue();
   queueChanged();
 }

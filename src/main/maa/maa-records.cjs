@@ -408,7 +408,7 @@ function gains(days,date,dir){
  return {from:yesterday.at,to:today.at,items}
 }
 
-function summary(layout,target){
+function summary(layout,target,reportFor=row=>row.report){
  const runs=target?recoveryRuns(layout)
    .filter(run=>!run.roundId&&withinRound(run,target)).map(run=>({...run})):
    records(tail(path.join(layout.logs,"maa","daily.log")))
@@ -430,7 +430,7 @@ function summary(layout,target){
      run.window={started:match.started,ended:match.ended}
      run.closed=match.closed
      run.closingNote=match.cleanup==="pending"?"模拟器收尾待确认":match.detail
-     run.report=match.report
+     run.report=reportFor(match)
      if(run.verified&&run.state==="已完成"&&match.status==="成功"&&match.recruitment&&
         runs.filter(other=>!other.roundId&&withinRound(other,match)).length===1)
        run.recruitment=require("./maa-recruit.cjs").report(match.recruitment)
