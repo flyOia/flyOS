@@ -4,7 +4,9 @@
   color:var(--ink); font:15px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei UI",sans-serif;
   overflow-wrap:anywhere; font-variant-numeric:tabular-nums; -webkit-text-size-adjust:100%;
 }
-* { box-sizing:border-box }
+* { box-sizing:border-box; scrollbar-width:none }
+::-webkit-scrollbar { display:none }
+pre { overflow:auto; overscroll-behavior:contain }
 [hidden] { display:none!important }
 body { margin:0; padding:0 17px 6px }
 article+article, section+section { border-top:1px solid var(--line); margin-top:13px; padding-top:13px }

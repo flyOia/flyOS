@@ -243,7 +243,6 @@ aside.detail {
 .paperHome .rowbutton kbd {font-size:13px;white-space:nowrap}
 
 .stationSummary {display:flex;flex-direction:column;gap:10px;min-height:0}
-.stationSummary .rows {scrollbar-width:thin}
 .stationState,.stationLine>div {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .stationState {color:#506449;font-weight:600;font-size:17px}
 .stationState small,.stationLine small,.stationSummary>small {font-size:14px}
@@ -268,8 +267,11 @@ aside.detail {
 /* Retain native wheel, keyboard and touch scrolling without reserving a gutter. */
 .paperHome, .paperHome * {scrollbar-width:none!important}
 .paperHome ::-webkit-scrollbar {display:none}
-.paperHome :is(.railEntries,.widgetTabs,.applist,.dashboardSlot,.pluginShelf,.devCenter,
-  .widgetSurface,.tasks,.nfList,.mobileSettings,textarea,aside,.workspaceContent) {overscroll-behavior:contain}
+.paperHome :is(aside,dialog,textarea,.content,.rows,.workspaceContent,.railEntries,.pluginShelf,.devCenter,
+  .dashboardSlot,.widgetSurface,.widgetTabs,.applist,.tasks,.hwFilters,.plugin.list,.mobileSettings,
+  .snapshotPage,.ssPage,.mxPage,.flNet,.nfList,.stationChoices,.stationWatch,.stationSummary.stationTrend.withPower) {
+  overscroll-behavior:contain;
+}
 .paperHome [data-hold-axis=y] {touch-action:pan-y}
 .paperHome [data-hold-axis=x] {touch-action:pan-x pan-y}
 .paperHome :focus-visible {outline:2px solid var(--accent);outline-offset:-2px}

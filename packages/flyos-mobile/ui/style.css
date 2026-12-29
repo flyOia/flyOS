@@ -12,7 +12,8 @@
   background: var(--paper);
   -webkit-text-size-adjust: 100%;
 }
-* { box-sizing: border-box }
+* { box-sizing: border-box; scrollbar-width: none }
+::-webkit-scrollbar { display: none }
 [hidden] { display: none !important }
 body {
   margin: 0 auto;
@@ -163,6 +164,7 @@ dialog {
   width: min(92vw, 420px);
   border-radius: 22px;
 }
+dialog, pre { overscroll-behavior: contain }
 dialog::backdrop { background: #1d2a215c }
 dialog button { flex: 1 }
 pre { white-space: pre-wrap; overflow: auto; max-height: 40vh; padding: 12px; background: var(--paper); border-radius: 12px }

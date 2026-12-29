@@ -2,7 +2,7 @@
  --m-text:#203b34;--m-green:#32634f;--m-pale:#e8f0e7;--m-line:#dfe6dc;--m-soft:#f5f7f1;--m-muted:#67796f;
  flex:1;min-height:0;width:100%;overflow:auto;container-type:inline-size;color:var(--m-text);
  background:#f5f6f1;font:15px/1.55 "Segoe UI","Microsoft YaHei UI",sans-serif;font-variant-numeric:tabular-nums;
- scrollbar-width:thin;scrollbar-color:#cbd6c9 transparent;overscroll-behavior:contain;
+ overscroll-behavior:contain;
 }
 @scope (.mMist){
  *{box-sizing:border-box}
@@ -76,7 +76,7 @@
  .mLog{border-top:1px solid var(--m-line);padding-top:16px;margin-top:18px}
  .mSearch{margin-top:8px;background:#f1f4ef;padding:8px 11px;border-radius:10px;color:#687c71}
  .mSearch input{cursor:text;width:100%;font-size:14px}
- .mLines,.mHistory{max-height:410px;overflow:auto;scrollbar-width:thin;user-select:text;margin-top:10px;overscroll-behavior:contain}
+ .mLines,.mHistory{max-height:410px;overflow:auto;user-select:text;margin-top:10px;overscroll-behavior:contain}
  .mLine{font-size:14px;align-items:baseline;padding:8px 2px;overflow-wrap:anywhere}
  .mLines .mLine:before{content:"";border-radius:50%;width:6px;height:6px;background:#85a991;flex:none;align-self:flex-start;margin-top:8px}
  .mHistory .mLine small{margin-left:auto;text-align:right}

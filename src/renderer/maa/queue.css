@@ -19,7 +19,7 @@
   .mqRecovery p {margin:5px 0;font-size:14px}
   .mqRecovery small {display:block}
   .mqRecovery button {margin-top:10px}
-  .mqHistory {max-height:230px;overflow:auto;scrollbar-width:thin}
+  .mqHistory {max-height:230px;overflow:auto;overscroll-behavior:contain}
   .mqRow {font-size:14px;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;overflow-wrap:anywhere}
   .mqRow span {max-width:40%;text-align:right}
   .mqRow b {font-weight:600}

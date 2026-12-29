@@ -5,7 +5,7 @@ import {useEffect} from "react";
 export function usePointerScroll(){
   useEffect(()=>{
     const wheel=(event:WheelEvent)=>{
-      if(event.defaultPrevented||event.ctrlKey||event.metaKey||event.shiftKey||
+      if(event.defaultPrevented||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey||
         !event.deltaY||Math.abs(event.deltaX)>=Math.abs(event.deltaY))return;
       for(const el of event.composedPath()){
         if(!(el instanceof HTMLElement))continue;

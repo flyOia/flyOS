@@ -18,7 +18,7 @@ body .flyNote .noteFind input,body .flyNote textarea {border:1px solid #deded5;b
 body .flyNote .noteFind input {padding:4px 9px;font-size:14px;height:29px}
 body .flyNote .noteFind>div+div{margin-top:5px}
 body dialog.flyNote textarea{min-height:85px;resize:none;padding:10px 12px;font:16px/1.7 Consolas,"Microsoft YaHei UI",monospace;
-  tab-size:4;scrollbar-width:thin;overflow:auto;overflow-wrap:normal}
+  tab-size:4;overflow:auto;overflow-wrap:normal}
 body dialog.flyNote textarea[wrap=soft]{white-space:pre-wrap;overflow-wrap:anywhere}
 body dialog.flyNote textarea[wrap=off]{white-space:pre}
 body .flyNote :is(input,textarea):focus {border-color:#85927e}

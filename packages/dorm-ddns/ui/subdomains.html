@@ -14,7 +14,9 @@
   --serif:Georgia,"Times New Roman","Microsoft YaHei UI",serif;
 }
 *{box-sizing:border-box}
-html,body{margin:0;height:100%;background:var(--paper)}
+html,body,.records-wrap{scrollbar-width:none}
+::-webkit-scrollbar{display:none}
+html,body{margin:0;height:100%;overscroll-behavior:contain;background:var(--paper)}
 body{font-family:var(--sans);font-size:14px;line-height:1.55;color:var(--ink);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
 button,input{font:inherit;color:inherit}
 button{cursor:pointer}
@@ -165,7 +167,7 @@ h1{margin:0;font-family:var(--serif);font-weight:600;font-size:clamp(25px,2.45vw
 .verdict.expired{background:#f3f0ea;border-left-color:#a79b87;color:#655d50}.verdict.expired b{color:#6c6255}
 
 /* records table */
-.records-wrap{margin-top:9px;overflow-x:auto;border:1px solid #ebe9dd;border-radius:10px;background:#fffefa}
+.records-wrap{margin-top:9px;overflow-x:auto;overscroll-behavior:contain;border:1px solid #ebe9dd;border-radius:10px;background:#fffefa}
 table.records{width:100%;border-collapse:collapse;table-layout:fixed;min-width:930px}
 table.records col.c-line{width:8%} table.records col.c-type{width:7%} table.records col.c-val{width:17%}
 table.records col.c-obs{width:17%} table.records col.c-ttl{width:8%} table.records col.c-time{width:15%} table.records col.c-state{width:28%}
@@ -433,6 +435,13 @@ table.records tbody tr:hover{background:#fdfdf8}
 
   function recordTable(group){
     var wrap=el("div","records-wrap");
+    wrap.addEventListener("wheel",function(event){
+      if(!event.cancelable||event.defaultPrevented||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey||
+         !event.deltaY||Math.abs(event.deltaX)>=Math.abs(event.deltaY)||wrap.scrollWidth<=wrap.clientWidth+1)return;
+      event.preventDefault();
+      var unit=event.deltaMode===1?16:event.deltaMode===2?wrap.clientWidth:1;
+      wrap.scrollBy({left:event.deltaY*unit,behavior:"instant"});
+    },{passive:false});
     var table=el("table","records");
     var cap=el("caption","sr","各线路解析记录：配置值、公共 DNS 实测值、TTL、检查时间与判定");
     table.appendChild(cap);

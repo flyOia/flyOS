@@ -509,8 +509,6 @@
   .applist {
     max-height: 343px;
     overflow-y: auto;
-    scrollbar-width: thin;
-    scrollbar-color: #c9c9bf transparent;
   }
   .linear .rowbutton {
     flex: 1;
@@ -624,7 +622,7 @@
   .linear .taskEmpty svg { width: 43px; height: 43px; stroke-width: 1.25; color: #899480; margin-bottom: 7px; }
   .linear .taskEmpty small, .tasks small { font-size: 14px; }
   .homework h2 small { font-size: 14px; }
-  .homework .tasks { max-height: 363px; scrollbar-width: thin; }
+  .homework .tasks { max-height: 363px; }
   .homework .urgent { color: #ae4b27; }
   .homework .snapshot { font-size: 13px; margin-top: 14px; color: var(--muted); }
   .tasks > div { font-size: 17px; padding: 12px 0; overflow-wrap: anywhere; }
@@ -648,7 +646,7 @@
   .linear .addWidget svg {width:18px;height:18px}
   .middle {min-width:0; padding:0 23px; border-left:1px solid var(--stroke)}
   .linear :is(.middle,.dashboardSlot) .homework {padding:0;border:0}
-  .widgetTabs { position:relative; display:flex; gap:5px; overflow-x:auto; scrollbar-width:thin; padding-bottom:6px; margin-bottom:9px; }
+  .widgetTabs { position:relative; display:flex; gap:5px; overflow-x:auto; padding-bottom:6px; margin-bottom:9px; }
   .linear .widgetTabs button {flex:none;display:block; white-space:nowrap; font-size:14px; padding:6px 10px; color:#6b7167; max-width:155px; overflow:hidden; text-overflow:ellipsis}
   .linear .widgetTabs button[aria-pressed=true] {background:#edf0e8; color:#414e3c; font-weight:600}
   .pinned h2 b {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
@@ -797,7 +795,7 @@ main.paperHome {
 .linear .hwFilters button {display:flex;gap:6px;color:var(--muted);font-size:15px;padding:6px 1px 9px;border-radius:0;border-bottom:2px solid transparent;white-space:nowrap}
 .linear .hwFilters button[aria-pressed=true] {font-weight:600;color:#43573e;border-color:#52634f}
 .hwFilters b {font-variant-numeric:tabular-nums;font-weight:600}
-.linear :is(.middle,.dashboardSlot) .homework .tasks {max-height:347px;scrollbar-width:thin;scrollbar-color:#d9ddd3 transparent}
+.linear :is(.middle,.dashboardSlot) .homework .tasks {max-height:347px}
 .linear :is(.middle,.dashboardSlot) .homework .hwRow {padding:9px 4px 9px 0;line-height:1.35}
 .hwMeta,.homework .snapshot {display:flex;align-items:baseline;justify-content:space-between;gap:9px}
 .linear .hwMeta small,.linear .hwDate {font-size:14px;color:#75786e}
@@ -842,7 +840,7 @@ main.paperHome {
 
 .paperRoot .darkbottom.swapped .middle {order:1}
 .paperRoot .linear .middle h2 button {margin-right:0}
-.paperRoot .linear .hwFilters {gap:14px;overflow-x:auto;scrollbar-width:thin}
+.paperRoot .linear .hwFilters {gap:14px;overflow-x:auto}
 
 /* Home layout at the logical dashboard resolution. */
 .paperRoot .linear .darkbody:has(.duo) {
@@ -873,7 +871,7 @@ main.paperHome {
 .paperRoot .linear .darktop .aiPanel h2 {height:26px;margin:0;font-size:16px;gap:6px}
 .paperRoot .linear .darktop .aiPanel h2>svg {width:18px}
 .paperRoot .linear .darkbottom {grid-template-columns:repeat(2,minmax(0,1fr));min-height:0;padding:19px 0 16px}
-.paperRoot .darkbottom>:is(.middle,.rightWidgets) {min-height:0;display:flex;flex-direction:column;padding:0 26px;border:0;overflow:auto;scrollbar-width:thin}
+.paperRoot .darkbottom>:is(.middle,.rightWidgets) {min-height:0;display:flex;flex-direction:column;padding:0 26px;border:0;overflow:auto}
 .paperRoot .darkbottom .dashboardSlot:first-child {padding-left:0;border-right:1px solid var(--stroke)}
 .paperRoot .darkbottom .dashboardSlot:last-child {padding-right:0}
 .paperRoot .linear .darkbottom .homework {height:100%;display:flex;flex-direction:column}
@@ -883,7 +881,7 @@ main.paperHome {
 .paperRoot .linear .launchColumn .links {display:flex;width:100%;align-items:center;gap:18px}
 .paperRoot .linear .launchColumn h2 {font-size:15px;flex:none;gap:4px;margin:0;color:#63695c}
 .paperRoot .linear .launchColumn h2 svg {width:17px}
-.paperRoot .linear .launchColumn .applist {display:flex;align-items:center;gap:10px;overflow:auto hidden;scrollbar-width:thin;min-width:0;padding:5px 0}
+.paperRoot .linear .launchColumn .applist {display:flex;align-items:center;gap:10px;overflow:auto hidden;min-width:0;padding:5px 0}
 .paperRoot .linear .launchColumn .link {flex:none;border:0;gap:0;height:40px;font-size:14px}
 .paperRoot .linear .launchColumn .rowbutton {padding:0 10px;gap:8px;background:#f4f4ee;border-radius:10px;color:#353932}
 .paperRoot .linear .launchColumn .rowbutton:hover {background:#e7ebdf}
