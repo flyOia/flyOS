@@ -42,7 +42,7 @@ export function holdSort(id:string,axis:"x"|"y",commit:Commit,group="items"){
       const node=e.currentTarget,parent=node.parentElement!;
       const siblings=()=>Array.from(parent.children).filter((n):n is HTMLElement=>n instanceof HTMLElement&&n.dataset.hold===group);
       const list=siblings(),from=list.indexOf(node);
-      if(list.length<2||from<0)return;
+      if(from<0)return;
       const ids=list.map(n=>n.dataset.holdId!);
       const x=e.clientX,y=e.clientY,pointer=e.pointerId,horizontal=axis==="x";
       let px=x,py=y,active=false,to=from,frame=0,done=false;
@@ -81,6 +81,8 @@ export function holdSort(id:string,axis:"x"|"y",commit:Commit,group="items"){
       }
       function loop(){paint();if(!done)frame=requestAnimationFrame(loop)}
       const timer=window.setTimeout(()=>{
+        // Even a single item must suppress the click after movement or Esc.
+        if(list.length<2)return;
         if(!node.isConnected)return finish(false);
         active=true;
         grab=(horizontal?x:y)-pos(node.getBoundingClientRect());
