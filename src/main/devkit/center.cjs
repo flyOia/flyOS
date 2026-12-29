@@ -30,9 +30,33 @@ function classify(error){
 }
 function handoff(id) {
   const file=path.resolve(__dirname,"../../../docs/handoffs",id+".md");
-  try{return fs.readFileSync(file,"utf8").trim().slice(0,3600);}
-  catch{return "暂无交接记录。请补充入口、变更、验证、遗留问题和下一步。"}
+  try{return fs.readFileSync(file,"utf8").trim();}
+  catch{return ""}
 }
+// Preserve whole list items, including continuations. The standard handoff
+// fields may follow a long history of dated changes.
+function summarizeHandoff(id,text){
+  const limit=3600;
+  if(!text)return {handoff:"暂无交接记录。请补充入口、变更、验证、遗留问题和下一步。"};
+  if(text.length<=limit)return {handoff:text};
+  const notice="已省略部分记录，完整交接见 docs/handoffs/"+id+".md";
+  const core=[],history=[];
+  for(const section of text.split(/\r?\n(?:[ \t]*\r?\n|(?=- ))/)){
+    const block=section.trim();
+    if(!block)continue;
+    const key=/^(?:# |- (?:插件目录|\*\*(?:入口|主要入口|最近变更|验证|验证结果|遗留问题|待验证和下一步|下一步)\*\*))/.test(block);
+    (key?core:history).push(block);
+  }
+  const chosen=[];
+  let remaining=limit-notice.length;
+  for(const block of [...core,...history]){
+    if(block.length+2>remaining)continue;
+    chosen.push(block);
+    remaining-=block.length+2;
+  }
+  return {handoff:[...chosen,notice].join("\n\n"),handoffShortened:true};
+}
+
 function diagnosis(row){
   // Build from an allowlist, excluding raw logs, sample data, paths and device IDs.
   return ["flyOS · 本机诊断",row.id+" "+cleanVersion(row.version),row.health,
@@ -97,7 +121,7 @@ function createCenter(options) {
     };
   }
   function inspect(a, key){
-    const r=row(a), result={...r,diagnostic:diagnosis(r),handoff:handoff(a.id),
+    const r=row(a), result={...r,diagnostic:diagnosis(r),...summarizeHandoff(a.id,handoff(a.id)),
       history:a.id==="maa"?audit.history():[],versions:versions.list(a.id)};
     const latest=memory(a.id);
     if(r.active&&latest?.data&&!sampleError(a.id,latest.data)){
@@ -139,6 +163,11 @@ function createCenter(options) {
     if(!slug(id)||!Object.hasOwn(registry(),id))throw Error("找不到所选插件");
     const a=registry()[id];
     if(op==="inspect")return inspect(a,key);
+    if(op==="handoff"){
+      const original=handoff(id);
+      if(!original)throw Error("交接记录暂不可读");
+      return original;
+    }
     if(op==="versions")return versions.list(id);
     if(op==="publish"){
       const source=fixtures.sources(id);
@@ -164,4 +193,4 @@ function createCenter(options) {
     recover(){if(options.canRecover?.()!==false)return versions.recover()},
     close(){versions.close();for(const w of watches)w.close();pages.clear()}};
 }
-module.exports={createCenter,health,diagnosis,classify};
+module.exports={createCenter,health,diagnosis,classify,summarizeHandoff};

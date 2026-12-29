@@ -14,7 +14,7 @@ type Row={id:string;name:string;health:string;version:string;digest?:string;time
   active:boolean;nativeMismatch?:boolean;interval:number;revision?:{number:number;hint:string}};
 type Release={id:string;key:string;installed?:boolean;version:string;time:number;digest:string;dataVersion:number;note:string;checks?:string[]};
 type Snapshot={items:Row[];sandbox:boolean;updating:boolean};
-type Detail=Row&{manifest?:any;reading?:string;diagnostic:string;versions:any;history:any[];handoff:string;preview?:any;
+type Detail=Row&{manifest?:any;reading?:string;diagnostic:string;versions:any;history:any[];handoff:string;handoffShortened?:boolean;preview?:any;
   canPublish?:boolean;validation?:string;sourceDigest?:string};
 
 function Dot({status}:{status:string}){
@@ -152,6 +152,13 @@ function Versions({d,sandbox,busy,run}:{d:Detail;sandbox:boolean;busy:boolean;ru
 }
 function Handoff({d}:{d:Detail}){
   const [task,set]=useState("");
+  const [original,showOriginal]=useState<string>();
+  const [problem,fail]=useState(false);
+  async function readOriginal(){
+    fail(false);
+    try{showOriginal(await call({op:"handoff",id:d.id}))}
+    catch{fail(true)}
+  }
   const ctx=[d.handoff,"",task.trim()&&"本次任务\n"+task.trim(),"",
     d.manifest&&"入口与接口\n"+[d.manifest.entry,...d.manifest.actions].join(" · "),"",d.diagnostic].filter(s=>typeof s==="string").join("\n");
   return <>
@@ -159,6 +166,13 @@ function Handoff({d}:{d:Detail}){
     <textarea value={task} onChange={e=>set(e.target.value)} maxLength={3000} placeholder="例如，检查首页与详情的零值显示" aria-label="本次任务"/>
     <div className="devLine"><h3><Terminal/>上下文预览</h3><Copy value={ctx} label="复制上下文"/></div>
     <pre>{ctx}</pre>
+    {d.handoffShortened&&<details onToggle={e=>{
+      if(e.currentTarget.open&&original===undefined)void readOriginal();
+    }}>
+      <summary>查看完整交接记录（仅供查阅，不随上下文复制）</summary>
+      {problem?<p role="alert" className="devError">暂时无法读取交接记录，请收起后重试。</p>:
+        <pre>{original??"正在读取…"}</pre>}
+    </details>}
   </>;
 }
 
