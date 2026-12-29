@@ -191,7 +191,7 @@ function queueFixture(t, run){
   const exec=code=>vm.runInContext(code,ctx,{filename:main});
   exec(fs.readFileSync(main,"utf8"));
   const queue=exec("scan();maaQueue=createMaaQueue()");
-  t.after(()=>exec("clearTimeout(maaTimer)"));
+  t.after(()=>exec("clearTimeout(maaTimer);clearTimeout(approvalTimer)"));
   const file=path.join(live,frame);
   fs.mkdirSync(path.dirname(file),{recursive:true});
   async function waiting(){
@@ -391,6 +391,116 @@ function blockDirectory(t,dir,code){
     return list(current,...args);
   });
   return ()=>fault.mock.restore();
+}
+
+// The first complete read may be the check at ADB ready, several seconds
+// after the watcher paused the plugin. No intervening timer is guaranteed.
+for(const kind of ["frame","notice","log","config"]){
+  test("首次完整复核必须在原时限内返回 · "+kind,t=>{
+    const {a,dir,write}=setup(t);
+    const review=(ms,wait)=>auth.review(()=>read(dir),{grant:a.digest,baseline:a,now:()=>ms,wait});
+    const name={frame,notice:"app/cache/announcement.md",log:"app/debug/gui.log",config:"app/config/gui.new.json"}[kind];
+    const file=path.join(dir,name);
+    const data={frame:png,notice:Buffer.from("### 更新公告\n新版"),log:Buffer.from("test"),
+      config:fs.readFileSync(path.join(dir,"app/config/gui.new.json"))}[kind];
+    write(name,kind==="log"?data:data.subarray(0,kind==="config"?-1:kind==="frame"?25:5));
+    const stat=fs.lstatSync;
+    const lock=kind==="log"&&t.mock.method(fs,"lstatSync",(f,...args)=>{
+      if(f===file)throw Object.assign(Error("private-message"),{code:"EBUSY",path:f});
+      return stat(f,...args);
+    });
+    const first=review(0);
+    assert.ok(first.plugin.runtimePending);
+    if(lock)lock.mock.restore();
+    write(name,data);
+    assert.equal(review(auth.waitLimit-1,first.wait).plugin.digest,a.digest);
+    const late=review(auth.waitLimit,first.wait);
+    assert.equal(late.plugin.digest,undefined);
+    assert.ok(late.plugin.runtimeTimedOut);
+    assert.ok(late.retry>0);
+    assert.ok(late.plugin.problem.includes(name));
+    assert.match(late.plugin.problem,/复核超时.*代次失效/);
+    assert.doesNotMatch(late.plugin.problem,/private-|flyos-approval-/);
+    assert.equal(review(auth.waitLimit+late.retry,late.wait).plugin.digest,a.digest);
+    write("worker.py","# protected change");
+    const edited=review(auth.waitLimit,first.wait);
+    assert.match(edited.plugin.problem,/worker\.py/);
+    assert.ok(!edited.plugin.runtimeTimedOut);
+  });
+}
+
+for(const mode of ["late","overlap","twice","revoke-first","edit-first"]){
+  test("ADB 就绪前的复核原因只属于当时的授权 · "+mode,async t=>{
+    const entered=Promise.withResolvers(),resume=Promise.withResolvers();
+    let runs=0,sent=0;
+    const h=queueFixture(t,async(_,{claim,confirm})=>{
+      runs++;claim();entered.resolve();await resume.promise;
+      if(!await confirm())return {state:"failed",stage:"adbReady",reason:"auth"};
+      sent++;
+      return {state:"success"};
+    });
+    const check=()=>h.exec("recheckMaa()");
+    const {id}=await h.ctx.runMaa("电脑");
+    await entered.promise;
+    const queued=await h.ctx.runMaa("定时");
+    const timedOut=!mode.endsWith("-first");
+    if(!timedOut){
+      const file=mode==="revoke-first"?path.join(h.home,"enabled.json"):path.join(h.live,"worker.py");
+      const original=fs.readFileSync(file);
+      fs.writeFileSync(file,mode==="revoke-first"?"{}":"# changed");
+      assert.equal(check(),false);
+      fs.writeFileSync(file,original);
+      assert.ok(check());
+    }else{
+      h.partial();
+      assert.equal(check(),false);
+      const started=h.exec("maaWriteStarted.at");
+      if(mode==="twice")h.exec("maaWriteStarted.at-=4000; recheckMaa()");
+      h.complete();
+      if(mode==="overlap"){
+        const readFile=fs.readFileSync;
+        const lock=t.mock.method(fs,"readFileSync",(file,...args)=>{
+          if(file===path.join(h.home,"enabled.json"))throw Object.assign(Error(),{code:"EBUSY"});
+          return readFile(file,...args);
+        });
+        assert.equal(check(),false);
+        lock.mock.restore();
+      }
+      if(mode!=="twice"){
+        assert.equal(h.exec("maaWriteStarted?.at"),started);
+        h.exec("maaWriteStarted.at-=4000");
+        assert.equal(check(),false);
+      }
+      assert.ok(check());
+    }
+    let release;
+    if(mode==="twice"||!timedOut){
+      const dir=path.join(h.live,"app","session");
+      fs.mkdirSync(dir);
+      release=blockDirectory(t,dir,"EBUSY");
+      assert.equal(check(),false);
+      h.exec("maaWriteStarted.at-=4000");
+      assert.equal(check(),false);
+      if(mode==="twice"){release();assert.ok(check());}
+    }
+    resume.resolve();
+    await h.queue.stop("drain");
+    if(!timedOut)release();
+    assert.deepEqual([runs,sent],[1,0]);
+    const rows=h.queue.snapshot().history;
+    assert.deepEqual(rows.map(row=>row.id),[queued.id,id]);
+    assert.match(rows[1].detail,/ADB 就绪后复核/);
+    for(const row of rows){
+      assert.equal(row.status,"失败");
+      assert.equal(row.detail.includes("复核超时"),timedOut,row.detail);
+      if(!timedOut)assert.match(row.detail,/授权已变化/);
+    }
+    assert.ok(check());
+    h.queue.resume();
+    await h.ctx.runMaa("电脑");await h.queue.stop("drain");
+    assert.deepEqual([runs,sent],[2,1]);
+    assert.equal(h.queue.snapshot().history[0].status,"成功");
+  });
 }
 
 // Reach the last 200 ms without making the test depend on the machine's

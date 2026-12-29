@@ -276,7 +276,7 @@ for(const mode of ["normal","readFileSync","lstatSync","script","revoke"]){
   });
 }
 
-for(const mode of ["complete","timeout","protected","revoked"]){
+for(const mode of ["complete","timeout","late-complete","protected","revoked"]){
   test("桌面复核对配对码和授权历史的影响 · "+mode,async t=>{
     const h=host(t,{pair:true});
     const bridge=h.run("mobile"),status=()=>bridge.command({op:"status"});
@@ -289,17 +289,18 @@ for(const mode of ["complete","timeout","protected","revoked"]){
     assert.equal(status().plugins.some(p=>p.id==="maa"),false);
     assert.equal(h.run("maaAudit.history().length"),0);
     assert.equal(h.run("registry.maa.invalid===true"),false);
-    if(mode==="timeout")h.run("maaWriteStarted.at-=4000");
+    const expired=mode==="timeout"||mode==="late-complete";
+    if(expired)h.run("maaWriteStarted.at-=4000");
     if(mode==="protected")fs.appendFileSync(path.join(h.live,"worker.py"),"\n# changed\n");
     if(mode==="revoked")await h.ctx.action("revokeMaa");
-    if(mode==="complete")fs.appendFileSync(filename,png.subarray(25));
+    if(mode==="complete"||mode==="late-complete")fs.appendFileSync(filename,png.subarray(25));
     assert.equal(h.run("recheckMaa()"),mode==="complete");
     assert.deepEqual(status().pairing,mode==="complete"?code:null);
     assert.equal(status().plugins.some(p=>p.id==="maa"),mode==="complete");
-    assert.equal(h.run("maaAudit.history().length"),["protected","timeout"].includes(mode)?1:0);
+    assert.equal(h.run("maaAudit.history().length"),mode==="protected"||expired?1:0);
     if(mode==="protected")assert.match(h.run("maaAudit.history()[0].reason"),/worker\.py/);
-    if(mode==="timeout"){
-      fs.appendFileSync(filename,png.subarray(25));
+    if(expired){
+      if(mode==="timeout")fs.appendFileSync(filename,png.subarray(25));
       assert.equal(h.run("recheckMaa()"),true);
       assert.equal(status().pairing,null);
     }

@@ -276,14 +276,10 @@ function readMaa(name = "maa") {
   }, {grant:allowed.maa || interrupted, baseline, wait:maaWriteStarted, version:registry.maa?.version,
       busy:!!maaQueue?.busy(), paused:paused.has("maa")});
   const a = status.plugin;
-  // The watcher may finish a full rescan before the worker asks to confirm.
-  // Keep the cause for the old generation even if the plugin is healthy again.
-  if (a.runtimeTimedOut && !registry.maa?.runtimeTimedOut) timedOutGeneration=maaGeneration;
-  // Losing the grant file must neither reset a directory deadline nor
+  // Losing the grant file must neither reset a file review deadline nor
   // conceal an observed change to the protected files.
   if (interrupted && !a.runtimePending && a.digest!==interrupted) interruptedGrant=undefined;
-  if (!(interrupted && a.digest===interrupted && maaWriteStarted?.directory))
-    maaWriteStarted = status.wait;
+  if (!(interrupted && a.digest===interrupted)) maaWriteStarted = status.wait;
   checkingMaa = !!(a.invalid || a.runtimePending);
   clearTimeout(maaTimer);
   if (!checkingMaa) maaRetry=0;
@@ -316,14 +312,20 @@ function recheckMaa() {
       previous.invalid !== current.invalid) publishPlugins(true);
   return enabled(current);
 }
+// Each admission keeps its original token by identity. A later timeout on
+// the same digest cannot change why an earlier generation was retired.
+let maaGeneration = {timedOut:false};
+function retireMaaGeneration(timedOut=false) {
+  maaGeneration.timedOut = timedOut;
+  maaGeneration = {timedOut:false};
+}
 // Bind an unclaimed LinkStart to the same continuous authorization.
-let maaGeneration = 0, timedOutGeneration;
 function captureMaaGrant() {
   const grant = allowed.maa, generation = maaGeneration;
   let deadline = Infinity;
   return () => {
-    const expired = () => Date.now() >= deadline ||
-      (registry.maa?.runtimeTimedOut && maaWriteStarted?.grant === grant);
+    const expired = () => generation.timedOut ||
+      (generation === maaGeneration && Date.now() >= deadline);
     if (quitting || !grant) return "deny";
     if (expired()) return "timeout";
     if (generation !== maaGeneration) return "deny";
@@ -403,7 +405,7 @@ function publishPlugins(onlyMaa) {
   const next=registry, bad=pluginErrors.slice(), suspended=new Map();
   if(next.maa?.problem&&!next.maa.runtimePending)bad.push(next.maa.problem);
   if(!next.maa?.runtimePending && !(approvalTimer && interruptedGrant)){
-    if(!enabled(next.maa))maaGeneration++;
+    if(!enabled(next.maa))retireMaaGeneration(next.maa?.runtimeTimedOut===true);
     maaQueue?.reviewSettled?.();
   }
   if(next.maa?.runtimePending&&!next.maa.invalid&&allowed.maa)suspended.set("maa",allowed.maa);
@@ -654,7 +656,7 @@ async function approve(a,change) {
   }
   saveApproval(a.id,a.digest,{plugin:a});
   if(change){
-    maaGeneration++;
+    retireMaaGeneration();
     maaRemote?.revoke?.();
     maaReports?.revoke?.();
     invalidateMaa();
@@ -860,8 +862,7 @@ function createMaaQueue(initialState){
     sandbox,allowed:()=>maaQueue===instance&&!!enabled(registry.maa),digest:()=>allowed.maa,generation:()=>maaGeneration,
     pendingApproval:()=>maaQueue===instance&&approvalState==="unknown"&&approvalTimer&&!quitting?interruptedGrant:null,
     itemReview:()=>registry.maa?.verifyingItems?require("./maa/maa-items.cjs").verify.pending?.():null,
-    runtimeTimedOut:(grant,epoch)=>maaQueue===instance && !!grant && !paused.has("maa") && !quitting &&
-      (epoch===timedOutGeneration || (grant===allowed.maa && grant===maaWriteStarted?.grant && !!registry.maa?.runtimeTimedOut)),
+    runtimeTimedOut:(grant,epoch)=>maaQueue===instance && !!grant && !paused.has("maa") && !quitting && epoch.timedOut,
     runtimePending:()=>!!(maaQueue===instance&&registry.maa?.runtimePending&&allowed.maa&&!paused.has("maa")&&!quitting),
     isCurrent:()=>maaQueue===instance&&!quitting,
     reportsRestored:()=>resumeReports(instance,true),

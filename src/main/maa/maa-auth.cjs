@@ -37,10 +37,10 @@ const waitLimit = 3200;
 // Only a complete read can return an executable plugin with a digest.
 function review(read, {grant, baseline, wait, busy, version, paused = false, now = Date.now}) {
   const blocked = {id:"maa", name:"MAA · 明日方舟", widgets:[]};
-  function directoryTimeout(retry) {
+  function timeout(retry) {
     return {wait:{...wait,expired:true},retry,plugin:{
       ...blocked,version:"未通过校验",invalid:true,runtimeTimedOut:true,
-      problem:"MAA · "+wait.directory+"，复核超时，原授权代次失效",
+      problem:"MAA · "+(wait.directory || wait.reason)+"，复核超时，原授权代次失效",
     }};
   }
   try {
@@ -48,8 +48,8 @@ function review(read, {grant, baseline, wait, busy, version, paused = false, now
     if (plugin.id !== "maa") throw Error("MAA 目录与清单不匹配");
     // A blocked event loop can make the first successful reread arrive
     // after the deadline. Retire the old grant before allowing a fresh scan.
-    if (wait?.directory && !wait.expired && wait.grant===grant && plugin.digest===grant &&
-        now()-wait.at>=waitLimit) return directoryTimeout(300);
+    if (wait && !wait.expired && wait.grant===grant && plugin.digest===grant &&
+        now()-wait.at>=waitLimit) return timeout(300);
     return {plugin:{...plugin, problem:reason(plugin,grant,baseline)}, wait:null};
   } catch (error) {
     const data = policy.isRuntimePending(error);
@@ -59,19 +59,15 @@ function review(read, {grant, baseline, wait, busy, version, paused = false, now
     const scan = error instanceof policy.ScanError;
     if (!paused && (matching || knownConfig)) {
       const time = now();
-      if (wait?.grant !== grant) wait = {at:time, busy, grant};
+      if (wait?.grant !== grant) wait = {at:time, busy, grant, reason:describe(error)};
       if (scan && !wait.directory) wait={...wait,directory:describe(error)};
       const left = waitLimit - (time - wait.at);
-      if (wait.directory && (wait.expired || left<=0)) return directoryTimeout();
-      if (left > 0) {
-        return {wait, retry:Math.min(300,left), plugin:{
-          ...blocked, version:version || "复核中", runtimePending:true, invalid:!!knownConfig,
-          verifyingItems:!!(matching&&error.online),
-          ...(wait.directory && {problem:"MAA · "+wait.directory+"，等待复核，保留原授权代次"}),
-        }};
-      }
-    } else {
-      wait = null;
+      if (wait.expired || left<=0) return timeout();
+      return {wait, retry:Math.min(300,left), plugin:{
+        ...blocked, version:version || "复核中", runtimePending:true, invalid:!!knownConfig,
+        verifyingItems:!!(matching&&error.online),
+        ...(wait.directory && {problem:"MAA · "+wait.directory+"，等待复核，保留原授权代次"}),
+      }};
     }
     if (scan) {
       const cause=!grant ? "未通过校验" : error.retryable&&!matching ?
@@ -82,8 +78,7 @@ function review(read, {grant, baseline, wait, busy, version, paused = false, now
     const problem = data && error.parts && grant && !matching && !paused
       ? reason({digest:error.protectedDigest,parts:error.parts},grant,baseline)
       : "MAA · " + describe(error);
-    // Only an expired runtime write retains a wait record on this failure path.
-    return {wait, plugin:{...blocked, version:"未通过校验", invalid:true, runtimeTimedOut:!!wait, problem}};
+    return {wait:null, plugin:{...blocked, version:"未通过校验", invalid:true, problem}};
   }
 }
 
