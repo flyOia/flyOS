@@ -37,6 +37,8 @@ function mock(event,op,arg) {
   switch(op){
     case "init": return boot;
     case "agenda":return agenda.command(arg);
+    case "maaQueue":return {reports:true,waiting:[],history:[],materials:[],stages:[]};
+    case "maaReports":return {runs:[],bark:{auto:false,hasKey:false},plans:[],loot:{}};
     case "developer":return {items:[],sandbox:true,updating:false};
     case "stats": return {cpu:[0,0],free:10,ram:100};
     case "activity":return runs;
@@ -83,6 +85,7 @@ async function check(){
   boot={sandbox:false,plugins,pluginRoot:"plugins",samples:{},tasks:[],shortcuts:false,errors:[],
     config:{version:2,entries:[
       {id:"url",name:"网址",kind:"app",target:"https://example.invalid/"},
+      ...Array.from({length:22},(_,i)=>({id:"quick"+i,name:"模拟快捷方式"+i,kind:"app",target:"https://example.invalid/"+i})),
       {id:"old",name:"旧入口",kind:"plugin",plugin:"mobile-demo",key:"demo"}]}};
   const now=Date.now();
   boot.samples.homework={widgets:{board:{at:now/1000,rows:[
@@ -120,6 +123,23 @@ async function check(){
   const homeLayout=()=>evaluate(`[".banner",".darktop",".darkweek",".duo",".aiPanel",".darkbottom",".launchColumn"].map(css=>{
     const r=document.querySelector(css).getBoundingClientRect();return [r.x,r.y,r.width,r.height].map(Math.round);
   })`);
+  // Dispatch on the actual React shortcut list, including its local handlers.
+  await wait(element(".applist .link"));
+  const movement=await evaluate(`(()=>{
+    const bar=document.querySelector(".applist");
+    if(bar.scrollWidth-bar.clientWidth<400)throw Error("快捷项不足以测试滚动");
+    const wheel=(deltaY,extra={})=>{
+      bar.scrollLeft=200;
+      const before=bar.scrollLeft;
+      const event=new WheelEvent("wheel",{bubbles:true,cancelable:true,deltaY,...extra});
+      bar.firstElementChild.dispatchEvent(event);
+      return [bar.scrollLeft-before,event.defaultPrevented];
+    };
+    const rows=[wheel(55),wheel(-17),wheel(2,{deltaMode:1}),wheel(12,{ctrlKey:true}),
+      wheel(12,{shiftKey:true}),wheel(12,{metaKey:true}),wheel(10,{deltaX:30}),wheel(12,{cancelable:false})];
+    bar.scrollLeft=0;
+    return rows;
+  })()`);
   const before=await homeLayout();
   const pending=path.join(directory,"agenda-pending.json");
   fs.writeFileSync(pending,"[");
@@ -200,6 +220,39 @@ async function check(){
   await named("小组件首页");
   await delay(150);
   assert.deepEqual(await homeLayout(),before);
+  // Hidden windows normally skip queue polling. Enable only this mock page.
+  await evaluate("void Object.defineProperty(document,'hidden',{configurable:true,value:false})");
+  await named("MAA · 明日方舟");
+  await wait(element(".mBottom button"));
+  const dev=win.webContents.debugger;
+  dev.attach("1.3");
+  const behaviors=[];
+  try{
+    for(const value of ["no-preference","reduce"]){
+      await dev.sendCommand("Emulation.setEmulatedMedia",{features:[{name:"prefers-reduced-motion",value}]});
+      behaviors.push(await evaluate(`(async()=>{
+        const original=Element.prototype.scrollIntoView;
+        let behavior;
+        Element.prototype.scrollIntoView=function(options){
+          if(this.querySelector(".mReport"))behavior=options?.behavior;
+          return original.call(this,options);
+        };
+        try{
+          document.querySelector(".mBottom button").click();
+          await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+          return behavior;
+        }finally{Element.prototype.scrollIntoView=original}
+      })()`));
+    }
+  }finally{
+    dev.detach();
+    await evaluate("delete document.hidden");
+  }
+  for(const [i,amount] of [55,-17,32,0,0,0,0,0].entries()){
+    assert.ok(Math.abs(movement[i][0]-amount)<1,"滚动位移 "+JSON.stringify(movement[i]));
+    assert.equal(movement[i][1],i<3);
+  }
+  assert.deepEqual(behaviors,["smooth","instant"]);
   // The component library also works in a fresh profile with no live plugins.
   await named("开发者中心");
   await named("组件库");
@@ -281,7 +334,8 @@ async function check(){
   await named("插件管理");
   await wait(element(".pluginCard"));
   assert.equal(await evaluate("document.querySelectorAll('.pluginCard').length"),plugins.length+1);
-  assert.equal(actions.find(a=>a.op==="save").arg.entries.length,1);
+  assert.deepEqual(actions.find(a=>a.op==="save").arg.entries.map(e=>e.id),
+    boot.config.entries.filter(e=>e.id!=="old").map(e=>e.id));
   assert.equal(await width(),0);
   await capture("wide");
   await named("启用 Hello");

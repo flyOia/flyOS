@@ -143,7 +143,9 @@ export default function MaaPage({data,tasks,dailyIssue,settings,panel}){
  const reports=React.useRef<HTMLDivElement>(null)
  function showReports(){
    setPage(0)
-   requestAnimationFrame(()=>reports.current?.scrollIntoView({behavior:"smooth",block:"start"}))
+   requestAnimationFrame(()=>reports.current?.scrollIntoView({
+     behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"instant":"smooth",block:"start"
+   }))
  }
  function notice(msg){clearTimeout(timer.current);notify(msg);timer.current=setTimeout(()=>notify(""),6500)}
  async function refresh(){
