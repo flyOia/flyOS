@@ -78,12 +78,15 @@ test("其他完整应用仍校验同名图片，MAA 的非法日期仍计入摘�
 test("脚本属性读取失败没有运行文件的等待资格",t=>{
   const h=fixture(t), stat=fs.lstatSync;
   t.mock.method(fs,"lstatSync",(file,...args)=>{
-    if(file===path.join(h.dir,"worker.py"))throw Object.assign(Error("busy"),{code:"EBUSY"});
+    if(file===path.join(h.dir,"worker.py"))throw Object.assign(Error("private"),{code:"EBUSY",path:file});
     return stat(file,...args);
   });
   assert.equal(h.check(),false);
   assert.ok(h.run("registry.maa.invalid"));
   assert.ok(!h.run("registry.maa.runtimePending"));
+  const reason=h.run("maaAudit.history()[0].reason");
+  assert.match(reason,/worker\.py.*lstat.*EBUSY.*代次失效/);
+  assert.doesNotMatch(reason,/private|flyos-recheck-/);
 });
 
 for (const method of ["lstatSync","readFileSync"]) {
@@ -166,7 +169,7 @@ test("下发前不复用启动中的旧探测，重新确认 ADB 后才登记一
 });
 
 // No loopback server, real account or native application is involved.
-for(const mode of ["ready","partial","revoked","edited","reauthorized","expired","user","unclaimed","late-revoke","early-revoke","timer"]){
+for(const mode of ["ready","partial","revoked","edited","reauthorized","expired","user","unclaimed","late-revoke","early-revoke","timer","directory","directory-expired","directory-changed"]){
   test("领取 LinkStart 时按原授权复核且不重复下发 · "+mode,async t=>{
     const h=fixture(t);
     const file=path.resolve(__dirname,"../src/main/maa/maa-remote.cjs"), load=createRequire(file);
@@ -206,6 +209,21 @@ for(const mode of ["ready","partial","revoked","edited","reauthorized","expired"
       fs.writeFileSync(h.grants,JSON.stringify({maa:h.digest}));
       assert.equal(h.check(),true);
     }
+    if(mode.startsWith("directory")){
+      h.run("api=>{maaRemote=api}")(remote);
+      const dir=path.join(h.dir,"app","temporary");
+      fs.mkdirSync(dir);
+      const list=fs.readdirSync;
+      const lock=t.mock.method(fs,"readdirSync",(current,...args)=>{
+        if(current===dir)throw Object.assign(Error("private"),{code:"ENOENT"});
+        return list(current,...args);
+      });
+      assert.deepEqual(await poll(),[]);
+      assert.equal(await lease.request("status"),"等待领取");
+      if(mode==="directory-expired")h.run("maaWriteStarted.at-=4000");
+      if(mode==="directory-changed")fs.writeFileSync(path.join(dir,"new.py"),"# modified");
+      lock.mock.restore();
+    }
     if(mode==="partial"||mode==="expired"){
       fs.writeFileSync(h.file,png.subarray(0,25));
       assert.deepEqual(await poll(),[]);
@@ -215,9 +233,10 @@ for(const mode of ["ready","partial","revoked","edited","reauthorized","expired"
       }
       fs.writeFileSync(h.file,png);
     }
-    assert.deepEqual(await poll(),["ready","partial"].includes(mode)?[{id,type:"LinkStart"}]:[]);
+    assert.deepEqual(await poll(),["ready","partial","directory"].includes(mode)?[{id,type:"LinkStart"}]:[]);
     assert.deepEqual(await poll(),[]);
-    const expected={ready:"已下发",partial:"已下发","late-revoke":"已下发",expired:"复核超时",
+    const expected={ready:"已下发",partial:"已下发",directory:"已下发","directory-expired":"复核超时",
+      "late-revoke":"已下发",expired:"复核超时",
       user:"已取消",timer:"复核超时",unclaimed:"已过期"};
     assert.equal(await lease.request("status"),expected[mode]||"授权失效");
     lease.release();

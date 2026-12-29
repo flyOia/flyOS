@@ -267,13 +267,23 @@ function invalidateMaa(){
   checkingMaa=true;appCache.delete(maaKey);
 }
 function readMaa(name = "maa") {
+  // During a concurrent enabled.json retry, this is a comparison value only.
+  // approved() still requires a fresh grant before any execution.
+  const interrupted = approvalTimer && interruptedGrant;
   const status = maaAuth.review(() => {
     if (name !== "maa") throw Error("MAA 目录名称无效");
     return readInstalled(p.join(root,name));
-  }, {grant:allowed.maa, baseline, wait:maaWriteStarted, version:registry.maa?.version,
+  }, {grant:allowed.maa || interrupted, baseline, wait:maaWriteStarted, version:registry.maa?.version,
       busy:!!maaQueue?.busy(), paused:paused.has("maa")});
   const a = status.plugin;
-  maaWriteStarted = status.wait;
+  // The watcher may finish a full rescan before the worker asks to confirm.
+  // Keep the cause for the old generation even if the plugin is healthy again.
+  if (a.runtimeTimedOut && !registry.maa?.runtimeTimedOut) timedOutGeneration=maaGeneration;
+  // Losing the grant file must neither reset a directory deadline nor
+  // conceal an observed change to the protected files.
+  if (interrupted && !a.runtimePending && a.digest!==interrupted) interruptedGrant=undefined;
+  if (!(interrupted && a.digest===interrupted && maaWriteStarted?.directory))
+    maaWriteStarted = status.wait;
   checkingMaa = !!(a.invalid || a.runtimePending);
   clearTimeout(maaTimer);
   if (!checkingMaa) maaRetry=0;
@@ -307,7 +317,7 @@ function recheckMaa() {
   return enabled(current);
 }
 // Bind an unclaimed LinkStart to the same continuous authorization.
-let maaGeneration = 0;
+let maaGeneration = 0, timedOutGeneration;
 function captureMaaGrant() {
   const grant = allowed.maa, generation = maaGeneration;
   let deadline = Infinity;
@@ -335,7 +345,7 @@ function maaProblem(){
   if(maaRecoveryIssue)return maaRecoveryIssue;
   if(paused.has("maa"))return "MAA 正在验证更新，请稍后重试";
   if(registry.maa?.verifyingItems)return "MAA 正在核验官方物品资源";
-  if(registry.maa?.runtimePending)return "MAA 正在等待运行数据写入完成";
+  if(registry.maa?.runtimePending)return registry.maa.problem || "MAA 正在等待运行数据写入完成";
   return registry.maa?.problem || (checkingMaa?"MAA 正在重新校验，请稍后重试":"请先在插件管理中启用 MAA");
 }
 function readInstalled(dir){
@@ -391,10 +401,10 @@ function scan() {
 }
 function publishPlugins(onlyMaa) {
   const next=registry, bad=pluginErrors.slice(), suspended=new Map();
-  if(next.maa?.problem)bad.push(next.maa.problem);
+  if(next.maa?.problem&&!next.maa.runtimePending)bad.push(next.maa.problem);
   if(!enabled(next.maa) && !next.maa?.runtimePending && !(approvalTimer && interruptedGrant)) maaGeneration++;
-  if(next.maa?.runtimePending&&!next.maa.invalid)suspended.set("maa",allowed.maa);
-  if(approvalState==="ready"&&!paused.has("maa")&&!next.maa?.runtimePending)
+  if(next.maa?.runtimePending&&!next.maa.invalid&&allowed.maa)suspended.set("maa",allowed.maa);
+  if(approvalState==="ready"&&!paused.has("maa")&&(!next.maa?.runtimePending||next.maa.problem))
     maaAudit.observe(next.maa,allowed.maa,baseline,maaWriteStarted?.busy??maaQueue?.busy(),maaWriteStarted?.at);
   if(runtimeIssue)bad.push(runtimeIssue);
   for (const [id, job] of pending) {
@@ -847,8 +857,8 @@ function createMaaQueue(initialState){
     sandbox,allowed:()=>maaQueue===instance&&!!enabled(registry.maa),digest:()=>allowed.maa,generation:()=>maaGeneration,
     pendingApproval:()=>maaQueue===instance&&approvalState==="unknown"&&approvalTimer&&!quitting?interruptedGrant:null,
     itemReview:()=>registry.maa?.verifyingItems?require("./maa/maa-items.cjs").verify.pending?.():null,
-    runtimeTimedOut:grant=>maaQueue===instance && !!grant && grant===allowed.maa &&
-      grant===maaWriteStarted?.grant && !!registry.maa?.runtimeTimedOut && !paused.has("maa") && !quitting,
+    runtimeTimedOut:(grant,epoch)=>maaQueue===instance && !!grant && !paused.has("maa") && !quitting &&
+      (epoch===timedOutGeneration || (grant===allowed.maa && grant===maaWriteStarted?.grant && !!registry.maa?.runtimeTimedOut)),
     runtimePending:()=>!!(maaQueue===instance&&registry.maa?.runtimePending&&allowed.maa&&!paused.has("maa")&&!quitting),
     isCurrent:()=>maaQueue===instance&&!quitting,
     reportsRestored:()=>resumeReports(instance,true),

@@ -176,11 +176,22 @@ function kind(k){
 // The loader still verifies every protected file before permitting a wait.
 class RuntimeWrite extends Error {}
 const transientIO = new Set(["EBUSY","EACCES","EPERM","EAGAIN","EINTR","ENOENT"]);
+// A failed directory listing is never a runtime-file exemption. Only a
+// descendant of app already seen as a directory can qualify for a rescan.
+class ScanError extends Error {
+  constructor(operation, relative, code) {
+    super("MAA 文件扫描失败");
+    this.operation=operation;
+    this.relative=relative || ".";
+    this.code=typeof code==="string" && /^E[A-Z0-9]{1,15}$/.test(code) ? code : "UNKNOWN";
+    this.retryable=operation==="readdir" && relative.startsWith("app/") && transientIO.has(this.code);
+  }
+}
 const runtimeData = type => ["frame","stats","daily","log","announcement","summary"].includes(type);
 function metadata(file, k) {
   try { return fs.lstatSync(file,{bigint:true}); }
   catch (err) {
-    if (!transientIO.has(err.code) || !runtimeData(kind(k))) throw err;
+    if (!transientIO.has(err.code) || !runtimeData(kind(k))) throw new ScanError("lstat",k,err.code);
     throw Object.assign(new RuntimeWrite(k+" · 运行文件属性暂不可读"), {relative:k, code:err.code});
   }
 }
@@ -238,5 +249,6 @@ function validate(f,k,type,st){
    throw Error(message);
  }
 }
-module.exports={rules,selection,publicChoice,checkingResource,incomplete,allows,parse,reportSessions,counts,kind,validate,project,metadata,isRuntimePending:err=>err instanceof RuntimeWrite,
+module.exports={rules,selection,publicChoice,checkingResource,incomplete,allows,parse,reportSessions,counts,kind,validate,project,metadata,ScanError,
+ isRuntimePending:err=>err instanceof RuntimeWrite || (err instanceof ScanError && err.retryable),
  isConfigPending:err=>err instanceof ConfigWrite};

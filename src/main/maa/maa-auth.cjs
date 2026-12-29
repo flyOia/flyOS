@@ -18,6 +18,12 @@ function reason(a,approved,baseline){
 }
 function describe(err){
  // Never forward raw parser messages, tokens, file contents or system command lines.
+ if(err instanceof policy.ScanError){
+   // Use the path built from the plugin listing, never the OS error's path.
+   const name=display(err.relative.replace(/[\\·\u202a-\u202e\u2066-\u2069]/g,"?")).slice(0,110);
+   const step=err.operation==="readdir"?"读取目录 readdir":"读取文件属性 lstat";
+   return name+" · "+step+" ("+err.code+")";
+ }
  const msg=String(err.message||'');
  const safe=msg.match(/^([^\r\n]+?) · (公告格式、大小或链接未通过校验|版本摘要结构、版本号或官方详情地址未通过校验|等待官方物品资源核验|运行文件属性暂不可读|调试 PNG 无效、超限或写入中|JSON 不完整、含歧义或状态结构不符|路径或链接错误|不允许链接文件|非普通文件或多重硬链接|读取失败或写入中|ID 或 JSON 存在歧义|非法运行例外|必须为完整应用|JSON 无效)$/);
  if(msg==="MAA 运行文件规则无效，请重新检查")return "maa-authorized-files.json · 运行文件规则无效，请核对原件后重启";
@@ -30,28 +36,48 @@ const waitLimit = 3200;
 // A decision has no service, scheduling or notification side effects.
 // Only a complete read can return an executable plugin with a digest.
 function review(read, {grant, baseline, wait, busy, version, paused = false, now = Date.now}) {
+  const blocked = {id:"maa", name:"MAA · 明日方舟", widgets:[]};
+  function directoryTimeout(retry) {
+    return {wait:{...wait,expired:true},retry,plugin:{
+      ...blocked,version:"未通过校验",invalid:true,runtimeTimedOut:true,
+      problem:"MAA · "+wait.directory+"，复核超时，原授权代次失效",
+    }};
+  }
   try {
     const plugin = read();
     if (plugin.id !== "maa") throw Error("MAA 目录与清单不匹配");
+    // A blocked event loop can make the first successful reread arrive
+    // after the deadline. Retire the old grant before allowing a fresh scan.
+    if (wait?.directory && !wait.expired && wait.grant===grant && plugin.digest===grant &&
+        now()-wait.at>=waitLimit) return directoryTimeout(300);
     return {plugin:{...plugin, problem:reason(plugin,grant,baseline)}, wait:null};
   } catch (error) {
     const data = policy.isRuntimePending(error);
     const matching = data && grant && error.protectedDigest === grant;
     const knownConfig = policy.isConfigPending(error) && grant &&
       baseline?.digest === grant && Object.hasOwn(baseline.parts,error.relative);
-    const blocked = {id:"maa", name:"MAA · 明日方舟", widgets:[]};
+    const scan = error instanceof policy.ScanError;
     if (!paused && (matching || knownConfig)) {
       const time = now();
       if (wait?.grant !== grant) wait = {at:time, busy, grant};
+      if (scan && !wait.directory) wait={...wait,directory:describe(error)};
       const left = waitLimit - (time - wait.at);
+      if (wait.directory && (wait.expired || left<=0)) return directoryTimeout();
       if (left > 0) {
         return {wait, retry:Math.min(300,left), plugin:{
           ...blocked, version:version || "复核中", runtimePending:true, invalid:!!knownConfig,
           verifyingItems:!!(matching&&error.online),
+          ...(wait.directory && {problem:"MAA · "+wait.directory+"，等待复核，保留原授权代次"}),
         }};
       }
     } else {
       wait = null;
+    }
+    if (scan) {
+      const cause=!grant ? "未通过校验" : error.retryable&&!matching ?
+        "受保护文件无法核对，原授权代次失效" : "无法完成校验，原授权代次失效";
+      const problem="MAA · "+describe(error)+"，"+cause;
+      return {wait:null,plugin:{...blocked,version:"未通过校验",invalid:true,problem}};
     }
     const problem = data && error.parts && grant && !matching && !paused
       ? reason({digest:error.protectedDigest,parts:error.parts},grant,baseline)
@@ -215,7 +241,7 @@ function audit(home) {
     if(last===signature)return;
     if(!diff.length){
       const parts=reason.replace(/^MAA · /,"").split(" · ");
-      diff.push({file:parts.length>1?parts[0]:"MAA",change:"校验失败",rule:parts.at(-1)});
+      diff.push({file:parts.length>1?parts[0]:"MAA",change:a.runtimePending?"等待复核":"校验失败",rule:parts.at(-1)});
     }
     const prior=refresh();
     if(!prior)return;

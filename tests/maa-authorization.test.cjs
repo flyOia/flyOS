@@ -197,12 +197,12 @@ function queueFixture(t, run){
   fs.mkdirSync(path.dirname(file),{recursive:true});
   async function waiting(){
     for(let n=0;n<100;n++){
-      if(queue.snapshot().current?.step?.includes("完成写入"))return;
+      if(queue.snapshot().current?.step?.includes("等待 MAA"))return;
       await new Promise(r=>setTimeout(r,10));
     }
-    assert.fail("队列没有等待截图写完");
+    assert.fail("队列没有等待 MAA 复核");
   }
-  return {queue,ctx,exec,live,file,waiting,partial:()=>fs.writeFileSync(file,png.subarray(0,25)),
+  return {queue,ctx,exec,home,live,file,waiting,partial:()=>fs.writeFileSync(file,png.subarray(0,25)),
     complete:()=>fs.appendFileSync(file,png.subarray(25))};
 }
 
@@ -383,4 +383,171 @@ test("授权历史读取受阻时保留原件，解锁后追加旧条目",t=>{
   assert.deepEqual(readFile(file),prior);
   mock.mock.restore();append(audit,"second");
   assert.deepEqual(auth.audit(home).history().map(x=>x.reason),["second","first"]);
+});
+
+function blockDirectory(t,dir,code){
+  const list=fs.readdirSync;
+  const fault=t.mock.method(fs,"readdirSync",(current,...args)=>{
+    if(current===dir)throw Object.assign(Error("private-message"),{code,path:"private-root",syscall:"scandir"});
+    return list(current,...args);
+  });
+  return ()=>fault.mock.restore();
+}
+
+// Reproduce the watcher firing between the worker's claim and ADB ready.
+// The directory existed in the parent listing and can vanish before readdir.
+for(const source of ["电脑","定时"]){
+  for(const code of ["ENOENT","EBUSY","EPERM","EACCES"]){
+    test("MuMu 启动期间临时目录消失，原轮复核后仅下发一次 · "+source+code,async t=>{
+      let runs=0,sent=0,during;
+      const h=queueFixture(t,async(_,{claim,confirm})=>{
+        runs++;claim();
+        const dir=path.join(h.live,"app","logs","instance");
+        fs.mkdirSync(dir,{recursive:true});
+        const restore=blockDirectory(t,dir,code);
+        h.exec("recheckMaa()");
+        during=h.exec("[!!enabled(registry.maa),!!registry.maa.runtimePending,registry.maa.digest,maaGeneration]");
+        restore();
+        fs.rmdirSync(dir);
+        if(source==="电脑")h.exec("recheckMaa()");
+        if(!await confirm())return {state:"failed",reason:"auth",stage:"adbReady"};
+        sent++;
+        return {state:"success"};
+      });
+      const generation=h.exec("maaGeneration");
+      const {id}=await h.ctx.runMaa(source);
+      await h.queue.stop("drain");
+      const [row]=h.queue.snapshot().history;
+      assert.deepEqual([runs,sent,row.id,row.status],[1,1,id,"成功"]);
+      assert.deepEqual([...during],[false,true,undefined,generation]);
+      assert.equal(h.exec("maaGeneration"),generation);
+      assert.equal(h.exec("registry.maa.digest===allowed.maa"),true);
+      const history=h.exec("maaAudit.history()");
+      assert.equal(history.length,1);
+      assert.equal(history[0].busy,true);
+      assert.equal(history[0].diff[0].file,"app/logs/instance");
+      assert.match(history[0].reason,new RegExp("readdir.*"+code+".*代次"));
+      assert.doesNotMatch(JSON.stringify(history)+JSON.stringify(row),/private-|flyos-approval-/);
+    });
+  }
+}
+
+for(const mode of ["recover","timeout","late","overlap","overlap-ok","overlap-script","cancel","regrant","script","hidden","hard"]){
+  test("目录重读只保留原授权与时限，不恢复已失效的任务 · "+mode,async t=>{
+    let runs=0,sent=0;
+    const entered=Promise.withResolvers(),resume=Promise.withResolvers();
+    const h=queueFixture(t,async(_,{claim,confirm,signal})=>{
+      runs++;claim();
+      entered.resolve();await resume.promise;
+      if(!await confirm())return signal.aborted?{state:"stopped"}:{state:"failed",reason:"auth",stage:"adbReady"};
+      sent++;
+      return {state:"success"};
+    });
+    const grant=h.exec("allowed.maa"),epoch=h.exec("maaGeneration");
+    const {id}=await h.ctx.runMaa("电脑");
+    await entered.promise;
+    const dir=path.join(h.live,"app","instance");
+    fs.mkdirSync(dir);
+    const restore=blockDirectory(t,dir,mode==="hard"?"EINVAL":"EBUSY");
+    const script=path.join(h.live,"worker.py"),original=fs.readFileSync(script);
+    if(mode==="script")fs.appendFileSync(script,"# changed");
+    if(mode==="hidden")fs.writeFileSync(path.join(dir,"extra.py"),"# changed");
+    assert.equal(h.exec("recheckMaa()"),false);
+    const deferred=!["script","hard"].includes(mode);
+    assert.equal(h.exec("!!registry.maa.runtimePending"),deferred);
+    assert.equal(h.exec("!!enabled(registry.maa)"),false);
+    if(deferred){
+      await assert.rejects(h.ctx.runMaa("电脑"),/授权/);
+      await assert.rejects(h.queue.submit({daily:true},{source:"手机",requestId:"phone-blocked"}),/授权/);
+    }
+    if(mode==="regrant"){
+      await h.ctx.action("revokeMaa");
+      fs.writeFileSync(path.join(h.home,"enabled.json"),JSON.stringify({maa:grant}));
+      h.exec("recheckMaa()");
+    }
+    if(mode.startsWith("overlap")){
+      // A second, independent approval read error must not restart the clock.
+      const list=fs.readFileSync;
+      const lock=t.mock.method(fs,"readFileSync",(file,...args)=>{
+        if(file===path.join(h.home,"enabled.json"))throw Object.assign(Error(),{code:"EBUSY"});
+        return list(file,...args);
+      });
+      if(mode==="overlap")h.exec("maaWriteStarted.at-=4000");
+      if(mode==="overlap-script")fs.appendFileSync(script,"# permission changed");
+      assert.equal(h.exec("recheckMaa()"),false);
+      assert.equal(h.exec("!!enabled(registry.maa)"),false);
+      if(mode==="overlap-script")fs.writeFileSync(script,original);
+      lock.mock.restore();
+    }
+    if(mode==="timeout"||mode==="late")h.exec("maaWriteStarted.at-=4000");
+    if(mode==="timeout")assert.equal(h.exec("recheckMaa()"),false);
+    if(mode==="cancel")await h.ctx.action("maaQueue",{op:"cancel",id});
+    if(mode==="recover"){
+      resume.resolve();await h.waiting();
+      assert.deepEqual([runs,sent],[1,0]);
+    }
+    restore();
+    if(mode==="timeout")assert.equal(h.exec("recheckMaa()"),true);
+    if(mode==="script")fs.writeFileSync(script,original);
+    resume.resolve();
+    await h.queue.stop("drain");
+    const [row]=h.queue.snapshot().history;
+    assert.equal(row.id,id);
+    const proceeds=mode==="recover"||mode==="overlap-ok";
+    assert.equal(row.status,proceeds?"成功":mode==="cancel"?"已停止":"失败");
+    if(mode==="timeout"||mode==="late"){
+      assert.match(row.detail,/ADB 就绪后复核.*复核超时/);
+      assert.match(h.exec("maaAudit.history()[0].reason"),/超时.*代次/);
+    }
+    if(mode==="hidden")fs.unlinkSync(path.join(dir,"extra.py"));
+    assert.equal(h.exec("recheckMaa()"),true);
+    h.queue.resume();
+    assert.equal(h.exec("maaGeneration")===epoch,proceeds||mode==="cancel");
+    assert.deepEqual([runs,sent,h.queue.snapshot().history.length],[1,Number(proceeds),1]);
+  });
+}
+
+test("目录短暂失读不产生可用插件，不豁免基线文件、插件根目录或其他插件",t=>{
+  const {dir,home,a}=setup(t);
+  const review=()=>auth.review(()=>read(dir),{grant:a.digest,baseline:a});
+  for(const relative of [".","app","app/config","mobile","app/session"]){
+    const target=path.join(dir,relative);
+    fs.mkdirSync(target,{recursive:true});
+    const restore=blockDirectory(t,target,"EBUSY");
+    assert.throws(()=>read(dir));
+    const {plugin,wait}=review();
+    assert.equal(plugin.digest,undefined);
+    assert.equal(!!plugin.runtimePending,relative==="app/session");
+    assert.equal(!!wait,relative==="app/session");
+    assert.match(plugin.problem,/readdir.*EBUSY/);
+    restore();
+  }
+  const other=path.join(home,"other");
+  fs.cpSync(dir,other,{recursive:true});
+  const file=path.join(other,"manifest.json");
+  fs.writeFileSync(file,JSON.stringify({...JSON.parse(fs.readFileSync(file)),id:"other"}));
+  const release=blockDirectory(t,path.join(other,"app","session"),"EPERM");
+  assert.throws(()=>read(other),e=>!auth.isRuntimePending(e)&&e.code==="EPERM");
+  release();
+});
+
+test("目录占用更换路径和错误码也沿用第一次的截止时间，重读后暴露新增文件",t=>{
+  const {dir,a}=setup(t);
+  const review=(time,wait)=>auth.review(()=>read(dir),{grant:a.digest,baseline:a,now:()=>time,wait});
+  let wait;
+  for(const [name,code,at] of [["first","EBUSY",0],["next","EPERM",auth.waitLimit-1]]){
+    const target=path.join(dir,"app",name);
+    fs.mkdirSync(target);
+    const restore=blockDirectory(t,target,code);
+    const result=review(at,wait);
+    assert.equal(result.retry,Math.min(300,auth.waitLimit-at));
+    assert.equal(result.wait.at,0);
+    wait=result.wait;
+    restore();
+  }
+  fs.writeFileSync(path.join(dir,"app","next","new.py"),"# changed");
+  const result=review(auth.waitLimit-1,wait);
+  assert.notEqual(result.plugin.digest,a.digest);
+  assert.match(result.plugin.problem,/new\.py/);
+  assert.equal(result.wait,null);
 });
