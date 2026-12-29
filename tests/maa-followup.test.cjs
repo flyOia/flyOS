@@ -113,6 +113,52 @@ for(const mode of ["after","before","edge","callback","off","newer","outside"]){
   });
 }
 
+for(const mode of ["duplicates","rename-busy","render","posting-check"]){
+  test("补发认领前保持冲突标记 · "+mode,async t=>{
+    const h=setup(t),row={id:"pending-evidence",title:"完整日常",source:"电脑",daily:true,
+      started:h.start,ended:h.start+6000,status:"成功",closed:true,cleanup:"closed"};
+    h.lines.push("队列有报错");h.save();h.advance(7000);
+    const bad=fs.readFileSync(h.daily,"utf8");
+    if(mode==="duplicates")fs.appendFileSync(h.daily,"\n"+bad);
+    write(h.history,{history:[row],pending:[],requests:[]});
+    const original=h.open();
+    await original.round(row,false);
+    let faults=0,closed=0;
+    const rename=fs.renameSync;
+    const lock=t.mock.method(fs,"renameSync",(from,to)=>{
+      if(mode==="rename-busy"&&to===h.report&&!faults++){
+        throw Object.assign(Error("test lock"),{code:"EBUSY"});
+      }
+      return rename(from,to);
+    });
+    await original.resume();
+    lock.mock.restore();
+    assert.equal(h.posts.length,0);
+    if(mode==="rename-busy"){
+      assert.ok(faults>=2);
+      fs.unlinkSync(h.daily);
+      await h.open().resume();
+    }
+    if(mode==="render"||mode==="posting-check"){
+      h.lines[h.lines.length-1]="队列已结束";h.save();
+      const change=()=>write(h.daily,bad.replace("队列有报错","未完成 · 已停止"));
+      const during=service(h.layout,null,{authorized:h.allowed,key:async()=>"mock",network:async()=>({}),
+        render:async()=>{if(mode==="render")change();return Buffer.from("mock")},
+        publish:async()=>{if(mode==="posting-check")change();return {url:"https://mock.invalid",close(){closed++;}}},
+        post:async()=>h.posts.push("unexpected")});
+      await during.resume();
+      during.revoke();
+      assert.equal(closed,1);
+    }
+    assert.equal(h.posts.length,0);
+    assert.equal(JSON.parse(fs.readFileSync(h.report)).pendingRounds[0].id,row.id);
+    h.lines[h.lines.length-1]="队列已结束";h.save();
+    await h.open().resume();await h.open().resume();
+    assert.equal(h.posts.length,1);
+    assert.ok(h.posts[0]);
+  });
+}
+
 // Prior versions only wrote a delayed GET to "last". That GET could
 // arrive even after a timeout. It cannot establish acceptance by itself.
 for(const mode of ["waiting","unknown","accepted"]){

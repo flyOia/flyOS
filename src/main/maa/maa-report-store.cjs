@@ -56,7 +56,7 @@ function validate(s) {
 function createReportStore(home) {
   const file = reportFile(home);
   let policy, results = new Map();
-  const registering = new Map(), sending = new Set(), completed = new Map();
+  const registering = new Map(), sending = new Set(), completed = new Map(), held = new Set();
 
   function remember(state) {
     policy = {auto:state.auto, cycle:state.autoCycle};
@@ -142,7 +142,7 @@ function createReportStore(home) {
     // A crash after the durable claim is ambiguous. While this process is
     // still awaiting the actual response, do not publish that fallback.
     if (sending.has(id)) return undefined;
-    return completed.get(id) ?? results.get(id);
+    return completed.get(id) ?? results.get(id) ?? (held.has(id)?conflicting:undefined);
   }
   // Only repair an existing claim. A queue receipt cannot authorize a send.
   function restoreReceipt(id,status) {
@@ -182,18 +182,27 @@ function createReportStore(home) {
     return entry.work;
   }
   async function flush() {
+    for (const id of [...held]) await holdConflict(id);
     for (const entry of [...registering.values()]) await register(entry.row,entry.ticket);
     for (const [id,status] of completed) await finish(id,status);
   }
-  function holdConflict(id) {
-    const s=load(),row=s.pendingRounds?.find(item=>item.id===id);
-    if (!row) return unregistered;
-    if (!row.requireVerifiedRun)
-      save({pendingRounds:s.pendingRounds.map(item=>item===row?{...row,requireVerifiedRun:true}:item)},s);
-    return conflicting;
+  async function holdConflict(id) {
+    held.add(id);
+    try {
+      const status=await retryStorage(()=>{
+        const s=load(),row=s.pendingRounds?.find(item=>item.id===id);
+        if (!row) return receipt(id)===conflicting?unregistered:receipt(id);
+        if (!row.requireVerifiedRun)
+          save({pendingRounds:s.pendingRounds.map(item=>item===row?{...row,requireVerifiedRun:true}:item)},s);
+        return conflicting;
+      });
+      held.delete(id);
+      return status;
+    } catch { return conflicting; }
   }
   function claim(s,id) {
     close(s,id,unknown);
+    held.delete(id);
     sending.add(id);
   }
   async function finish(id,status) {
