@@ -112,10 +112,12 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
            if(decision!=="wait")task.state=decision==="timeout"?"复核超时":"授权失效"
            return send(200,{tasks})
          }
+         if(task.type.startsWith("LinkStart"))logStarts.set(task,records.begin())
        }
        if(!allowed())return send(200,{tasks})
+       // Reading the plugin, log metadata or grants can cross the pickup limit.
+       refresh()
        for(const t of history.slice().reverse())if(t.state==='等待领取'){
-         if(t.type.startsWith('LinkStart'))logStarts.set(t,records.begin())
          t.state='已下发';tasks.push({id:t.id,type:t.type})
        }
        return send(200,{tasks})
@@ -188,14 +190,15 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
    // Keep tracking results of tasks that were already dispatched.
    // Only an unsubmitted queue reservation can survive a verified
    // temporary config write. Prior revocation is final for this owner.
-   if(owner&&(!keepReservation||timedOut||owner.registered))owner.revoked=true
+   if(owner&&(!keepReservation||timedOut||owner.registered))
+     owner.revoked??=timedOut?"reviewTimeout":"auth"
    generation++
    image='';imageId='';captured=0
    for(const t of history){
      // Keep only this reservation's read-only preflight, with its original
      // ID and expiry. Dashboard commands and registered starts never qualify.
      if(t===owner?.heartbeat&&pending(t)){
-       if(owner.revoked)t.state=timedOut?"复核超时":"授权失效"
+       if(owner.revoked)t.state=owner.revoked==="reviewTimeout"?"复核超时":"授权失效"
      }else if(t.type.startsWith("LinkStart")&&t.state==="等待领取")
        t.state=timedOut?"复核超时":"授权失效"
      else if(t.state==='等待领取'||(t.type==='CaptureImageNow'&&t.state==='已下发'))t.state='已取消'
@@ -221,7 +224,8 @@ module.exports=({user,device,port},allowed,captureGrant)=>{
        if(op==="heartbeat"){
          const beat=await api({type:"HeartBeat"},token)
          for(let i=0;i<30&&pending(beat);i++)await new Promise(resolve=>setTimeout(resolve,500))
-         if(beat.state==="复核超时")throw denied("reviewTimeout","心跳复核超时")
+         if(beat.state==="复核超时"||token.revoked==="reviewTimeout")
+           throw denied("reviewTimeout","心跳复核超时")
          if(owner!==token||token.revoked||beat.state==="授权失效")throw denied("auth","MAA 授权已变化")
          return beat.state
        }

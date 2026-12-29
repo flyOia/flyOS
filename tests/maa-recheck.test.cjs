@@ -175,12 +175,12 @@ test("下发前不复用启动中的旧探测，重新确认 ADB 后才登记一
   lease.release();
 });
 
-function mockRemote(h,allowed){
+function mockRemote(h,allowed,begin=()=>null){
   const file=path.resolve(__dirname,"../src/main/maa/maa-remote.cjs"),load=createRequire(file);
   let handler;
   const ctx=vm.createContext({module:{exports:{}},Buffer,process:{env:{ProgramFiles:h.home}},
     require:key=>key==="node:http"?{createServer:fn=>{handler=fn;return {on(){},listen(){}}}}:
-      key==="./maa-records.cjs"?{begin:()=>null}:load(key)});
+      key==="./maa-records.cjs"?{begin}:load(key)});
   vm.runInContext(fs.readFileSync(file,"utf8")+'\nprobe=async()=>{vm="ready"}',ctx);
   const settings={user:"test",device:"demo",port:0};
   const remote=ctx.module.exports(settings,allowed,h.run("captureMaaGrant"));
@@ -211,12 +211,7 @@ for(const type of ["HeartBeat","LinkStart"]){
       const h=fixture(t);
       const {remote,poll,report,ctx}=mockRemote(h,h.run("currentMaaGrant"));
       h.run("api=>{maaRemote=api}")(remote);
-      const start=Date.now();
-      let now=start;
-      const clock=()=>now;
-      t.mock.method(Date,"now",clock);
-      h.run("fn=>{Date.now=fn}")(clock);
-      vm.runInContext("fn=>{Date.now=fn}",ctx)(clock);
+      const advance=simulatedClock(t,h,ctx);
       await poll();
       const lease=remote.reserve();
       t.after(()=>lease.release());
@@ -225,7 +220,7 @@ for(const type of ["HeartBeat","LinkStart"]){
       const [{id}]=(await remote()).history;
 
       async function interrupt(at,until,grant=false){
-        now=start+at;
+        advance(at);
         let lock;
         if(grant){
           const read=fs.readFileSync;
@@ -236,14 +231,14 @@ for(const type of ["HeartBeat","LinkStart"]){
         }else fs.writeFileSync(h.file,png.subarray(0,25));
         assert.deepEqual(await poll(),[]);
         assert.ok(!h.run("currentMaaGrant()"));
-        now=start+until;
+        advance(until);
         if(lock)lock.mock.restore();else fs.writeFileSync(h.file,png);
         h.check();
         assert.ok(h.check());
       }
       await interrupt(20,mode.startsWith("late")?3220:200,mode.endsWith("grant"));
       if(mode==="repeat")await interrupt(2900,3780);
-      now=start+(mode==="expired"?8001:4100);
+      advance(mode==="expired"?8001:4100);
       const tasks=await poll();
       const ok=!mode.startsWith("late")&&mode!=="expired";
       assert.deepEqual(tasks,ok?[{id,type}]:[]);
@@ -543,5 +538,122 @@ for(const mode of ["ready","partial","revoked","edited","reauthorized","expired"
       user:"已取消",timer:"复核超时",unclaimed:"已过期"};
     assert.equal(await lease.request("status"),expected[mode]||"授权失效");
     lease.release();
+  });
+}
+function simulatedClock(t,h,ctx) {
+  const start=Date.now();
+  let now=start;
+  const clock=()=>now;
+  t.mock.method(Date,"now",clock);
+  h.run("fn=>{Date.now=fn}")(clock);
+  vm.runInContext("fn=>{Date.now=fn}",ctx)(clock);
+  return ms=>{now=start+ms};
+}
+
+for(const type of ["HeartBeat","LinkStart"]){
+  const modes=["grant-early","grant-late","grant-unseen","grant-overlap","revoke","revoke-fast",
+    "final-read","final-late","slow-scan","slow-read"];
+  if(type==="LinkStart")modes.push("slow-log");
+  for(const mode of modes){
+    test("旧任务交付前按首次受阻、最后授权及实际时间复核 · "+type+" "+mode,{timeout:5000},async t=>{
+      const h=fixture(t);
+      const {remote,poll,report,ctx}=mockRemote(h,h.run("currentMaaGrant"),()=>{
+        if(mode==="slow-log")at(8040);
+        return null;
+      });
+      h.run("api=>{maaRemote=api}")(remote);
+      const at=simulatedClock(t,h,ctx);
+      await poll();
+      const lease=remote.reserve();
+      t.after(()=>lease.release());
+      const beat=type==="HeartBeat"?await beginHeartbeat(lease,ctx):null;
+      if(!beat)await lease.request("start",h.check);
+      const [{id}]=(await remote()).history;
+
+      const read=fs.readFileSync,list=fs.readdirSync;
+      const busy=()=>{throw Object.assign(Error("test file busy"),{code:"EBUSY"})};
+      let expected;
+      if(mode.startsWith("grant-")){
+        at(500);
+        const lock=t.mock.method(fs,"readFileSync",(f,...args)=>f===h.grants?busy():read(f,...args));
+        assert.equal(h.check(),false);
+        at(1500);
+        if(mode==="grant-overlap")fs.writeFileSync(h.file,png.subarray(0,25));
+        if(mode!=="grant-unseen")assert.deepEqual(await poll(),[]);
+        lock.mock.restore();
+        at(mode==="grant-early"?3600:4010);
+        if(mode==="grant-overlap")fs.writeFileSync(h.file,png);
+        h.check();assert.ok(h.check());
+        expected=mode==="grant-early"?"allow":"timeout";
+      }else{
+        const slow=mode.startsWith("slow");
+        at(slow?7990:500);
+        let scanning=false;
+        const scan=t.mock.method(fs,"readdirSync",(f,...args)=>{
+          if(f===h.dir){
+            scanning=true;
+            if(mode.startsWith("revoke"))fs.writeFileSync(h.grants,"{}");
+            if(mode==="slow-scan")at(8040);
+          }
+          return list(f,...args);
+        });
+        const last=t.mock.method(fs,"readFileSync",(f,...args)=>{
+          if(f===h.grants&&scanning){
+            if(mode.startsWith("final-"))return busy();
+            if(mode==="slow-read")at(8040);
+          }
+          return read(f,...args);
+        });
+        const blocked=await poll();
+        last.mock.restore();scan.mock.restore();
+        assert.ok(scanning);
+        assert.deepEqual(blocked,[]);
+        if(mode.startsWith("revoke"))fs.writeFileSync(h.grants,JSON.stringify({maa:h.digest}));
+        if(!slow){
+          at(mode==="final-late"?3900:750);
+          h.check();assert.ok(h.check());
+        }
+        expected=slow?"expired":mode==="final-read"?"allow":mode==="final-late"?"timeout":"deny";
+      }
+      if(expected!=="expired")at(mode==="revoke-fast"?1100:4200);
+      const tasks=await poll();
+      assert.deepEqual(tasks,expected==="allow"?[{id,type}]:[]);
+      assert.deepEqual(await poll(),[]);
+      if(beat){
+        if(expected==="allow")assert.equal(await report(id,false),200);
+        beat.wake();
+        if(expected==="timeout"||expected==="deny")
+          await assert.rejects(beat.result,{reason:expected==="timeout"?"reviewTimeout":"auth"});
+        else assert.equal(await beat.result,expected==="expired"?"已过期":"无远程任务");
+      }else assert.equal(await lease.request("status"),
+        {allow:"已下发",deny:"授权失效",timeout:"复核超时",expired:"已过期"}[expected]);
+    });
+  }
+}
+
+for(const first of ["timeout","revoke"]){
+  test("心跳先回执，执行器恢复后仍取原预约首次失效原因 · "+first,async t=>{
+    const h=fixture(t);
+    const {remote,poll,report,ctx}=mockRemote(h,h.run("currentMaaGrant"));
+    h.run("api=>{maaRemote=api}")(remote);
+    const at=simulatedClock(t,h,ctx);
+    await poll();
+    const lease=remote.reserve();
+    t.after(()=>lease.release());
+    const beat=await beginHeartbeat(lease,ctx);
+    const [{id}]=await poll();
+    assert.equal(await report(id,false),200);
+    if(first==="revoke"){
+      fs.writeFileSync(h.grants,"{}");assert.equal(h.check(),false);
+      fs.writeFileSync(h.grants,JSON.stringify({maa:h.digest}));assert.ok(h.check());
+    }
+    fs.writeFileSync(h.file,png.subarray(0,25));assert.equal(h.check(),false);
+    at(3500);
+    fs.writeFileSync(h.file,png);assert.equal(h.check(),false);
+    assert.ok(h.check());
+    fs.writeFileSync(h.grants,"{}");assert.equal(h.check(),false);
+    beat.wake();
+    await assert.rejects(beat.result,{reason:first==="timeout"?"reviewTimeout":"auth"});
+    assert.deepEqual(await poll(),[]);
   });
 }

@@ -114,7 +114,10 @@ function readApprovals(initial=false){
     return true;
   }catch{
     // Retain a comparison value only, never an effective grant.
-    if(approvalState==="ready")interruptedGrant=allowed.maa;
+    if(approvalState==="ready"){
+      interruptedGrant=allowed.maa;
+      if(interruptedGrant)noteMaaGrantReadFailure();
+    }
     approvalState="unknown";
     // An earlier startup read is not authoritative after a failed refresh.
     allowed=Object.create(null);
@@ -335,6 +338,14 @@ const maaAudit=maaAuth.audit(home);
 const maaBaseline=p.join(home,"maa-authorized-files.json");
 let baseline=maaAuth.readBaseline(maaBaseline),checkingMaa=false,maaRetry=0,maaTimer;
 let maaWriteStarted=null;
+// The whole package, including enabled.json, has one bounded review.
+// Preserve the earliest observation even when no client is polling.
+function noteMaaGrantReadFailure(){
+  if(allowed.maa && maaWriteStarted?.grant!==allowed.maa){
+    maaWriteStarted={grant:allowed.maa,at:Date.now(),busy:!!maaQueue?.busy(),
+      reason:"enabled.json · 授权文件暂不可读"};
+  }
+}
 function invalidateMaa(){
   checkingMaa=true;appCache.delete(maaKey);
 }
@@ -391,28 +402,19 @@ function retireMaaGeneration(timedOut=false) {
   maaGeneration.timedOut = timedOut;
   maaGeneration = {timedOut:false};
 }
-// A grant review can finish between two MAA polls. Measure the blocked
-// interval, not the time until the client asks for the pending command again.
+// A review can finish between polls. readMaa enforces the original deadline
+// on the actual full read; a later poll only needs the continuous grant.
 function captureMaaGrant() {
   const grant = allowed.maa, generation = maaGeneration;
-  let review;
+  const retired = () => generation.timedOut ? "timeout" : "deny";
   return () => {
-    const expired = () => generation.timedOut ||
-      (generation === maaGeneration && review && (review.ended ?? Date.now()) >= review.deadline);
     if (quitting || !grant) return "deny";
-    if (expired()) return "timeout";
-    if (generation !== maaGeneration) return "deny";
+    if (generation !== maaGeneration) return retired();
     const valid = recheckMaa();
-    if (expired()) return "timeout";
-    if (generation !== maaGeneration) return "deny";
+    if (generation !== maaGeneration) return retired();
     if (valid && allowed.maa === grant) return "allow";
     if ((registry.maa?.runtimePending && maaWriteStarted?.grant === grant) ||
-        (approvalTimer && interruptedGrant === grant)) {
-      const deadline = (maaWriteStarted?.at ?? Date.now()) + maaAuth.waitLimit;
-      review = generation.claimReview ??= {deadline};
-      review.deadline = Math.min(review.deadline, deadline);
-      return "wait";
-    }
+        (approvalTimer && interruptedGrant === grant)) return "wait";
     return "deny";
   };
 }
@@ -482,11 +484,6 @@ function publishPlugins(onlyMaa) {
   if(next.maa?.problem&&!next.maa.runtimePending)bad.push(next.maa.problem);
   if(!next.maa?.runtimePending && !(approvalTimer && interruptedGrant)){
     if(!enabled(next.maa))retireMaaGeneration(next.maa?.runtimeTimedOut===true);
-    else if(maaGeneration.claimReview){
-      // Existing waiters retain this result. A later interruption gets its own clock.
-      maaGeneration.claimReview.ended=Date.now();
-      delete maaGeneration.claimReview;
-    }
     maaQueue?.reviewSettled?.();
   }
   if(next.maa?.runtimePending&&!next.maa.invalid&&allowed.maa)suspended.set("maa",allowed.maa);
@@ -984,8 +981,21 @@ function queueChanged(){
 let maaRuntimeReady=false,runtimeTimer,runtimeAttempts=0,runtimeIssue="";
 function currentMaaGrant(){
   if(quitting||!enabled(registry.maa))return false;
-  try{return approvalFile.read(fs,permissions).maa===registry.maa.digest}
-  catch{return false}
+  let revoked=false;
+  try{
+    if(approvalFile.read(fs,permissions).maa===registry.maa.digest)return true;
+    revoked=true;
+  }catch{noteMaaGrantReadFailure()}
+  // A final disk check can see a withdrawal that occurred during a scan.
+  // A later grant, even for identical files, must never adopt old requests.
+  invalidateMaa();
+  maaTimer=setTimeout(recheckMaa,approvalRetryDelays[0]);
+  if(revoked){
+    retireMaaGeneration();
+    maaRemote?.revoke?.();
+    maaReports?.revoke?.();
+  }
+  return false;
 }
 function startMaaRuntime(){
   const file=p.join(layout.data("maa"),"remote.json");
