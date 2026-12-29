@@ -78,7 +78,10 @@ function service(layout,remote,deps={}){
  const log=msg=>{try{fs.appendFileSync(path.join(layout.logs,'maa','bark.log'),new Date().toISOString()+' '+msg+'\n')}catch{}}
  let busy=false,cache,pending
  const shares=new Map()
- let generation=0, resumedGeneration, latest, imageWrites=0
+ let generation=0, resumedGeneration, imageWrites=0
+ function saveLast(entry){
+   return store.saveLast(entry).catch(()=>log("最近一次推送记录未保存"))
+ }
  function receipt(id){
    const status=store.receipt(id)
    if(status!==waitingImage)return status
@@ -103,21 +106,16 @@ function service(layout,remote,deps={}){
  function settleImage(entry,status){
    if(entry.status!==waitingImage)return
    entry.status=status
-   if(entry.roundId){
-     if(store.receipt(entry.roundId)!==waitingImage)return
-     imageWrites++
-     void store.finish(entry.roundId,status).finally(()=>{
-       imageWrites--
-       try{deps.receiptChanged?.()}catch{log("队列稍后同步取图记录")}
-     })
-   }else if(latest===entry){
-     // A manual report or screenshot has no automatic delivery claim.
-     try{
-       const s=load()
-       if(s.last?.status===waitingImage&&s.last.id===entry.id&&s.last.at===entry.at&&!s.last.roundId)
-         save({last:{...s.last,status}},s)
-     }catch{log("取图记录未保存")}
-   }
+   // Before finish() publishes the POST receipt, postRound still owns
+   // this entry and will commit its current status, not an earlier copy.
+   if(entry.roundId&&(!entry.accepted||store.receipt(entry.roundId)!==waitingImage))return
+   imageWrites++
+   const write=entry.roundId?store.finish(entry.roundId,status):store.settleLast(entry)
+   void write.catch(()=>log("取图记录未保存")).finally(()=>{
+     imageWrites--
+     if(!entry.roundId)return
+     try{deps.receiptChanged?.()}catch{log("队列稍后同步取图记录")}
+   })
  }
  function discard(link){
    const share=shares.get(link)
@@ -184,7 +182,7 @@ function service(layout,remote,deps={}){
   const lifetime=screen?600000:12*3600000
   const entry={at:Date.now(),kind:screen?'模拟器截图':'日常战报',id:arg.id,lifetime}
   if(arg.roundId)entry.roundId=arg.roundId
-  let link,fetched=false
+  let link,submitted=false
   try{
    let key
    try{key=await (deps.key||readKey)(keyfile)}catch{throw Error("未能读取本机 Bark 密钥")}
@@ -211,12 +209,11 @@ function service(layout,remote,deps={}){
      })
      link=await makeLink(net,buffer,lifetime,()=>{
        const share=shares.get(link)
-       if(!active()||share?.entry!==entry||fetched)return
-       if(Date.now()>=share.until){settleImage(entry,expiredImage);return}
-       fetched=true
-       // A GET during POST is provisional until Bark confirms acceptance.
-       settleImage(entry,readImage)
+       if(!active()||share?.entry!==entry)return
+       settleImage(entry,Date.now()>=share.until?expiredImage:readImage)
      })
+     // A GET, expiry or revocation during POST is provisional until acceptance.
+     entry.status=waitingImage
      const timer=setTimeout(()=>{
        shares.delete(link)
        settleImage(entry,expiredImage)
@@ -241,20 +238,19 @@ function service(layout,remote,deps={}){
     discard(link)
     return skip
    }
+   submitted=true
    await (deps.post||post)(message)
    if(link&&entry.roundId)entry.accepted=true
    if(!link)entry.status="已发纯文字 · "+fallback
-   else if(fetched)entry.status=readImage
-   else entry.status=ticket===generation?waitingImage:closedImage
-   try{save({last:entry});latest=entry}catch{log("最近一次推送记录未保存")}
+   await saveLast(entry)
    log(entry.kind+' '+entry.status)
-   return entry.status
+   return entry
   }catch(e){
    discard(link)
-   if(e.cancelled)throw e
-   entry.status=e.message
+   if(!submitted&&e?.cancelled)throw e
+   entry.status=submitted&&entry.roundId?unknown:e.message
    log(entry.kind+' '+entry.status)
-   try{save({last:entry})}catch{log("最近一次推送记录未保存")}
+   await saveLast(entry)
    throw e
   }finally{busy=false}
  }
@@ -313,12 +309,12 @@ function service(layout,remote,deps={}){
      store.claim(current,row.id)
      claimed=true
    }
-   let status
+   let result
    try{
      const s=load(),skip=check(s)
      if(skip)return skip
      if(!deps.key&&!fs.lstatSync(keyfile,{throwIfNoEntry:false}))return store.close(s,row.id,"未配置 Bark")
-     status=await deliver(row,record,beforePost)
+     result=await deliver(row,record,beforePost)
    }catch(error){
      if(!claimed){
        // A resume may have joined this in-flight preparation just as the
@@ -337,9 +333,9 @@ function service(layout,remote,deps={}){
        log("战报准备失败，保留待发记录")
        return "战报准备失败，等待重试"
      }
-     status=unknown
+     return store.finish(row.id,unknown)
    }
-   return claimed?store.finish(row.id,status):status
+   return claimed?store.finish(row.id,result.status):result
  }
  async function deliver(row,record,beforePost){
    const r=record||dailyRecord(row)
@@ -359,11 +355,11 @@ function service(layout,remote,deps={}){
     try{
       await (deps.post||post)({device_key:key,title:"明日方舟 · "+row.status,body:details.join("\n"),group:"明日方舟",level:"passive",isArchive:"1"})
       entry.status="Bark 已接收"
-    }catch{entry.status="战报未确认送达"}
+    }catch{entry.status=unknown}
+    await saveLast(entry)
+    log("队列战报 "+entry.status)
+    return entry
    }finally{busy=false}
-   try{save({last:entry})}catch{log("最近一次推送记录未保存")}
-   log("队列战报 "+entry.status)
-   return entry.status
  }
  // Keep a live worker's report blocked until its MuMu check ends. After
  // restart the execution is still valid but an unfinished close is unknown.
@@ -533,7 +529,7 @@ function service(layout,remote,deps={}){
       return prefs()
     }
     if(op==='preview')return 'data:image/png;base64,'+(await poster(find(id))).toString('base64')
-    if(op==='report'||op==='screen')return send({op,id})
+    if(op==='report'||op==='screen')return (await send({op,id})).status
     throw Error("未知战报操作")
   }
  }

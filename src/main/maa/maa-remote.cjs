@@ -91,13 +91,18 @@ module.exports=({user,device,port},allowed,captureGrant,withReview=check=>check(
    // A poll can be the first observation of a partial write, before any file event.
    for(const task of history){
      if(task.state!=="等待领取")continue
-     if(task!==owner?.heartbeat&&!task.type.startsWith("LinkStart"))continue
+     const start=task.type.startsWith("LinkStart")
      const decision=claimChecks.get(task)?.()??"deny"
      if(decision!=="allow"){
-       if(decision!=="wait")task.state=decision==="timeout"?"复核超时":"授权失效"
+       // A config rewrite can already have cancelled a dashboard command
+       // via revoke(). A suspended runtime file alone leaves it pending.
+       if(decision!=="wait"){
+         if(start||task===owner?.heartbeat)task.state=decision==="timeout"?"复核超时":"授权失效"
+         else task.state="已取消"
+       }
        return false
      }
-     if(task.type.startsWith("LinkStart"))logStarts.set(task,records.begin())
+     if(start)logStarts.set(task,records.begin())
    }
    return allowed()
  }
@@ -153,8 +158,8 @@ module.exports=({user,device,port},allowed,captureGrant,withReview=check=>check(
    if(captured&&Date.now()-captured>600000){image='';imageId='';captured=0}
    // An unclaimed heartbeat must not consume the later start's review deadline.
    const queueHeartbeat=token&&type==="HeartBeat"
-   const check=queueHeartbeat ? captureGrant() :
-     type?.startsWith("LinkStart") ? token?.check ?? captureGrant() : null
+   const check=types.includes(type) &&
+     (type.startsWith("LinkStart") ? token?.check ?? captureGrant() : captureGrant())
    const warning=singleTaskWarning(type)
    if(warning)throw Error(warning)
    if(type==='launchVm'){await launch();type=''}
@@ -179,7 +184,7 @@ module.exports=({user,device,port},allowed,captureGrant,withReview=check=>check(
      if(type.startsWith("LinkStart")&&owner&&owner!==token)throw Error("自动队列已占用 MAA")
      if(history.some(t=>pending(t)&&(t.type===type||(type.startsWith('LinkStart')&&t.type.startsWith('LinkStart')))))throw Error('已有任务等待回执')
      history.unshift({id:randomUUID(),type,time:Date.now(),state:'等待领取'})
-     if(check)claimChecks.set(history[0],check)
+     claimChecks.set(history[0],check)
      if(queueHeartbeat)token.heartbeat=history[0]
      history=history.filter((t,i)=>i<25||pending(t))
      if(token)return history[0]
