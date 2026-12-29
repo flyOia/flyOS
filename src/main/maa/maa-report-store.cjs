@@ -6,6 +6,7 @@ const {setTimeout:delay} = require("node:timers/promises");
 const transient = new Set(["EBUSY","EPERM","EACCES","EINTR","EAGAIN","EMFILE","ENFILE","ETXTBSY"]);
 const staged = "等待登记战报";
 const registered = "等待战报回执";
+const conflicting = "日常日志与队列结果不一致，等待复核";
 const unknown = "战报未确认送达";
 const cancelled = "未自动推送";
 const unregistered = "战报登记失败，等待重试";
@@ -18,7 +19,7 @@ const finalImage = status => status === readImage || status === closedImage || s
 // History can lag a delivery while the queue is executing a later round.
 // Never downgrade an accepted message to an ambiguous claim.
 function reportStatus({id,report},receipt) {
-  if (!report || ["等待授权后发送","战报准备失败，等待重试",unregistered,unknown,staged,registered].includes(report))
+  if (!report || ["等待授权后发送","战报准备失败，等待重试",unregistered,unknown,staged,registered,conflicting].includes(report))
     return receipt?.(id) || report;
   if (report===waitingImage || report===closedImage || report===expiredImage) {
     const newer=receipt?.(id);
@@ -55,11 +56,13 @@ function validate(s) {
 function createReportStore(home) {
   const file = reportFile(home);
   let policy, results = new Map();
-  const registering = new Map(), sending = new Set(), completed = new Map();
+  const registering = new Map(), sending = new Set(), completed = new Map(), held = new Set();
 
   function remember(state) {
     policy = {auto:state.auto, cycle:state.autoCycle};
     results = new Map(state.roundResults || []);
+    for (const row of state.pendingRounds || [])
+      if (row.requireVerifiedRun && !results.has(row.id)) results.set(row.id,conflicting);
     return state;
   }
   function load() {
@@ -139,7 +142,7 @@ function createReportStore(home) {
     // A crash after the durable claim is ambiguous. While this process is
     // still awaiting the actual response, do not publish that fallback.
     if (sending.has(id)) return undefined;
-    return completed.get(id) ?? results.get(id);
+    return completed.get(id) ?? results.get(id) ?? (held.has(id)?conflicting:undefined);
   }
   // Only repair an existing claim. A queue receipt cannot authorize a send.
   function restoreReceipt(id,status) {
@@ -179,11 +182,27 @@ function createReportStore(home) {
     return entry.work;
   }
   async function flush() {
+    for (const id of [...held]) await holdConflict(id);
     for (const entry of [...registering.values()]) await register(entry.row,entry.ticket);
     for (const [id,status] of completed) await finish(id,status);
   }
+  async function holdConflict(id) {
+    held.add(id);
+    try {
+      const status=await retryStorage(()=>{
+        const s=load(),row=s.pendingRounds?.find(item=>item.id===id);
+        if (!row) return receipt(id)===conflicting?unregistered:receipt(id);
+        if (!row.requireVerifiedRun)
+          save({pendingRounds:s.pendingRounds.map(item=>item===row?{...row,requireVerifiedRun:true}:item)},s);
+        return conflicting;
+      });
+      held.delete(id);
+      return status;
+    } catch { return conflicting; }
+  }
   function claim(s,id) {
     close(s,id,unknown);
+    held.delete(id);
     sending.add(id);
   }
   async function finish(id,status) {
@@ -210,8 +229,8 @@ function createReportStore(home) {
     } catch { /* Keep the final receipt in memory. Never call POST again. */ }
     return receipt(id) ?? status;
   }
-  return {load,save,capture,eligible,retireExpiredDaily,setAutomatic,register,restore,restoreReceipt,flush,close,claim,finish,receipt};
+  return {load,save,capture,eligible,retireExpiredDaily,setAutomatic,register,restore,restoreReceipt,flush,close,holdConflict,claim,finish,receipt};
 }
 
-module.exports={createReportStore,unknown,cancelled,unregistered,staged,registered,
+module.exports={createReportStore,unknown,cancelled,unregistered,staged,registered,conflicting,
   waitingImage,readImage,closedImage,expiredImage,reportStatus};

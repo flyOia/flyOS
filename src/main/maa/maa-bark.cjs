@@ -2,7 +2,7 @@ const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),
 const {randomBytes,createHash}=require('node:crypto')
 const {parse}=require('./maa-state.cjs')
 const {spawn}=require('node:child_process')
-const {createReportStore,unknown,cancelled,unregistered,waitingImage,readImage,closedImage,expiredImage,reportStatus}=require('./maa-report-store.cjs')
+const {createReportStore,unknown,cancelled,unregistered,conflicting,waitingImage,readImage,closedImage,expiredImage,reportStatus}=require('./maa-report-store.cjs')
 const {summary,harvest,reconcileDepot,roundLoot,legacyRun}=require('./maa-records.cjs')
 function program(file,args,stdin,timeout=12000,env={}){
  return new Promise((ok,fail)=>{
@@ -157,6 +157,7 @@ function service(layout,remote,deps={}){
  const find=id=>{
    const {runs}=summary(layout)
    const record=runs.find(r=>r.id===id)
+   if(record?.queueConflict)throw Error(conflicting)
    if(!record||record.state==='未确认')throw Error('尚无已结束的日常记录')
    return {...record,loot:roundLoot(layout,record)}
  }
@@ -264,10 +265,11 @@ function service(layout,remote,deps={}){
    if(!row.daily||!['成功','失败'].includes(row.status))return null
    try{
      const {runs}=summary(layout,row)
+     if(runs.some(entry=>entry.queueConflict))return conflicting
      if(runs.length!==1)return null
      const [entry]=runs
      if(!entry.verified||entry.queueUnconfirmed||entry.state==="未确认")return null
-     const record={...entry,state:row.status==="成功"?"已完成":"有报错",closed:row.closed,
+     const record={...entry,closed:row.closed,
        closingNote:row.detail||(row.cleanup==="none"?"未接管模拟器":"模拟器供下一轮复用")}
      try{harvest(layout,record)}catch{log('本次仓库记录不可用')}
      record.loot=roundLoot(layout,entry,row)
@@ -294,10 +296,20 @@ function service(layout,remote,deps={}){
      if(!s.pendingRounds?.some(item=>item.id===row.id))return unregistered
      if(deps.authorized?.()===false)return "等待授权后发送"
    }
-   function beforePost(){
+   function beforePost(prepared){
      const current=load()
      const skip=check(current)
      if(skip)return skip
+     // Rendering and publishing are asynchronous. Revalidate the original
+     // receipt before claiming the POST, without harvesting a second time.
+     if(row.daily&&["成功","失败"].includes(row.status)){
+       const {runs}=summary(layout,row)
+       const [fresh]=runs
+       if(runs.some(run=>run.queueConflict)||
+          (prepared&&(runs.length!==1||!fresh.verified||fresh.queueUnconfirmed||
+            fresh.id!==prepared.id||fresh.pid!==prepared.pid||fresh.state!==prepared.state)))
+         return store.holdConflict(row.id)
+     }
      store.claim(current,row.id)
      claimed=true
    }
@@ -331,7 +343,9 @@ function service(layout,remote,deps={}){
  }
  async function deliver(row,record,beforePost){
    const r=record||dailyRecord(row)
-   if(r)return send({op:"report",id:r.id,roundId:row.id,record:r,automatic:true,beforePost})
+   // Keep the original pending ticket until the two outcomes agree.
+   if(r===conflicting||(!r&&store.receipt(row.id)===conflicting))return store.holdConflict(row.id)
+   if(r)return send({op:"report",id:r.id,roundId:row.id,record:r,automatic:true,beforePost:()=>beforePost(r)})
    busy=true
    const entry={id:row.id,roundId:row.id,kind:"队列战报",at:Date.now()}
    try{

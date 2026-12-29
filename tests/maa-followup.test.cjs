@@ -36,6 +36,129 @@ function setup(t) {
   return {layout,start,day,lines,save,depot,scan,daily,history,report,posts,renders,allowed,open,
     authorize(value){authorized=value},advance(ms){now+=ms}};
 }
+for(const mode of ["failed-log","stopped-log","failed-queue","missing-after","duplicate-after","switched","expired"]){
+  test("授权恢复后日志与队列冲突，不入库也不消耗原轮战报 · "+mode,async t=>{
+    const h=setup(t),failed=mode==="failed-queue";
+    const row={id:"queue-original",title:"完整日常",source:"电脑",daily:true,started:h.start,ended:h.start+6000,
+      status:failed?"失败":"成功",closed:true,cleanup:"closed",report:"等待授权后发送"};
+    h.lines.push(failed?"队列已结束":mode==="stopped-log"?"未完成 · 已停止":"队列有报错");
+    h.save();h.advance(7000);
+    write(h.history,{history:[row],pending:[],requests:[]});
+    const reports=h.open();
+    await reports.round(row,false);
+    const next=h.open();
+    await next.resume();await next.resume();
+    const summary=await next.action({op:"summary"});
+    assert.equal(fs.existsSync(h.depot),false);
+    assert.equal(h.posts.length,0);
+    assert.equal(summary.runs[0].depotStatus,"本轮未确认");
+    assert.match(summary.runs[0].report,/不一致/);
+    assert.equal(JSON.parse(fs.readFileSync(h.report)).pendingRounds[0].id,row.id);
+    if(mode==="missing-after"||mode==="duplicate-after"){
+      if(mode==="missing-after")fs.unlinkSync(h.daily);
+      else fs.appendFileSync(h.daily,"\n"+fs.readFileSync(h.daily,"utf8"));
+      await h.open().resume();
+      assert.equal(h.posts.length,0);
+      assert.equal(JSON.parse(fs.readFileSync(h.report)).pendingRounds[0].id,row.id);
+    }
+    if(mode==="switched")for(const value of [false,true])await next.action({op:"auto",value});
+    if(mode==="expired")h.advance(86400000);
+    h.lines[h.lines.length-1]=failed?"队列有报错":"队列已结束";h.save();
+    const recovered=h.open();
+    await recovered.resume();await h.open().resume();
+    assert.equal(h.posts.length,Number(!["switched","expired"].includes(mode)));
+    if(h.posts.length)assert.ok(h.posts[0]);
+    assert.equal(JSON.parse(fs.readFileSync(h.depot))[h.day].data["30012"],8);
+    assert.deepEqual(JSON.parse(fs.readFileSync(h.report)).pendingRounds,[]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(h.report)).roundIds,[row.id]);
+  });
+}
+
+for(const mode of ["after","before","edge","callback","off","newer","outside"]){
+  test("跨过凌晨四点时按仓库扫描时刻归档 · "+mode,async t=>{
+    const h=setup(t);
+    const start=h.start-8*3600000-(mode==="outside"?6000:2000);
+    h.advance(start-h.start+7000);
+    const stamp=at=>new Date(at).toTimeString().slice(0,8);
+    const at=start+({before:1000,edge:2000,outside:6000}[mode]??3000);
+    const previous=new Date(Date.parse(h.day+"T00:00:00Z")-86400000).toISOString().slice(0,10);
+    const day=mode==="before"?previous:h.day;
+    h.lines.push("队列已结束");
+    write(h.daily,h.lines.map((s,i)=>h.day.slice(5)+" "+stamp(start+i*1000)+" "+s).join("\n"));
+    const row={id:"cross-day",source:"定时",title:"完整日常",started:start,ended:start+6000,
+      daily:true,closed:true,cleanup:"closed",status:"成功"};
+    write(h.history,{history:[row],pending:[],requests:[]});
+    if(mode==="callback"){
+      fs.unlinkSync(h.scan);
+      const detail={what:"DepotInfo",details:{done:true,data:{"30012":8}}};
+      write(path.join(h.layout.plugins,"maa/app/debug/asst.log"),
+        "["+h.day+" "+stamp(at)+".000][Px42] Assistant::append_callback | SubTaskExtraInfo "+JSON.stringify(detail));
+    }else write(h.scan,{done:true,syncTime:new Date(at).toISOString(),data:{"30012":8}});
+    if(mode==="newer")write(h.depot,{[day]:{at:at+90000,data:{"30012":22}}});
+    const service=h.open();
+    if(mode==="off")await service.action({op:"auto",value:false});
+    await service.round(row,false);
+    await service.resume();await h.open().resume();
+    assert.equal(h.posts.length,Number(mode!=="off"));
+    const run=(await service.action({op:"summary"})).runs[0];
+    if(mode==="outside"){
+      assert.equal(fs.existsSync(h.depot),false);
+      assert.doesNotMatch(run.depotStatus,/^已入库/);
+    }else{
+      const newer=mode==="newer";
+      assert.deepEqual(JSON.parse(fs.readFileSync(h.depot)),
+        {[day]:{at:newer?at+90000:at,data:{"30012":newer?22:8}}});
+      if(!newer)assert.equal(run.depotStatus,"已入库");
+    }
+  });
+}
+
+for(const mode of ["duplicates","rename-busy","render","posting-check"]){
+  test("补发认领前保持冲突标记 · "+mode,async t=>{
+    const h=setup(t),row={id:"pending-evidence",title:"完整日常",source:"电脑",daily:true,
+      started:h.start,ended:h.start+6000,status:"成功",closed:true,cleanup:"closed"};
+    h.lines.push("队列有报错");h.save();h.advance(7000);
+    const bad=fs.readFileSync(h.daily,"utf8");
+    if(mode==="duplicates")fs.appendFileSync(h.daily,"\n"+bad);
+    write(h.history,{history:[row],pending:[],requests:[]});
+    const original=h.open();
+    await original.round(row,false);
+    let faults=0,closed=0;
+    const rename=fs.renameSync;
+    const lock=t.mock.method(fs,"renameSync",(from,to)=>{
+      if(mode==="rename-busy"&&to===h.report&&!faults++){
+        throw Object.assign(Error("test lock"),{code:"EBUSY"});
+      }
+      return rename(from,to);
+    });
+    await original.resume();
+    lock.mock.restore();
+    assert.equal(h.posts.length,0);
+    if(mode==="rename-busy"){
+      assert.ok(faults>=2);
+      fs.unlinkSync(h.daily);
+      await h.open().resume();
+    }
+    if(mode==="render"||mode==="posting-check"){
+      h.lines[h.lines.length-1]="队列已结束";h.save();
+      const change=()=>write(h.daily,bad.replace("队列有报错","未完成 · 已停止"));
+      const during=service(h.layout,null,{authorized:h.allowed,key:async()=>"mock",network:async()=>({}),
+        render:async()=>{if(mode==="render")change();return Buffer.from("mock")},
+        publish:async()=>{if(mode==="posting-check")change();return {url:"https://mock.invalid",close(){closed++;}}},
+        post:async()=>h.posts.push("unexpected")});
+      await during.resume();
+      during.revoke();
+      assert.equal(closed,1);
+    }
+    assert.equal(h.posts.length,0);
+    assert.equal(JSON.parse(fs.readFileSync(h.report)).pendingRounds[0].id,row.id);
+    h.lines[h.lines.length-1]="队列已结束";h.save();
+    await h.open().resume();await h.open().resume();
+    assert.equal(h.posts.length,1);
+    assert.ok(h.posts[0]);
+  });
+}
+
 // Prior versions only wrote a delayed GET to "last". That GET could
 // arrive even after a timeout. It cannot establish acceptance by itself.
 for(const mode of ["waiting","unknown","accepted"]){
