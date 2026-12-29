@@ -188,10 +188,10 @@ class ScanError extends Error {
   }
 }
 const runtimeData = type => ["frame","stats","daily","log","announcement","summary"].includes(type);
-function metadata(file, k) {
+function metadata(file, k, operation="lstat") {
   try { return fs.lstatSync(file,{bigint:true}); }
   catch (err) {
-    if (!transientIO.has(err.code) || !runtimeData(kind(k))) throw new ScanError("lstat",k,err.code);
+    if (!transientIO.has(err.code) || !runtimeData(kind(k))) throw new ScanError(operation,k,err.code);
     throw Object.assign(new RuntimeWrite(k+" · 运行文件属性暂不可读"), {relative:k, code:err.code});
   }
 }
@@ -199,6 +199,13 @@ function metadata(file, k) {
 // No protected projection can be trusted until the whole configuration
 // parses. Never treat this error as a validated runtime data exception.
 class ConfigWrite extends Error {}
+function isConfigPending(err){
+ // A known configuration must still be present. Directory retries and
+ // runtime-data exceptions have different rules for a missing path.
+ return err instanceof ConfigWrite || (err instanceof ScanError &&
+   ["lstat","readFile","lstat-after"].includes(err.operation) &&
+   err.code!=="ENOENT" && transientIO.has(err.code) && kind(err.relative)==="config");
+}
 const pngHeader=Buffer.from("89504e470d0a1a0a0000000d49484452","hex");
 function incomplete(type,raw){
  if(type==="frame"){
@@ -221,29 +228,38 @@ function validate(f,k,type,st){
  if(type==="log")return null;
  const runtime=runtimeData(type);
  const limit=type==="announcement"?65536:type==="summary"?8192:8388608;
- let raw,changed=false;
+ let raw,result,changed=false;
  try{
    check(st.size<=limit);
-   raw=fs.readFileSync(f);
+   try{raw=fs.readFileSync(f)}
+   catch(err){
+     if(type==="config")throw new ScanError("readFile",k,err.code);
+     throw err;
+   }
    check(raw.length>0&&raw.length<=limit);
-   let result;
    if(type==="frame")require("./maa-png.cjs").validateFrame(raw);
    else if(type==="announcement")cache.announcement(raw);
    else if(type==="summary")cache.summary(raw);
    else if(type==="config")result=crypto.createHash("sha256").update(project(raw,k.includes("gui.new."))).digest();
    else {const {root}=parse(raw);if(type==="daily")daily(root);else stats(k,root)}
-   const after=metadata(f,k);
+   const after=metadata(f,k,"lstat-after");
    check(after.isFile()&&after.nlink===1n);
    changed=after.size!==st.size||after.ino!==st.ino||after.mtimeNs!==st.mtimeNs||after.ctimeNs!==st.ctimeNs;
    check(!changed);
    return result||null;
  }catch(err){
    if(err instanceof RuntimeWrite)throw err;
+   if(type==="config" && err instanceof ScanError){
+     // Even when the final stat fails, an observed change is evidence
+     // against the old grant. It can never be used to approve a plugin.
+     if(result)err.projection=result;
+     throw err;
+   }
    const message=k+(type==="announcement"?" · 公告格式、大小或链接未通过校验":
      type==="summary"?" · 版本摘要结构、版本号或官方详情地址未通过校验":
      type==="frame"?" · 调试 PNG 无效、超限或写入中":" · JSON 不完整、含歧义或状态结构不符");
-   if(type==="config"&&(changed||err instanceof MissingJSONInput||raw?.length===0||err.code==="EBUSY"))
-     throw Object.assign(new ConfigWrite(message),{relative:k});
+   if(type==="config"&&(changed||err instanceof MissingJSONInput||raw?.length===0))
+     throw Object.assign(new ConfigWrite(message),{relative:k,projection:result});
    if(runtime&&(changed||err instanceof MissingJSONInput||err instanceof cache.PartialNotice||raw?.length===0||transientIO.has(err.code)||
        raw&&raw.length<=8388608&&incomplete(type,raw)))throw Object.assign(new RuntimeWrite(message),{relative:k});
    throw Error(message);
@@ -251,4 +267,4 @@ function validate(f,k,type,st){
 }
 module.exports={rules,selection,publicChoice,checkingResource,incomplete,allows,parse,reportSessions,counts,kind,validate,project,metadata,ScanError,
  isRuntimePending:err=>err instanceof RuntimeWrite || (err instanceof ScanError && err.retryable),
- isConfigPending:err=>err instanceof ConfigWrite};
+ isConfigPending};

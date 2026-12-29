@@ -837,6 +837,38 @@ async function waitingClaim(t,type){
   return {h,at,remote,lease,poll,verify};
 }
 
+for(const [type,mode,expected] of [
+  ["HeartBeat","recover","allow"],["HeartBeat","timeout","reviewTimeout"],
+  ["HeartBeat","command","auth"],["LinkStart","recover","auth"],
+]){
+  test("配置读取受阻只保留原预约的心跳，不恢复已登记的启动指令 · "+type+" "+mode,{timeout:5000},async t=>{
+    const {h,at,poll,verify,lease}=await waitingClaim(t,type);
+    const file=path.join(h.dir,"app/config/gui.new.json"),raw=fs.readFileSync(file,"utf8");
+    if(mode==="command")fs.writeFileSync(file,raw.replace("original","changed"));
+    const stat=fs.lstatSync;
+    let calls=0;
+    const lock=t.mock.method(fs,"lstatSync",(f,...args)=>{
+      if(f===file&&++calls===2)throw Object.assign(Error("private-message"),{code:"EBUSY"});
+      return stat(f,...args);
+    });
+    at(10);
+    assert.deepEqual(await poll(),[]);
+    lock.mock.restore();
+    assert.equal(calls,2);
+    assert.equal(!!h.run("registry.maa.runtimePending"),mode!=="command");
+    fs.writeFileSync(file,raw);
+    at(mode==="timeout"?3210:200);
+    if(mode==="timeout")assert.equal(h.check(),false);
+    assert.ok(h.check());
+    await verify(await poll(),expected);
+    if(expected==="allow"){
+      const id=await lease.request("start",h.check);
+      assert.deepEqual(await poll(),[{id,type:"LinkStart"}]);
+      assert.deepEqual(await poll(),[]);
+    }
+  });
+}
+
 // The file recovery, report resumption, and final read are one synchronous
 // authorization decision. There is no successful handoff between these reads.
 for(const type of ["HeartBeat","LinkStart"]){

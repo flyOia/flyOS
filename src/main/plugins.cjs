@@ -103,18 +103,20 @@ function digestFiles(dir,scan,manifest,maaPolicy,options){
     // Never let a simultaneous lookup grant manual wait eligibility to it.
     if(!unfinished||unfinished.online&&!error.online)unfinished=error;
   }
+  const blockedConfigs=[];
+  function pendingConfig(error) {
+    const rel=error.relative,prior=options.maaParts?.[rel];
+    if(!policy.allows(maaPolicy,"config") || !Object.hasOwn(options.maaParts||{},rel) ||
+       typeof prior!=="string" || !/^[a-f0-9]{64}$/.test(prior))throw error;
+    blockedConfigs.push(error);
+    // Only borrow a projection when none was read. An observed edit must
+    // change the comparison even if the file is restored before the retry.
+    return error.projection ?? Buffer.from(prior,"hex");
+  }
   function validateState(f,rel,rule,st) {
     try{return policy.validate(f,rel,rule,st)}
     catch(error){
-      if(policy.isConfigPending(error)){
-        // The approved projection is only for comparing the rest of a
-        // partial scan. The scan must throw, never cache or return a plugin.
-        const prior=options.maaParts?.[rel];
-        if(!Object.hasOwn(options.maaParts||{},rel)||typeof prior!=="string"||!/^[a-f0-9]{64}$/.test(prior))throw error;
-        unfinished=error;
-        error.directory=scan.interrupted;
-        return Buffer.from(prior,"hex");
-      }
+      if(policy.isConfigPending(error))return pendingConfig(error);
       pending(error);return null;
     }
   }
@@ -125,6 +127,10 @@ function digestFiles(dir,scan,manifest,maaPolicy,options){
     try{st=strict?policy.metadata(f,k.split(p.sep).join("/")):fs.lstatSync(f,{bigint:true})}
     catch(err){
       const rel=k.split(p.sep).join("/");
+      if(strict&&policy.isConfigPending(err)){
+        entries.push({k,f,config:pendingConfig(err)});
+        continue;
+      }
       if(pins&&items.eligible(rel)&&items.writing(err)){
         entries.push({k,f});
         continue;
@@ -142,7 +148,7 @@ function digestFiles(dir,scan,manifest,maaPolicy,options){
   // Preserve existing smart-mode grants. Bind every non-default selection
   // to approval even when no matching files are present yet.
   if(strict&&(maaPolicy.mode!=="smart"||items))h.update(JSON.stringify(["runtime-policy",maaPolicy]));
-  for(const {k,f,st} of entries){
+  for(const {k,f,st,config} of entries){
     const rel=strict?k.split(p.sep).join("/"):k;
     const itemPath=itemFiles?.eligible(rel);
     if(strict){
@@ -191,7 +197,7 @@ function digestFiles(dir,scan,manifest,maaPolicy,options){
           ignored.add(k);
           continue;
         }
-        const sig=validateState(f,rel,rule,st);
+        const sig=config ?? validateState(f,rel,rule,st);
         // A newly rotated backup is redundant only when its protected
         // content exactly matches the validated primary configuration.
         if(!sig||(rule==="config"&&rel.endsWith(".bak")&&
@@ -223,6 +229,13 @@ function digestFiles(dir,scan,manifest,maaPolicy,options){
     next.set(k,record);
     if(mobile||native)recordDigest(k,record.digest);
     h.update(record.digest);
+  }
+  if(blockedConfigs.length){
+    // Diagnose the first I/O error but require a match for every blocked
+    // config, including any projection read before a failed final stat.
+    unfinished=blockedConfigs.find(error=>error instanceof policy.ScanError) ?? blockedConfigs[0];
+    unfinished.configFiles=blockedConfigs.map(error=>error.relative);
+    unfinished.directory=scan.interrupted;
   }
   if(unfinished){
     // A diagnostic comparison only. Never return or cache this as a plugin.

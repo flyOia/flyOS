@@ -369,6 +369,221 @@ for(const changed of [false,true]){
     assert.equal(h.exec("maaAudit.history().length"),changed?1:0);
   });
 }
+
+const gui="app/config/gui.new.json";
+const configSteps=["lstat","readFile","lstat-after"];
+function blockConfig(t,file,step,code,hold=false){
+  const method=step==="readFile"?"readFileSync":"lstatSync",read=fs[method];
+  const target=step==="lstat-after"?2:1;
+  let calls=0,failures=0;
+  const lock=t.mock.method(fs,method,(f,...args)=>{
+    if(f===file && (++calls===target || hold)){
+      failures++;
+      throw Object.assign(Error("private-message"),{code,path:"private-path",syscall:"private-call"});
+    }
+    return read(f,...args);
+  });
+  return ()=>{lock.mock.restore();assert.ok(failures>0,step+" did not run");};
+}
+
+// Pause after the worker takes this round, before it confirms at ADB ready.
+async function claimedDaily(t,source){
+  const entered=Promise.withResolvers(),ready=Promise.withResolvers();
+  let runs=0,sent=0;
+  const h=queueFixture(t,async(_,{claim,confirm})=>{
+    runs++;claim();entered.resolve();await ready.promise;
+    if(!await confirm())return {state:"failed",stage:"adbReady",reason:"auth"};
+    sent++;return {state:"success"};
+  });
+  const generation=h.exec("maaGeneration"),{id}=await h.ctx.runMaa(source);
+  await entered.promise;
+  async function finish(ok){
+    ready.resolve();
+    await h.queue.stop("drain");
+    const rows=h.queue.snapshot().history;
+    assert.deepEqual([runs,sent,rows.length,rows[0].id,rows[0].status],[1,Number(ok),1,id,ok?"成功":"失败"]);
+    assert.equal(h.exec("maaGeneration")===generation,ok);
+    assert.doesNotMatch(JSON.stringify(rows)+h.exec("JSON.stringify(maaAudit.history())"),/private-|flyos-approval-/);
+    return rows[0];
+  }
+  return {...h,check:()=>h.exec("recheckMaa()"),config:path.join(h.live,gui),generation,ready,finish};
+}
+
+for(const source of ["电脑","定时"])for(const step of configSteps){
+  for(const code of ["EBUSY","EACCES","EPERM","EAGAIN","EINTR"]){
+    test("已授权配置暂不可读，原轮完整复核后只下发一次 · "+[source,step,code].join(" "),async t=>{
+      const h=await claimedDaily(t,source);
+      const unlock=blockConfig(t,h.config,step,code);
+      assert.equal(h.check(),false);
+      unlock();
+      assert.ok(h.exec("registry.maa.runtimePending && registry.maa.invalid && registry.maa.keepReservation"));
+      assert.ok(!h.exec("enabled(registry.maa)||registry.maa.digest||appCache.has(maaKey)"));
+      assert.equal(h.exec("maaGeneration"),h.generation);
+      const [entry]=h.exec("maaAudit.history()");
+      assert.equal(entry.diff[0].file,gui);
+      assert.equal(entry.busy,true);
+      assert.match(entry.reason,step==="readFile"?/readFile/:step==="lstat-after"?/读取后.*lstat/:/读取文件属性 lstat/);
+      assert.match(entry.reason,new RegExp(code+".*等待复核.*保留原授权代次"));
+      assert.doesNotMatch(entry.reason,/JSON/);
+      assert.ok(h.check());
+      await h.finish(true);
+    });
+  }
+}
+
+test("配置持续受阻时原轮等待，拒绝新的电脑和手机请求",async t=>{
+  const h=await claimedDaily(t,"定时");
+  const unlock=blockConfig(t,h.config,"readFile","EACCES",true);
+  h.ready.resolve();await h.waiting();
+  await assert.rejects(h.ctx.runMaa("电脑"),/授权/);
+  await assert.rejects(h.queue.submit({daily:true},{source:"手机",requestId:"blocked"}),/授权/);
+  assert.ok(!h.exec("enabled(registry.maa)||appCache.has(maaKey)"));
+  unlock();
+  assert.ok(h.check());
+  await h.finish(true);
+});
+
+test("更换配置读取操作和错误码仍从首次受阻计时，晚到的成功检查不能恢复原轮",async t=>{
+  const h=await claimedDaily(t,"电脑");
+  const read=blockConfig(t,h.config,"readFile","EBUSY");
+  assert.equal(h.check(),false);
+  read();
+  const start=h.exec("maaWriteStarted.at");
+  const stat=blockConfig(t,h.config,"lstat","EAGAIN");
+  assert.equal(h.check(),false);
+  stat();
+  assert.equal(h.exec("maaWriteStarted.at"),start);
+  h.exec("maaWriteStarted.at-=3200");
+  assert.equal(h.check(),false);
+  assert.match(h.exec("maaAudit.history()[0].reason"),/readFile.*EBUSY.*复核超时/);
+  assert.ok(h.check());
+  assert.match((await h.finish(false)).detail,/ADB 就绪后复核.*复核超时/);
+});
+
+for(const [mode,step,problem] of [
+  ["script","lstat",/worker\.py/],["observed","lstat-after",/受保护配置变化/],
+  ["command","readFile",/受保护配置变化/],["revoke","readFile"],["delete","readFile",/删除/],
+  ["link","readFile",/硬链接/],
+]){
+  test("配置读取受阻时已失效的请求不能随原件恢复 · "+mode,async t=>{
+    const h=await claimedDaily(t,step==="readFile"?"电脑":"定时");
+    const target=mode==="script"?path.join(h.live,"worker.py"):mode==="revoke"?path.join(h.home,"enabled.json"):h.config;
+    const original=fs.readFileSync(target,"utf8"),link=path.join(h.home,"linked.json");
+    function change(){
+      if(mode==="link")fs.linkSync(target,link);
+      else if(mode==="delete")fs.unlinkSync(target);
+      else if(mode==="revoke")fs.writeFileSync(target,"{}");
+      else if(mode==="script")fs.appendFileSync(target,"# modified");
+      else fs.writeFileSync(target,original.replace("original","private-command"));
+    }
+    // Either observe the change during the blocked scan, or only on recovery.
+    const simultaneous=mode==="script"||mode==="observed";
+    if(simultaneous)change();
+    const unlock=blockConfig(t,h.config,step,"EBUSY");
+    assert.equal(h.check(),false);
+    unlock();
+    if(!simultaneous){
+      assert.ok(h.exec("registry.maa.runtimePending"));
+      change();
+      assert.equal(h.check(),false);
+    }
+    assert.ok(!h.exec("registry.maa.runtimePending||registry.maa.keepReservation"));
+    assert.notEqual(h.exec("maaGeneration"),h.generation);
+    if(problem)assert.match(h.exec("registry.maa.problem"),problem);
+    if(mode==="link")fs.unlinkSync(link);
+    else fs.writeFileSync(target,original);
+    assert.ok(h.check());
+    await h.finish(false);
+  });
+}
+
+for(const maaPolicy of [{mode:"smart"},{mode:"custom",rules:["config"]}]){
+  test("读后属性受阻也必须比对已解析的主配置和独立备份 · "+maaPolicy.mode,t=>{
+    const {dir,write}=setup(t),raw=fs.readFileSync(path.join(dir,gui),"utf8");
+    const files=["app/config/gui.json",gui].flatMap(k=>[k,k+".bak"]);
+    for(const k of files)write(k,k.endsWith(".bak")?raw.replace("original","backup"):raw);
+    const baseline=read(dir,{maaPolicy});
+    for(const k of files){
+      assert.ok(Object.hasOwn(baseline.parts,k));
+      const file=path.join(dir,k),before=fs.readFileSync(file,"utf8");
+      for(const changed of [false,true]){
+        if(changed)write(k,before.replace(/original|backup/,"private-command"));
+        const unlock=blockConfig(t,file,"lstat-after","EBUSY");
+        const {plugin}=auth.review(()=>read(dir,{maaPolicy,maaParts:baseline.parts}),{grant:baseline.digest,baseline});
+        unlock();
+        assert.equal(!!plugin.keepReservation,!changed,k);
+        assert.equal(!!plugin.runtimePending,!changed,k);
+        assert.equal(plugin.digest,undefined);
+        assert.ok(plugin.problem.includes(k));
+        assert.doesNotMatch(plugin.problem,/private-|JSON/);
+        if(changed)assert.match(plugin.problem,/受保护配置变化/);
+        write(k,before);
+      }
+    }
+  });
+}
+
+test("多份配置同时受阻时，每份都要匹配原授权基线",t=>{
+  const {dir,write}=setup(t),other="app/config/gui.json";
+  const raw=fs.readFileSync(path.join(dir,gui),"utf8");
+  write(other,raw);
+  const baseline=read(dir);
+  for(const mode of ["unchanged","wrong-part","changed"]){
+    const parts=mode==="wrong-part"?{...baseline.parts,[gui]:"0".repeat(64)}:baseline.parts;
+    if(mode==="changed")write(gui,raw.replace("original","private-command"));
+    const first=blockConfig(t,path.join(dir,other),"lstat","EPERM");
+    const second=blockConfig(t,path.join(dir,gui),"lstat-after","EINTR");
+    const {plugin}=auth.review(()=>read(dir,{maaParts:parts}),{grant:baseline.digest,baseline:{...baseline,parts}});
+    second();first();
+    assert.equal(!!plugin.runtimePending,mode==="unchanged",mode);
+    assert.equal(!!plugin.keepReservation,mode==="unchanged",mode);
+    if(mode==="changed")assert.match(plugin.problem,/gui\.new\.json.*受保护配置变化/);
+    else assert.match(plugin.problem,/gui\.json.*lstat.*EPERM/);
+  }
+});
+
+for(const step of configSteps){
+  test("配置读取等待仅限已授权、允许且基线一致的配置 · "+step,t=>{
+    const {dir,write,a}=setup(t);
+    const strict=read(dir,{maaPolicy:{mode:"strict"}});
+    const custom=read(dir,{maaPolicy:{mode:"custom",rules:["daily"]}});
+    function denied(baseline,grant,code="EBUSY",key=gui){
+      const unlock=blockConfig(t,path.join(dir,key),step,code);
+      const {plugin,wait}=auth.review(()=>read(dir,{maaPolicy:baseline?.maaPolicy,maaParts:baseline?.parts}),{grant,baseline});
+      unlock();
+      assert.equal(wait,null);
+      assert.ok(!plugin.runtimePending&&!plugin.keepReservation&&!plugin.digest);
+      assert.match(plugin.problem,/lstat|readFile/);
+      assert.doesNotMatch(plugin.problem,/private-|JSON/);
+    }
+    for(const baseline of [strict,custom])denied(baseline,baseline.digest);
+    denied(a,undefined);
+    denied(undefined,a.digest);
+    denied({...a,digest:"different"},a.digest);
+    for(const bad of [null,{},42,"invalid","0".repeat(64)]){
+      denied({...a,parts:{...a.parts,[gui]:bad}},a.digest);
+    }
+    for(const code of ["ENOENT","EIO","private-code"])denied(a,a.digest,code);
+    write(gui+".bak",fs.readFileSync(path.join(dir,gui)));
+    denied(a,a.digest,"EBUSY",gui+".bak");
+    if(step==="lstat"){
+      write("app/config/unlisted.json","{}");
+      denied(a,a.digest,"EBUSY","app/config/unlisted.json");
+    }
+  });
+}
+
+test("结构损坏只报告 JSON 错误，短写未比对其余文件时不能保留授权",t=>{
+  const {dir,write,a}=setup(t);
+  for(const [contents,parts] of [['{"private-value":true}',a.parts],['{',undefined],['{',{[gui]:null}]]){
+    write(gui,contents);
+    const {plugin,wait}=auth.review(()=>read(dir,{maaParts:parts}),{grant:a.digest,baseline:a});
+    assert.equal(wait,null);
+    assert.match(plugin.problem,/JSON/);
+    assert.doesNotMatch(plugin.problem,/private-|readFile|lstat/);
+  }
+});
+
 test("授权历史读取受阻时保留原件，解锁后追加旧条目",t=>{
   const {home,a}=setup(t),file=path.join(home,"maa-authorization-history.json");
   const append=(log,reason)=>log.observe({...a,problem:reason},"old",{digest:"old",parts:{}},false);
@@ -398,7 +613,7 @@ function blockDirectory(t,dir,code){
 for(const kind of ["frame","notice","log","config"]){
   test("首次完整复核必须在原时限内返回 · "+kind,t=>{
     const {a,dir,write}=setup(t);
-    const review=(ms,wait)=>auth.review(()=>read(dir),{grant:a.digest,baseline:a,now:()=>ms,wait});
+    const review=(ms,wait)=>auth.review(()=>read(dir,{maaParts:a.parts}),{grant:a.digest,baseline:a,now:()=>ms,wait});
     const name={frame,notice:"app/cache/announcement.md",log:"app/debug/gui.log",config:"app/config/gui.new.json"}[kind];
     const file=path.join(dir,name);
     const data={frame:png,notice:Buffer.from("### 更新公告\n新版"),log:Buffer.from("test"),
