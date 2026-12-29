@@ -1500,6 +1500,7 @@ else {
   function stopServices(){
     quitting = true;
     revokeWallet();
+    clearTimeout(maaTimer);
     clearTimeout(approvalTimer);
     clearTimeout(runtimeTimer);
     maaQueue?.approvalSettled?.(false);

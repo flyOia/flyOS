@@ -246,6 +246,7 @@ test("主进程在推送前重读授权，即使内存版本还没刷新也不�
     console,process:{env:{}},reports:h.reports,digest});
   vm.runInContext(fs.readFileSync(file,"utf8"),ctx);
   vm.runInContext('registry={maa:{id:"maa",digest}};maaReports=reports',ctx);
+  t.after(()=>vm.runInContext("quitting=true; clearTimeout(maaTimer); clearTimeout(approvalTimer)",ctx));
   h.deps.authorized=ctx.currentMaaGrant;
   assert.equal(h.deps.authorized(),true);
   h.deps.key=async()=>{fs.writeFileSync(permissions,"{}");return "mock"};
@@ -253,4 +254,9 @@ test("主进程在推送前重读授权，即使内存版本还没刷新也不�
   assert.equal(h.state.posts,0);
   assert.equal(h.state.closed,1);
   assert.equal(fs.readFileSync(permissions,"utf8"),"{}");
+  assert.equal(vm.runInContext("enabled(registry.maa)",ctx),false);
+  // Replacing the file with the same grant cannot silently revive the old one.
+  fs.writeFileSync(permissions,JSON.stringify({maa:digest}));
+  assert.equal(h.deps.authorized(),false);
+  assert.equal(h.state.posts,0);
 });
