@@ -23,6 +23,7 @@ function missedSchedule(reason) {
 
 const states = { success: "成功", failed: "失败", unknown: "未确认", stopped: "已停止" };
 const reasons = {
+  workspace: "无法创建独立临时目录，请检查系统临时目录的位置和写入权限，本轮未下发",
   config: "请检查 MAA 配置与已勾选任务",
   vm: "MuMu 或 ADB 未就绪",
   remote: "MAA 远程连接未就绪",

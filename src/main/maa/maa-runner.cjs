@@ -2,6 +2,8 @@
 
 const { spawn, execFile } = require("node:child_process");
 const { promisify } = require("node:util");
+const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { createInterface } = require("node:readline");
 const { setTimeout: delay } = require("node:timers/promises");
@@ -9,7 +11,7 @@ const { names } = require("./maa-plan.cjs");
 const vm = require("./maa-remote.cjs");
 
 const stages = Object.freeze({
-  config:"读取任务配置", claim:"启动前复核", emulator:"等待 MuMu 12 和 ADB",
+  workspace:"准备执行环境", config:"读取任务配置", claim:"启动前复核", emulator:"等待 MuMu 12 和 ADB",
   adbReady:"ADB 就绪后复核", online:"连接 MAA", heartbeat:"等待远程心跳",
   beforeStart:"下发前复核", custom:"执行自选任务", register:"登记 LinkStart",
   waiting:"等待领取", execution:"核对执行回执",
@@ -21,13 +23,23 @@ const failures = {
   remote: "MAA 远程连接不可用，请检查远程服务和连接状态",
   heartbeat: "MAA 远程队列忙或心跳未确认，未下发",
 };
+// MuMu and ADB inherit their caller's working directory. Relative scratch
+// files must not be created inside the plugin covered by authorization.
+function roundDirectory(plugins) {
+  const parent = fs.realpathSync(os.tmpdir());
+  const rel = path.relative(fs.realpathSync(plugins), parent);
+  if (!path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path.sep))
+    throw Error("临时目录与插件目录重叠");
+  return fs.mkdtempSync(path.join(parent, "flyos-maa-"));
+}
+
 function windows({ layout, remote, reports }) {
-  const cwd = path.join(layout.plugins, "maa");
+  const plugin = path.join(layout.plugins, "maa");
   function options() {
     if (process.platform !== "win32") throw Error("MAA 实机运行需要 Windows");
     return {
-      cwd, windowsHide: true,
-      env: { ...process.env, FLYOS_ROOT: layout.base, FLYOS_MAA_PLUGIN: cwd,
+      windowsHide: true,
+      env: { ...process.env, FLYOS_ROOT: layout.base, FLYOS_MAA_PLUGIN: plugin,
         FLYOS_MAA_DATA: layout.data("maa"), FLYOS_MAA_LOGS: layout.logs },
     };
   }
@@ -35,17 +47,20 @@ function windows({ layout, remote, reports }) {
   async function launch(target) {
     if (target === "vm") return vm.launch();
     if (target !== "maa") throw Error("未知启动目标");
-    await promisify(execFile)("python", ["-B", "-X", "utf8", path.join(cwd, "open.py")],
-      { ...options(), timeout: 45000 });
+    await promisify(execFile)("python", ["-B", "-X", "utf8", path.join(plugin, "open.py")],
+      { ...options(), cwd:plugin, timeout: 45000 });
   }
   async function run(round, { progress, claim, confirm, signal, onStartRegistered }) {
     if (!remote) return {state:"failed", reason:"remote"};
-    let lease;
+    let lease, work;
     try { lease = remote.reserve(); }
     catch (error) { return {state:"failed", reason:error?.reason === "auth" ? "auth" : "remote"}; }
     try {
+      const opts = options();
+      try { work = roundDirectory(layout.plugins); }
+      catch { return {state:"failed", reason:"workspace", stage:"workspace"}; }
       const proc = spawn("python", ["-B", "-X", "utf8", path.join(__dirname, "maa-daily.py")],
-        { ...options(), stdio: ["pipe", "pipe", "ignore"] });
+        { ...opts, cwd:work, stdio: ["pipe", "pipe", "ignore"] });
       const exit = new Promise(resolve => {
         proc.on("error", () => resolve(null));
         proc.on("close", resolve);
@@ -147,7 +162,11 @@ function windows({ layout, remote, reports }) {
         if (proc.exitCode === null && !proc.signalCode) proc.kill();
         await exit;
       }
-    } finally { lease.release(); }
+    } finally {
+      // Never remove tool-owned files, reuse a previous directory or alter a receipt on cleanup failure.
+      if (work) try { fs.rmdirSync(work); } catch { /* Non-empty or still held by a child. */ }
+      lease.release();
+    }
   }
   return { run, launch, shutdown: vm.shutdown };
 }
