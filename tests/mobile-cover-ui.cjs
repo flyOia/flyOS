@@ -13,27 +13,50 @@ app.whenReady().then(async()=>{
     .replace('href="/style.css"','href="./style.css"');
   fs.copyFileSync(path.join(ui,"style.css"),path.join(dir,"style.css"));
   fs.writeFileSync(path.join(dir,"index.html"),html);
-  const win=new BrowserWindow({show:false,useContentSize:true,webPreferences:{sandbox:true}});
+  const win=new BrowserWindow({show:false,useContentSize:true,webPreferences:{sandbox:true,backgroundThrottling:false}});
   await win.loadFile(path.join(dir,"index.html"));
-  for (const width of [320,390,430]) {
-    win.setContentSize(width,800);
-    for(const ratio of [2.5,1.6,0.75]) {
-      const result=await win.webContents.executeJavaScript(`(async()=>{
+  const metrics=win.webContents.debugger;
+  metrics.attach("1.3");
+  let count=0;
+  try{
+    for(const ratio of [2.5,1.6,.75]){
+      await win.webContents.executeJavaScript(`(async()=>{
         const img=document.querySelector("#cover"),board=document.querySelector("#board");
         board.hidden=img.hidden=false;
         document.querySelector("#landscape").setAttribute("hidden","");
         const canvas=document.createElement("canvas");
         canvas.width=800*${ratio};canvas.height=800;
+        const ctx=canvas.getContext("2d");
+        ctx.fillStyle="#738168";ctx.fillRect(0,0,canvas.width,canvas.height);
+        ctx.fillStyle="#f9f7e9";
+        ctx.fillRect(0,canvas.height*.47,canvas.width,canvas.height*.06);
+        ctx.fillRect(canvas.width*.47,0,canvas.width*.06,canvas.height);
         img.src=canvas.toDataURL("image/webp");
         await img.decode();
-        const box=img.getBoundingClientRect();
-        return [box.width/box.height,box.width,board.clientWidth,document.querySelector("#cards").getBoundingClientRect().top-box.bottom];
       })()`);
-      assert.ok(Math.abs(result[0]-ratio)<0.01 && result[1]>150 && result[1]<=result[2]+1,result);
-      assert.ok(result[3]>=10 && result[3]<=20,result);
+      for(const [w,h] of [[320,568],[360,780],[390,844],[430,932],[480,800],[768,1024]]){
+        for(const [width,height] of [[w,h],[h,w]]){
+          await metrics.sendCommand("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:2,mobile:true});
+          const r=await win.webContents.executeJavaScript(`(async()=>{
+            await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+            const img=document.querySelector("#cover"),board=document.querySelector("#board").getBoundingClientRect();
+            const box=img.getBoundingClientRect(),gap=document.querySelector("#cards").getBoundingClientRect().top-box.bottom;
+            const maxWidth=Math.min(img.naturalWidth,board.width,innerHeight*.46*img.naturalWidth/img.naturalHeight);
+            return {w:innerWidth,h:innerHeight,ratio:box.width/box.height,center:Math.abs(box.left+box.right-board.left-board.right),
+              gap,fit:getComputedStyle(img).objectFit,width:box.width,maxWidth,overflow:document.documentElement.scrollWidth-innerWidth};
+          })()`);
+          assert.deepEqual([r.w,r.h],[width,height]);
+          assert.ok(Math.abs(r.ratio-ratio)<.01&&Math.abs(r.width-r.maxWidth)<1&&r.center<1,JSON.stringify(r));
+          assert.ok(r.fit==="contain"&&r.gap>=10&&r.gap<=20&&r.overflow<=1,JSON.stringify(r));
+          count++;
+        }
+      }
     }
+  }finally{
+    await metrics.sendCommand("Emulation.clearDeviceMetricsOverride");
+    metrics.detach();
   }
-  console.log("Phone cover dimensions and card gaps passed");
+  console.log("Mobile cover orientation checks passed",count);
   // Load the real shell and handle every request in this temporary session.
   // Simulate a transient 503, then reconnect with exactly the same URL.
   const address="https://flyos.invalid";
