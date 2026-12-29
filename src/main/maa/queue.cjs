@@ -391,6 +391,25 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
     }
   }
 
+  // Only the active FIFO round can be waiting for a file review. A host
+  // notification is a wake-up, never permission to start a command.
+  let wakeReview;
+  function reviewSettled() { wakeReview?.(); }
+  function waitForReview(ms, signal) {
+    return new Promise(resolve => {
+      const timer = setTimeout(done, ms);
+      function done() {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", done);
+        wakeReview = undefined;
+        resolve();
+      }
+      wakeReview = done;
+      if (signal.aborted) done();
+      else signal.addEventListener("abort", done, { once: true });
+    });
+  }
+
   async function drain() {
     // A schedule may fire while the user is independently opening MAA.
     // Wait for that operation instead of dropping the scheduled round.
@@ -429,23 +448,30 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
         const deadline = performance.now() + waitLimit;
         const pending = () => generation() === job.generation && approved &&
           (pendingApproval() === approved || (digest() === approved && runtimePending()));
-        for (const ms of [100, 200, 400, 800, 1500]) {
+        // The backoff totals 3 s, shorter than the review window. Keep a
+        // bounded fallback for unlocks that produce no filesystem event.
+        const backoff = [100, 200, 400, 800, 1500];
+        for (let attempt = 0; pending(); attempt++) {
           if (signal.aborted || writeFault) return false;
-          if (!pending()) {
-            // The host's earlier deadline may have invalidated this grant
-            // before our delay elapsed. Preserve the cause, never retry it.
-            timedOut = runtimeTimedOut(approved,job.generation);
-            return false;
-          }
           progress(pendingApproval() ? "等待重新读取插件授权" : "等待 MAA 目录和运行文件复核");
           const remaining = deadline - performance.now();
           if (remaining <= 0) break;
-          try { await delay(Math.min(ms, remaining), undefined, { signal }); }
-          catch (error) { if (signal.aborted) return false; throw error; }
-          if (performance.now() > deadline) break;
-          if (verified()) { progress(previous); return true; }
+          // Give the last silent retry a chance to finish before expiry.
+          const pause = remaining > 50 ? remaining - 50 : remaining;
+          await waitForReview(Math.min(backoff[attempt] ?? 100, pause), signal);
+          if (signal.aborted || writeFault) return false;
+          if (performance.now() >= deadline) break;
+          if (verified()) {
+            if (performance.now() >= deadline) break;
+            progress(previous);
+            return true;
+          }
         }
-        timedOut = !!pending() || runtimeTimedOut(approved,job.generation);
+        // A slow wake-up or full scan can cross the deadline even if the
+        // watcher has already marked this same grant as healthy again.
+        timedOut = runtimeTimedOut(approved, job.generation) ||
+          (performance.now() >= deadline && generation() === job.generation &&
+            (pending() || (allowed() && digest() === approved)));
         return false;
       }
       try {
@@ -828,7 +854,7 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
     if (arg?.op === "stats") return statistics(layout, history, arg.period, arg.offset, sandbox);
     throw Error("MAA 队列操作不可用");
   }
-  return { snapshot, widget, submit, busy, stop, command, storageProblem, syncReports, dailyReceipt, approvalSettled, resume() {
+  return { snapshot, widget, submit, busy, stop, command, storageProblem, syncReports, dailyReceipt, approvalSettled, reviewSettled, resume() {
     if (draining) { draining = false; notify(); }
   } };
 }

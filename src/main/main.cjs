@@ -402,7 +402,10 @@ function scan() {
 function publishPlugins(onlyMaa) {
   const next=registry, bad=pluginErrors.slice(), suspended=new Map();
   if(next.maa?.problem&&!next.maa.runtimePending)bad.push(next.maa.problem);
-  if(!enabled(next.maa) && !next.maa?.runtimePending && !(approvalTimer && interruptedGrant)) maaGeneration++;
+  if(!next.maa?.runtimePending && !(approvalTimer && interruptedGrant)){
+    if(!enabled(next.maa))maaGeneration++;
+    maaQueue?.reviewSettled?.();
+  }
   if(next.maa?.runtimePending&&!next.maa.invalid&&allowed.maa)suspended.set("maa",allowed.maa);
   if(approvalState==="ready"&&!paused.has("maa")&&(!next.maa?.runtimePending||next.maa.problem))
     maaAudit.observe(next.maa,allowed.maa,baseline,maaWriteStarted?.busy??maaQueue?.busy(),maaWriteStarted?.at);

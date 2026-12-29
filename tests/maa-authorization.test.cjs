@@ -6,6 +6,7 @@ const path = require('node:path');
 const { read } = require('../src/main/plugins.cjs');
 const auth = require('../src/main/maa/maa-auth.cjs');
 const { kind } = require('../src/main/maa/maa-state.cjs');
+const { createQueue } = require('../src/main/maa/queue.cjs');
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 const frame='app/debug/oper/2026.12.23-12.12.16.357_raw.png';
 function setup(t){
@@ -137,7 +138,6 @@ test('主进程复核贯穿冷启动、手动和定时队列、战报与再次�
   const exec=bind();
   assert.equal(exec('enabled(registry.maa)'),true);
   const reports=[];
-  const {createQueue}=loader("./maa/queue.cjs");
   const body=async (round,options)=>{
     options.claim();
     const k=frame.replace('.357_raw',reports.length?'.358_raw':'.357_raw');
@@ -181,7 +181,6 @@ function queueFixture(t, run){
   fs.writeFileSync(path.join(home,"maa-authorized-files.json"),JSON.stringify({digest:a.digest,parts:a.parts}));
   fs.writeFileSync(path.join(home,"enabled.json"),JSON.stringify({maa:a.digest}));
   const main=path.resolve(__dirname,"../src/main/main.cjs"),loader=createRequire(main);
-  const {createQueue}=loader("./maa/queue.cjs");
   const overrides={
     electron:{protocol:{registerSchemesAsPrivileged(){}},app:{getPath:()=>home,requestSingleInstanceLock:()=>false,quit(){}}},
     "./layout.cjs":{base:home,system:home,plugins,data:()=>home,logs:home},
@@ -392,6 +391,77 @@ function blockDirectory(t,dir,code){
     return list(current,...args);
   });
   return ()=>fault.mock.restore();
+}
+
+// Reach the last 200 ms without making the test depend on the machine's
+// timer granularity. The registry and the queue still perform real scans.
+for(const mode of ["watch","silent","last-check","timeout","delayed","slow","script","regrant","cancel"]){
+  test("ADB 就绪后的目录复核遵守原截止时间 · "+mode,{timeout:5000},async t=>{
+    const silent=mode==="silent"||mode==="last-check";
+    const start=Date.now();
+    t.mock.timers.enable({apis:["setTimeout","Date"],now:start});
+    let extra=0,workers=0,sent=0,release;
+    t.mock.method(performance,"now",()=>Date.now()-start+extra);
+    const advance=async ms=>{
+      t.mock.timers.tick(ms);
+      await new Promise(resolve=>setImmediate(resolve));
+    };
+    const h=queueFixture(t,async(_,{claim,confirm,signal})=>{
+      workers++;claim();
+      fs.mkdirSync(dir);
+      release=blockDirectory(t,dir,"EBUSY");
+      if(!await confirm())return signal.aborted?{state:"stopped"}:{state:"failed",reason:"auth",stage:"adbReady"};
+      sent++;
+      return {state:"success"};
+    });
+    const dir=path.join(h.live,"app","session");
+    const grant=h.exec("allowed.maa");
+    const {id}=await h.ctx.runMaa(silent?"定时":"电脑");
+    await advance(0);
+    for(const ms of [100,200,400,800,1500])await advance(ms);
+    assert.equal(h.queue.snapshot().current?.id,id);
+    assert.deepEqual([workers,sent],[1,0]);
+    if(mode==="timeout"){
+      await advance(auth.waitLimit-3000);
+      release();
+      h.exec("recheckMaa()");
+    }else if(mode==="cancel"){
+      await h.ctx.action("maaQueue",{op:"cancel",id});
+      release();
+    }else{
+      await advance(90);
+      if(mode==="last-check")await advance(50);
+      if(mode==="regrant"){
+        await h.ctx.action("revokeMaa");
+        fs.writeFileSync(path.join(h.home,"enabled.json"),JSON.stringify({maa:grant}));
+      }
+      release();
+      if(!silent){
+        // Even after a successful watcher scan the worker must check again.
+        assert.equal(h.exec("recheckMaa()"),true);
+        if(mode==="script")fs.appendFileSync(path.join(h.live,"worker.py"),"# changed");
+        if(mode==="delayed")extra=120;
+        if(mode==="slow"){
+          const list=fs.readdirSync;
+          t.mock.method(fs,"readdirSync",(file,...args)=>{
+            if(file===dir)extra=120;
+            return list(file,...args);
+          });
+        }
+        await advance(0);
+        if(mode==="watch")assert.equal(sent,1);
+      }
+    }
+    await advance(mode==="last-check"?10:60);
+    await advance(150);
+    await h.queue.stop("drain");
+    const [row]=h.queue.snapshot().history;
+    const ok=mode==="watch"||silent;
+    assert.deepEqual([row.id,workers,sent],[id,1,Number(ok)]);
+    assert.equal(row.status,ok?"成功":mode==="cancel"?"已停止":"失败");
+    if(["timeout","delayed","slow"].includes(mode))assert.match(row.detail,/ADB 就绪后复核.*超时.*未下发/);
+    if(["script","regrant"].includes(mode))assert.match(row.detail,/授权已变化/);
+  });
 }
 
 // Reproduce the watcher firing between the worker's claim and ADB ready.
