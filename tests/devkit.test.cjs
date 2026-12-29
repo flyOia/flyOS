@@ -509,7 +509,10 @@ test("开发者中心列表和复制诊断使用同一时刻的业务状态",asy
     ["dorm-ddns",{summary:{subdomains_expired:true}},"数据过期"],
     ["dorm-ddns",{summary:{root_message:"根记录冲突，暂停"}},"插件异常"],
     ["dorm-ddns",{summary:{root_message:"阿里云请求失败"}},"插件异常"],
-    ["dorm-ddns",{summary:{root_message:"已新增 A 记录"}},"正常"]
+    ["dorm-ddns",{summary:{root_message:"已新增 A 记录"}},"正常"],
+    ["dorm-ddns",{summary:{root_message:"已同步"},subdomains:{available:false,last_error:"do-not-export"}},"插件异常"],
+    ["dorm-ddns",{summary:{root_message:"已同步"},subdomains:{available:true,last_error:"do-not-export"}},"插件异常"],
+    ["dorm-ddns",{summary:{root_message:"已同步"},subdomains:{available:true,last_error:null}},"正常"]
   ]){
     data[id]={time:now,ms:10,data:{widgets,token:"do-not-export"}};
     const row=await latest(id),detail=await center.command({op:"inspect",id});
@@ -549,7 +552,10 @@ test("沙盒预览按页面内容刷新，公共手机样式通知使用它的�
   const {lab}=environment(t);
   const {createCenter}=require("../src/main/devkit/center.cjs");
   const {source,sources}=require("../src/main/devkit/fixtures.cjs");
-  const registry={homework:read(sources("homework")),hello:read(sources("hello"))};
+  const registry={homework:read(sources("homework")),hello:read(sources("hello")),
+    "charger-monitor":read(sources("charger-monitor"))};
+  let now=Date.now();
+  t.mock.method(Date,"now",()=>now);
   // The installed copy may predate the first mobile preview in the source tree.
   registry.homework.all=registry.homework.all.filter(f=>f!==p.join("mobile","manifest.json"));
   const events=new Map();
@@ -578,4 +584,13 @@ test("沙盒预览按页面内容刷新，公共手机样式通知使用它的�
   assert.notEqual(b.mobile.widget,a.mobile.widget);
   assert.equal(center.html(new URL(a.mobile.widget).pathname.slice(1)),undefined);
   assert.ok(center.html(new URL(a.widget.html).pathname.slice(1)));
+  const station=async()=>(await center.command({op:"inspect",id:"charger-monitor"})).preview;
+  const before=await station();
+  now+=1600;
+  events.get(source)("change",p.join("charger-monitor","ui","station-trend.css"));
+  const after=await station();
+  assert.deepEqual(after.mobile,before.mobile);
+  assert.deepEqual(after.data,before.data);
+  await show();
+  assert.ok((await station()).mobile.data.now>before.mobile.data.now);
 });

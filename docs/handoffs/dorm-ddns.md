@@ -1,5 +1,7 @@
 # DDNS · dorm-ddns
 
+- **2026-12-29　诊断状态 · #4 D3、E4**　`src/main/devkit/center.cjs` 识别根域名冲突、请求失败和子域名最近错误。即使仍有旧快照，也提示检查失败。仅复制固定分类。已模拟失败和恢复，实际接口与凭据未接入。
+
 - 插件目录为 packages/dorm-ddns/，主要入口有 status.py、ddns_monitor.py、mobile/public/index.html。
 - **最近变更**　手机仅接收同步状态、统计和最近成功时间。域名更新仍独立执行。
 - **验证**　手机投影和配置清单检查通过。

@@ -27,6 +27,7 @@ function sampleStatus(id,sample) {
     const {sync}=projection(id,sample?.data||{});
     if(sync==="数据过期")return ["数据过期","域名记录已过期"];
     if(sync==="请检查同步")return ["插件异常","请检查根域名同步"];
+    if(widgets?.subdomains?.last_error)return ["插件异常","子域名检查失败"];
   }
   if(id==="flyos-mobile"&&sample?.data?.serviceFailed)
     return ["插件异常","手机服务启动失败，请检查端口和配置"];
@@ -95,7 +96,7 @@ function createCenter(options) {
   const {layout,root,registry,enabled,approved,memory,business,audit,interval,failures}=options;
   const versions=createVersions(options);
   const revision=new Map(),pages=new Map(),watches=[];
-  let watched=false;
+  let watched=false, previewSample;
   const row=a=>{
     const nativeMismatch=!!options.nativeMismatch?.(a);
     const sample=memory(a.id), active=!!enabled(a)&&!nativeMismatch;
@@ -150,8 +151,13 @@ function createCenter(options) {
       pages.set(token,{id:a.id,slot,html});
       return "fly-widget://preview/"+token;
     };
-    const data=fixtures.sample(a.id,a.provider?.type==="static"?a.provider.data:{});
-    if(a.id==="charger-monitor") data.widgets={availability:require("../charger.cjs").demoStations()};
+    // Hot reload must not advance the simulated clock in the other pane.
+    if(!layout.sandbox||previewSample?.id!==a.id)previewSample={id:a.id,at:Date.now()};
+    const data=fixtures.sample(a.id,a.provider?.type==="static"?a.provider.data:{},previewSample.at);
+    if(a.id==="charger-monitor"){
+      previewSample.stations??=require("../charger.cjs").demoStations();
+      data.widgets={availability:previewSample.stations};
+    }
     const simulated=business.preview(a.id,data);
     const selected=a.widgets.find(w=>w.key===key)||
       a.widgets.find(w=>w.template!=="icon"&&w.template!=="html")||a.widgets[0];
