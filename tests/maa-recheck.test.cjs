@@ -657,3 +657,146 @@ for(const first of ["timeout","revoke"]){
     assert.deepEqual(await poll(),[]);
   });
 }
+
+// Exercise both readers of enabled.json: a final check may fail inside the
+// remote handler itself or while resuming reports during publication.
+for(const type of ["HeartBeat","LinkStart"]){
+  for(const mode of ["retry-revoked","retry-replaced","retry-ok","scan-timeout","scan-ok","report-busy","report-revoked"]){
+    test("授权复查与普通扫描、战报恢复交叠 · "+type+" "+mode,{timeout:5000},async t=>{
+      const h=fixture(t);
+      const {remote,poll,report,ctx}=mockRemote(h,h.run("currentMaaGrant"));
+      h.run("api=>{maaRemote=api}")(remote);
+      const at=simulatedClock(t,h,ctx);
+      await poll();
+      const lease=remote.reserve();
+      t.after(()=>lease.release());
+      const beat=type==="HeartBeat"?await beginHeartbeat(lease,ctx):null;
+      if(!beat)await lease.request("start",h.check);
+      const [{id}]=(await remote()).history;
+      const epoch=h.run("maaGeneration"), original=fs.readFileSync;
+      let retry, blocked=false, failures=0;
+      h.run("fn=>{setTimeout=fn}")((fn,ms)=>{
+        if(ms===80)retry=fn;
+        return {fn,ms};
+      });
+      t.mock.method(fs,"readFileSync",(f,...args)=>{
+        if(f===h.grants&&blocked){
+          failures++;
+          throw Object.assign(Error("busy"),{code:"EBUSY"});
+        }
+        return original(f,...args);
+      });
+      const originalGrant=JSON.stringify({maa:h.digest});
+      const disable=()=>fs.writeFileSync(h.grants,JSON.stringify({maa:false}));
+      if(mode.startsWith("report-")){
+        fs.writeFileSync(h.file,png.subarray(0,25));
+        assert.deepEqual(await poll(),[]);
+        fs.writeFileSync(h.file,png);
+        h.run("resume=>{maaQueue={busy:()=>true}; maaReports={resume}}")(()=>{
+          blocked=failures===0;
+          h.run("currentMaaGrant()");
+          blocked=false;
+        });
+      }else{
+        // Fail the disk check *after* a successful package scan.
+        const list=fs.readdirSync;
+        const mark=t.mock.method(fs,"readdirSync",(dir,...args)=>{
+          if(dir===h.dir)blocked=true;
+          return list(dir,...args);
+        });
+        at(10);
+        assert.deepEqual(await poll(),[]);
+        mark.mock.restore();
+      }
+      if(mode.startsWith("report-")){
+        at(10);
+        assert.deepEqual(await poll(),[]);
+      }
+      assert.equal(failures,1);
+      assert.equal(typeof retry,"function");
+      if(mode.startsWith("scan-")){
+        const list=fs.readdirSync;
+        const slow=t.mock.method(fs,"readdirSync",(dir,...args)=>{
+          if(dir===h.dir)at(1500);
+          return list(dir,...args);
+        });
+        at(75);
+        h.run("scan()");
+        slow.mock.restore();
+        assert.equal(h.run("currentMaaGrant()"),false);
+        at(mode==="scan-timeout"?3400:3000);
+        blocked=false;
+        h.check();
+      }else{
+        blocked=false;
+        if(mode.endsWith("revoked"))disable();
+        const script=path.join(h.dir,"worker.py");
+        const prior=original(script);
+        if(mode==="retry-replaced"){
+          fs.appendFileSync(script,"\n# replacement");
+          fs.writeFileSync(h.grants,JSON.stringify({maa:read(h.dir).digest}));
+        }
+        at(90);retry();
+        if(mode==="retry-replaced"){
+          assert.ok(h.run("enabled(registry.maa)"));
+          assert.notEqual(h.run("allowed.maa"),h.digest);
+          fs.writeFileSync(script,prior);
+        }
+        fs.writeFileSync(h.grants,originalGrant);
+        at(140);
+      }
+      assert.ok(h.check());
+      const timeout=mode==="scan-timeout", rejected=mode.endsWith("revoked")||mode==="retry-replaced"||timeout;
+      const tasks=await poll();
+      assert.deepEqual(tasks,rejected?[]:[{id,type}]);
+      assert.deepEqual(await poll(),[]);
+      assert.equal(h.run("maaGeneration")===epoch,!rejected);
+      if(beat){
+        if(!rejected)assert.equal(await report(id,false),200);
+        beat.wake();
+        if(rejected)await assert.rejects(beat.result,{reason:timeout?"reviewTimeout":"auth"});
+        else assert.equal(await beat.result,"无远程任务");
+      }else assert.equal(await lease.request("status"),timeout?"复核超时":rejected?"授权失效":"已下发");
+    });
+  }
+}
+
+// The read at the start of a retry may succeed while the report-side
+// authorization read at the end of that same scan is still blocked.
+for(const mode of ["intermittent","deadline","exhausted"]){
+  test("战报复查反复受阻时沿用首次时限和重试次数 · "+mode,{timeout:5000},async t=>{
+    const h=fixture(t);
+    const {remote,poll,ctx}=mockRemote(h,h.run("currentMaaGrant"));
+    h.run("api=>{maaRemote=api}")(remote);
+    const at=simulatedClock(t,h,ctx);
+    await poll();
+    const lease=remote.reserve();
+    t.after(()=>lease.release());
+    const id=await lease.request("start",h.check);
+    const read=fs.readFileSync, timers=[];
+    let reporting=false,blocked=true;
+    h.run("fn=>{setTimeout=fn}")((fn,ms)=>{
+      const timer={fn,ms};timers.push(timer);return timer;
+    });
+    t.mock.method(fs,"readFileSync",(f,...args)=>{
+      if(reporting&&blocked&&f===h.grants)throw Object.assign(Error("busy"),{code:"EBUSY"});
+      return read(f,...args);
+    });
+    h.run("resume=>{maaQueue={busy:()=>true};maaReports={resume}}")(()=>{
+      reporting=true;
+      try{h.run("currentMaaGrant()")}finally{reporting=false}
+    });
+    at(10);h.run("scan()");
+    at(1400);timers.shift().fn();
+    if(mode==="exhausted"){
+      for(let i=0;i<3;i++)timers.shift().fn();
+      assert.equal(timers.length,0);
+    }
+    blocked=false;
+    at(mode==="deadline"?3400:2000);
+    h.check();assert.ok(h.check());
+    assert.deepEqual(await poll(),mode==="intermittent"?[{id,type:"LinkStart"}]:[]);
+    assert.equal(await lease.request("status"),{intermittent:"已下发",deadline:"复核超时",exhausted:"授权失效"}[mode]);
+    assert.deepEqual(await poll(),[]);
+  });
+}
