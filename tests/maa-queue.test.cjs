@@ -913,3 +913,64 @@ for(const [mode, expected] of [
     assert.equal(shutdowns,1);
   });
 }
+
+for(const mode of ["key","render","publish","pending","no-resume","revoked","retired","cycle","expired","twice","claimed","post-timeout"]){
+  test("图片准备期间恢复授权，只重建尚未提交的同轮战报 · "+mode,{timeout:6000},async t=>{
+    const layout=fixture(t),file=path.join(layout.data(),"reports.json");
+    const row={id:"image-recovery",title:"完整日常",source:"电脑",status:"成功"};
+    dailyReportFixture(t,layout,row);
+    const entered=Promise.withResolvers(),release=Promise.withResolvers();
+    let enabled=true,live=true,keys=0,pictures=0,links=0,closed=0;
+    const sent=[],phase=mode==="key"||mode==="render"?mode:
+      ["claimed","post-timeout"].includes(mode)?"post":"publish";
+    const pause=async where=>{
+      if(where===phase&&keys===1){entered.resolve();await release.promise}
+    };
+    const reports=service(layout,null,{
+      authorized:()=>enabled,
+      key:async()=>{keys++;await pause("key");return "mock"},
+      network:async()=>({}),
+      render:async()=>{pictures++;await pause("render");return Buffer.from("fixture")},
+      publish:async()=>{
+        const url="https://example.invalid/"+(++links);
+        await pause("publish");
+        if(mode==="twice"&&links===2){reports.revoke();void reports.resume()}
+        return {url,close(){closed++}};
+      },
+      post:async message=>{
+        sent.push(message.image);
+        await pause("post");
+        if(mode==="post-timeout")throw Error("no receipt");
+      }
+    });
+    t.after(()=>reports.revoke());
+    if(mode==="pending")await reports.round(row,false);
+    const result=mode==="pending"?reports.resume():reports.round(row,true,reports.capture(),async()=>true,()=>live);
+    await entered.promise;
+    enabled=false;reports.revoke();
+    if(mode!=="revoked")enabled=true;
+    if(mode==="retired")live=false;
+    if(mode==="cycle")for(const value of [false,true])await reports.action({op:"auto",value});
+    if(mode==="expired"){
+      const later=Date.now()+25*3600000;
+      t.mock.method(Date,"now",()=>later);
+    }
+    const scans=mode==="no-resume"?[]:[reports.resume(),reports.resume()];
+    release.resolve();
+    await Promise.all([result,...scans]);
+    const state=JSON.parse(fs.readFileSync(file));
+    const completed=phase==="post",recover=["key","render","publish","pending"].includes(mode);
+    const expected=completed?["https://example.invalid/1"]:recover?["https://example.invalid/2"]:[];
+    assert.deepEqual(sent,expected);
+    assert.equal(keys,1+Number(recover||mode==="twice"));
+    assert.equal(closed,links-Number(recover));
+    assert.ok(pictures>0);
+    assert.equal(state.pendingRounds.length,Number(!completed&&!recover&&!["cycle","expired"].includes(mode)));
+    if(completed||recover){
+      assert.equal(state.roundIds.filter(id=>id===row.id).length,1);
+      assert.match(reports.receipt(row.id),mode==="post-timeout"?/未确认/:/Bark 已接收/);
+      await reports.resume();
+      assert.deepEqual(sent,expected);
+    }
+  });
+}

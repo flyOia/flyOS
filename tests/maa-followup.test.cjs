@@ -286,3 +286,103 @@ test("相同时间戳和字节数的索引或图标替换后仍刷新预览",asy
   assert.notEqual(old.icon,fresh.icon);
   assert.equal(fresh.icon,art(1).toString("base64"));
 });
+
+// Windows can give two equal-length writes the same file metadata.
+function sameLogStamp(t,file){
+  const stat=fs.lstatSync(file,{bigint:true});
+  for(const method of ["lstatSync","fstatSync"]){
+    const original=fs[method];
+    t.mock.method(fs,method,(...args)=>{
+      const current=original(...args);
+      return current?.ino===stat.ino&&current.dev===stat.dev&&current.size===stat.size?stat:current;
+    });
+  }
+}
+for(const change of ["intact","missing","duplicate","different","same-change","same-restore"]){
+  test("旧版日常准备期间恢复授权，只按原编号重建唯一图片 · "+change,{timeout:5000},async t=>{
+    const h=setup(t),row=olderDaily(h,31,true);
+    const before=fs.readFileSync(h.daily,"utf8");
+    const entered=Promise.withResolvers(),release=Promise.withResolvers();
+    const closed=[];
+    let links=0,allowed=true;
+    const reports=service(h.layout,null,{
+      authorized:()=>allowed,key:async()=>"mock",network:async()=>({}),
+      render:async rec=>{h.renders.push(rec.id);return Buffer.from("mock")},
+      publish:async()=>{
+        const i=++links;
+        if(i===1){entered.resolve();await release.promise}
+        return {url:"https://mock.invalid/"+i,close(){closed.push(i)}};
+      },
+      post:async msg=>h.posts.push(msg.image)
+    });
+    t.after(()=>reports.revoke());
+    const first=reports.resume();
+    await entered.promise;
+    allowed=false;reports.revoke();
+    if(change==="missing")fs.renameSync(h.daily,h.daily+".old");
+    if(change==="duplicate")write(h.daily,before+"\n"+before);
+    if(change==="same-change")sameLogStamp(t,h.daily);
+    if(["different","same-change","same-restore"].includes(change)){
+      const changed=before.replace(" · 已完成"," · 有报错");
+      assert.notEqual(changed,before);
+      assert.equal(Buffer.byteLength(before),Buffer.byteLength(changed));
+      write(h.daily,changed);
+    }
+    allowed=true;
+    const recovered=reports.resume();
+    release.resolve();await Promise.all([first,recovered]);
+    const state=JSON.parse(fs.readFileSync(h.report));
+    assert.deepEqual(closed,[1]);
+    if(change!=="intact"){
+      assert.deepEqual(h.posts,[]);
+      assert.deepEqual(state.pendingRounds.map(entry=>entry.id),[row.id]);
+      assert.ok(!state.roundIds?.includes(row.id));
+      if(change==="same-restore")sameLogStamp(t,h.daily);
+      write(h.daily,before);
+      await reports.resume();
+    }
+    assert.deepEqual(h.posts,["https://mock.invalid/2"]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(h.report)).roundIds,[row.id]);
+    await h.open().resume();
+    assert.equal(h.posts.length,1);
+  });
+}
+
+test("历史日志跨块等长替换后重查原轮，读取中断不沿用缓存",t=>{
+  const h=setup(t),row=olderDaily(h,31,true,"多块填充\n".repeat(110000));
+  const original=fs.readFileSync(h.daily,"utf8");
+  const changed=original.replace(" · 已完成"," · 有报错");
+  assert.ok(Buffer.byteLength(original)>1024*1024);
+  assert.equal(Buffer.byteLength(original),Buffer.byteLength(changed));
+  const read=()=>require("../src/main/maa/maa-records.cjs").legacyRun(h.layout,row.id);
+  sameLogStamp(t,h.daily);
+  assert.equal(read().state,"已完成");
+  write(h.daily,changed);
+  assert.equal(read().state,"有报错");
+  const readSync=fs.readSync;
+  const short=t.mock.method(fs,"readSync",(fd,buf,off,len,pos)=>pos>0?0:readSync(fd,buf,off,len,pos));
+  assert.throws(read,/读取中断/);
+  short.mock.restore();
+  write(h.daily,original);
+  assert.equal(read().state,"已完成");
+});
+
+test("日志在内容核对和重新解析之间变化，不缓存冲突结果",t=>{
+  const h=setup(t),row=olderDaily(h,1,true);
+  const original=fs.readFileSync(h.daily,"utf8");
+  const changed=original.replace(" · 已完成"," · 有报错");
+  const read=()=>require("../src/main/maa/maa-records.cjs").legacyRun(h.layout,row.id);
+  sameLogStamp(t,h.daily);
+  assert.equal(read().state,"已完成");
+  write(h.daily,changed);
+  const readSync=fs.readSync;
+  let reads=0;
+  const switching=t.mock.method(fs,"readSync",(fd,buf,off,len,pos)=>{
+    if(pos===0&&++reads===2)write(h.daily,original);
+    return readSync(fd,buf,off,len,pos);
+  });
+  assert.throws(read,/日志已变化/);
+  switching.mock.restore();
+  assert.equal(reads,2);
+  assert.equal(read().state,"已完成");
+});

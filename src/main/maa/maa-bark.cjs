@@ -78,7 +78,7 @@ function service(layout,remote,deps={}){
  const log=msg=>{try{fs.appendFileSync(path.join(layout.logs,'maa','bark.log'),new Date().toISOString()+' '+msg+'\n')}catch{}}
  let busy=false,cache,pending
  const shares=new Map()
- let generation=0
+ let generation=0, resumedGeneration
  function discard(link){
    const share=shares.get(link)
    if(share){
@@ -219,15 +219,16 @@ function service(layout,remote,deps={}){
  // Registration and final receipts are local transactions. The delivery
  // chain serializes the one external operation and never retries it.
  const active=new Map(), handingOff=new Set()
- function enqueueRound(row,record,ticket){
+ function enqueueRound(row,record,ticket,canResume){
    if(active.has(row.id))return active.get(row.id)
-   const next=chain.then(()=>postRound(row,record,ticket)).finally(()=>active.delete(row.id))
+   const next=chain.then(()=>postRound(row,record,ticket,canResume)).finally(()=>active.delete(row.id))
    active.set(row.id,next)
    chain=next.catch(()=>{})
    return next
  }
- async function postRound(row,record,ticket){
+ async function postRound(row,record,ticket,canResume,allowRefresh=true){
    while(busy)await new Promise(resolve=>setTimeout(resolve,100))
+   const preparing=generation
    let claimed=false
    function check(s){
      if(s.roundIds?.includes(row.id))return store.receipt(row.id)||"此轮已处理"
@@ -248,13 +249,23 @@ function service(layout,remote,deps={}){
      if(skip)return skip
      if(!deps.key&&!fs.lstatSync(keyfile,{throwIfNoEntry:false}))return store.close(s,row.id,"未配置 Bark")
      status=await deliver(row,record,beforePost)
-   }catch{
+   }catch(error){
      if(!claimed){
-       // The durable pending entry already exists. Only a new resume may
-       // prepare it again, and only while its original cycle remains valid.
+       // A resume may have joined this in-flight preparation just as the
+       // old link was invalidated. Rebuild once, under the original ticket.
+       // Only a local, pre-claim cancellation is eligible. Never repeat POST.
+       try{
+         const skip=check(load())
+         if(skip)return skip
+         if(allowRefresh&&error?.cancelled&&preparing!==generation&&resumedGeneration===generation&&
+            (!canResume||canResume())){
+           const legacy=row.id.startsWith("daily:")
+           const fresh=legacy?legacyRecord(row):null
+           if(!legacy||fresh)return postRound(row,fresh,ticket,canResume,false)
+         }
+       }catch{ /* Preserve the pending entry until a fresh scan. */ }
        log("战报准备失败，保留待发记录")
-       try{return check(load())||"战报准备失败，等待重试"}
-       catch{return "战报准备失败，等待重试"}
+       return "战报准备失败，等待重试"
      }
      status=unknown
    }
@@ -321,13 +332,13 @@ function service(layout,remote,deps={}){
      if(row)store.restore(row,row.ticket)
    }catch{ /* Older workers have no checkpoint. Leave existing pending rows intact. */ }
  }
- async function resumeDaily(row){
+ function legacyRecord(row){
    if(closing.has(row.id))return
    // The old daily worker did not write a queue row. Only its verified
    // execution receipt can supply a report. Never synthesize a queue result.
    const run=legacyRun(layout,row.id)
    if(!run||run.state!==row.status)return
-   return enqueueRound(row,{...run,loot:roundLoot(layout,run)},row.ticket)
+   return {...run,loot:roundLoot(layout,run)}
  }
  let resuming
  return {
@@ -340,7 +351,7 @@ function service(layout,remote,deps={}){
   restore:store.restore,
   restoreReceipt:store.restoreReceipt,
   receipt:store.receipt,
-  async round(row,authorized,ticket=store.capture(),onRegistered){
+  async round(row,authorized,ticket=store.capture(),onRegistered,canResume){
     // Depot history is independent of whether automatic notifications are on.
     const record=authorized&&dailyRecord(row)
     if(ticket?.auto===false)return "未开启自动战报"
@@ -349,8 +360,10 @@ function service(layout,remote,deps={}){
     if(terminal){handingOff.delete(row.id);return terminal}
     if(onRegistered&&!await onRegistered())return unregistered
     handingOff.delete(row.id)
-    if(!authorized)return "等待授权后发送"
-    return enqueueRound(row,record,ticket)
+    // A recovery scan can miss a report not yet registered or skip it
+    // during the queue checkpoint. Revalidate only after that write succeeds.
+    if(!authorized&&!canResume?.())return "等待授权后发送"
+    return enqueueRound(row,record,ticket,canResume)
   },
   defer(start){
    if(closing.delete(roundId(start)))return
@@ -362,13 +375,15 @@ function service(layout,remote,deps={}){
    }catch{log('记录待发战报失败')}
   },
   resume(recovered){
+   if(recovered&&!recovered())return
+   const ready=permitted(generation)
+   if(ready)resumedGeneration=generation
    // A queue can finish reloading after the current pass read its list.
    // Only that event requests another pass. Ordinary scans share the work.
    if(resuming)return recovered?resuming.then(()=>recovered()?this.resume():undefined):resuming
-   if(recovered&&!recovered())return
    const run=async()=>{
     try{
-     if(deps.authorized?.()!==false)reconcileDepot(layout)
+     if(ready)reconcileDepot(layout)
     }catch{log("本次仓库记录不可用")}
     try{
      store.retireExpiredDaily()
@@ -380,8 +395,10 @@ function service(layout,remote,deps={}){
      pending=current.pending
      const ticket={auto:current.auto,cycle:current.autoCycle}
      for(const row of current.pendingRounds||[]){
-       if(row.id.startsWith("daily:"))await resumeDaily(row)
-       else if(!handingOff.has(row.id))await enqueueRound(row,null,ticket)
+       if(row.id.startsWith("daily:")){
+         const record=legacyRecord(row)
+         if(record)await enqueueRound(row,record,row.ticket)
+       }else if(!handingOff.has(row.id))await enqueueRound(row,null,ticket)
      }
     }catch{log("待发队列战报未送达")}
     if(!pending||busy)return
