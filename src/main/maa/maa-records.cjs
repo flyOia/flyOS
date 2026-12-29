@@ -299,7 +299,8 @@ function roundLoot(layout,run,window=run.window){
  if(!sessions.length)return missing()
  const result=totalLoot(dir,first,sessions,true)
  const depot=gains(ledger(layout),last,dir)
- if(depot&&depot.to>=start&&depot.to<=end)result.depot=depot
+ const bounds=window??run.depotWindow??{started:start,ended:end}
+ if(depot&&scanWindow(run,depot.to,bounds))result.depot=depot
  return result
 }
 
@@ -318,11 +319,14 @@ function ledger(layout){
 }
 const scanned=r=>r.steps?.some(s=>s.end&&/仓库识别/.test(s.name))
 const endOfRun=run=>Date.parse(run.id)+run.seconds*1000
-function scanWindow(run,at){
- const start=Date.parse(run.id),end=endOfRun(run)
- // Allow second-resolution logs, but never extend a round across the
- // 04:00 boundary solely because of that timestamp tolerance.
- return at>=start&&at<end+1500&&(at<=end||reportDate({id:at})===reportDate({id:end}))
+const scanBounds=run=>run.window??run.depotWindow
+const scanStart=(run,bounds=scanBounds(run))=>Math.max(Date.parse(run.id),bounds?.started??-Infinity)
+function scanWindow(run,at,bounds=scanBounds(run)){
+ const end=endOfRun(run)
+ // The log resolves to seconds. Its tolerance cannot extend the queue's
+ // exact interval or carry a scan across the 04:00 game-day boundary.
+ return at>=scanStart(run,bounds)&&at<=(bounds?.ended??Infinity)&&at<end+1500&&
+   (at<=end||reportDate({id:at})===reportDate({id:end}))
 }
 function sameOutcome(run,row){
  return run.state==="已完成"&&row.status==="成功" || run.state==="有报错"&&row.status==="失败"
@@ -342,7 +346,9 @@ function reconcileDepot(layout){
    const r={...source,day:reportDate(source)}
    const prior=days[r.day]?.at
    const sameDay=reportDate({id:endOfRun(r)})===r.day
-   if(sameDay&&prior>=Date.parse(r.id))continue
+   // withinRound rounds the queue start down to a second. Only a prior
+   // scan in that first second might precede the exact start.
+   if(sameDay&&prior>=Date.parse(r.id)+1000)continue
    if(r.roundId){
      const start=Number(r.roundId.slice(6))*1000
      if(!Number.isFinite(start)||Math.abs(Date.parse(r.id)-start)>330000||
@@ -355,9 +361,12 @@ function reconcileDepot(layout){
      const [row]=candidates
      if(!sameOutcome(r,row)||
         runs.filter(run=>matches(run,row)).length!==1)continue
+     r.window=row
      r.closed=row.closed
    }
-   if(harvest(layout,r,dir)&&sameDay)days[r.day]={at:Date.parse(r.id)}
+   const start=scanStart(r)
+   if(sameDay&&prior>=start)continue
+   if(harvest(layout,r,dir)&&sameDay)days[r.day]={at:start}
  }
 }
 function harvest(layout,r,dir=folder(layout)){
@@ -416,7 +425,7 @@ function gains(days,date,dir){
  return {from:yesterday.at,to:today.at,items}
 }
 
-function summary(layout,target,reportFor=row=>row.report){
+function summary(layout,target,reportFor=row=>row.report,depotWindowFor){
  const runs=target?recoveryRuns(layout)
    .filter(run=>!run.roundId&&withinRound(run,target)).map(run=>({...run})):
    records(tail(path.join(layout.logs,"maa","daily.log")))
@@ -438,9 +447,12 @@ function summary(layout,target,reportFor=row=>row.report){
      run.queueUnconfirmed=true
      run.queueConflict=true
    }
+   // A pending report can outlive its queue history. Its original interval
+   // still applies when the history entry is missing or cannot be read.
+   const owner=target??(matches.length===1?matches[0]:null)
+   if(owner)run.window={started:owner.started,ended:owner.ended}
    if(matches.length===1){
      const [match]=matches
-     run.window={started:match.started,ended:match.ended}
      run.closed=match.closed
      run.closingNote=match.cleanup==="pending"?"模拟器收尾待确认":match.detail
      run.report=reportFor(match)
@@ -450,9 +462,15 @@ function summary(layout,target,reportFor=row=>row.report){
    }
    run.day=reportDate(run)
    if(scanned(run)){
+     // A read-only receipt may restrict depot attribution without changing
+     // combat sessions, the execution outcome or delivery eligibility.
+     if(!owner&&!run.roundId&&!matches.length){
+       const bounds=depotWindowFor?.(run)
+       if(bounds)run.depotWindow={started:bounds.started,ended:bounds.ended}
+     }
      const times=[days[run.day]?.at,days[reportDate({id:endOfRun(run)})]?.at]
      run.depotStatus=!run.verified||run.queueUnconfirmed?"本轮未确认":
-       times.some(at=>scanWindow(run,at))?"已入库":times.some(at=>at>Date.parse(run.id))?"当天已有更新记录":"尚未入库，请核对本轮扫描和历史文件"
+       times.some(at=>scanWindow(run,at))?"已入库":times.some(at=>at>scanStart(run))?"当天已有更新记录":"尚未入库，请核对本轮扫描和历史文件"
    }
    if(!loot[run.day]){
      loot[run.day]=dayLoot(dir,run.day,true,unconfirmed)

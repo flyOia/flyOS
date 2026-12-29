@@ -158,10 +158,19 @@ function createReportStore(home) {
       roundResults:[...[...results].filter(([id])=>expired.has(id)),
         ...[...results].filter(([id])=>!expired.has(id))].slice(0,3000)},state);
   }
-  function close(s,id,status) {
-    save({roundIds:[id,...(s.roundIds||[])].slice(0,3000),
+  function close(s,id,status,depotWindow) {
+    const patch={roundIds:[id,...(s.roundIds||[])].slice(0,3000),
       pendingRounds:(s.pendingRounds||[]).filter(row=>row.id!==id),
-      roundResults:outcomes(s,id,status)},s);
+      roundResults:outcomes(s,id,status)};
+    if (depotWindow) {
+      // Keep the 30 most recent scan windows with the claim that removes
+      // the pending row. Older reports may be delivered out of order.
+      const prior=Array.isArray(s.depotWindows)?s.depotWindows:[];
+      patch.depotWindows=[depotWindow,...prior.filter(row=>row?.logId!==depotWindow.logId &&
+        typeof row?.logId==="string" && Number.isFinite(row.started) && Number.isFinite(row.ended))]
+        .sort((a,b)=>b.ended-a.ended).slice(0,30);
+    }
+    save(patch,s);
     return status;
   }
   function receipt(id) {
@@ -226,8 +235,8 @@ function createReportStore(home) {
       return status;
     } catch { return conflicting; }
   }
-  function claim(s,id) {
-    close(s,id,unknown);
+  function claim(s,id,depotWindow) {
+    close(s,id,unknown,depotWindow);
     held.delete(id);
     sending.add(id);
   }

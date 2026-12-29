@@ -3,7 +3,7 @@ const {randomBytes,createHash}=require('node:crypto')
 const {parse}=require('./maa-state.cjs')
 const {spawn}=require('node:child_process')
 const {createReportStore,unknown,cancelled,unregistered,conflicting,waitingImage,readImage,closedImage,expiredImage,reportStatus}=require('./maa-report-store.cjs')
-const {summary,harvest,reconcileDepot,roundLoot,legacyRun}=require('./maa-records.cjs')
+const {summary,harvest,reconcileDepot,roundLoot,legacyRun,withinRound}=require('./maa-records.cjs')
 function program(file,args,stdin,timeout=12000,env={}){
  return new Promise((ok,fail)=>{
   const proc=spawn(file,args,{windowsHide:true,env:{...process.env,...env},stdio:['pipe','pipe','ignore']})
@@ -152,8 +152,23 @@ function service(layout,remote,deps={}){
    }
    return {auto:s.auto===true,recruitScan:s.recruitScan===true,hasKey:fs.existsSync(keyfile),last,busy}
  }
+ function reportView(){
+   let state
+   // Only constrain display and preview when the queue history is unavailable.
+   // A later notification can replace "last" while older runs are still visible.
+   function depotWindowFor(run){
+     try{state??=load()}catch{return}
+     const {pendingRounds=[],depotWindows}=state
+     const matches=row=>Number.isFinite(row?.started)&&Number.isFinite(row.ended)&&withinRound(run,row)
+     const pending=pendingRounds.filter(row=>row.daily&&matches(row))
+     if(pending.length===1)return pending[0]
+     if(!pending.length&&Array.isArray(depotWindows))
+       return depotWindows.find(row=>row?.logId===run.id&&matches(row))
+   }
+   return summary(layout,undefined,row=>reportStatus(row,receipt),depotWindowFor)
+ }
  const find=id=>{
-   const {runs}=summary(layout)
+   const {runs}=reportView()
    const record=runs.find(r=>r.id===id)
    if(record?.queueConflict)throw Error(conflicting)
    if(!record||record.state==='未确认')throw Error('尚无已结束的日常记录')
@@ -306,7 +321,8 @@ function service(layout,remote,deps={}){
             fresh.id!==prepared.id||fresh.pid!==prepared.pid||fresh.state!==prepared.state)))
          return store.holdConflict(row.id)
      }
-     store.claim(current,row.id)
+     const bounds=prepared?.depotStatus&&prepared.window
+     store.claim(current,row.id,bounds&&{logId:prepared.id,started:bounds.started,ended:bounds.ended})
      claimed=true
    }
    let result
@@ -508,7 +524,7 @@ function service(layout,remote,deps={}){
   revoke,
   async action({op,id,value}={}){
     if(op==='summary'){
-      const data=summary(layout,undefined,row=>reportStatus(row,receipt))
+      const data=reportView()
       try{
         const bark=prefs()
         const pendingIds=new Set(load().pendingRounds?.map(row=>row.id))
