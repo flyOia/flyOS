@@ -74,7 +74,7 @@ function mock(event,op,arg) {
       return null;
     }
     case "codexNotice":return {enabled:arg.enabled === true,sandbox:true};
-    case "mobileQuota":case "mobileCover":case "save":case "quotaInterval":case "quickItems": return;
+    case "open":case "mobileQuota":case "mobileCover":case "save":case "quotaInterval":case "quickItems": return;
     default:throw Error("Unexpected test action "+op);
   }
 }
@@ -147,6 +147,42 @@ async function check(){
     bar.scrollLeft=0;
     return rows;
   })()`);
+  // Exercise the browser's generated click, not just synthetic pointer events.
+  async function checkGestures(single){
+    const pointer=win.webContents.debugger;
+    pointer.attach("1.3");
+    try{
+      const contents=()=>evaluate(`[...document.querySelectorAll(".applist .link")].map(el=>el.dataset.holdId)`);
+      const order=await contents();
+      if(single)assert.equal(order.length,1);
+      const opens=()=>actions.filter(a=>a.op==="open").length;
+      const initial=opens();
+      const escape=async()=>{
+        for(const type of ["keyDown","keyUp"])
+          await pointer.sendCommand("Input.dispatchKeyEvent",{type,key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+      };
+      for(const action of single?["move","cancel-before","click"]:["move","cancel-before","cancel-after","click","sort","restore"]){
+        const [x,y,next]=await evaluate(`(()=>{
+          const boxes=[...document.querySelectorAll(".applist .rowbutton")].map(b=>b.getBoundingClientRect());
+          return [boxes[0].left+boxes[0].width/2,boxes[0].top+boxes[0].height/2,(boxes[1]||boxes[0]).right-4];
+        })()`);
+        const mouse=(type,position)=>pointer.sendCommand("Input.dispatchMouseEvent",{
+          type,x:position,y,button:"left",buttons:type==="mouseReleased"?0:1,clickCount:type==="mouseMoved"?0:1});
+        await mouse("mousePressed",x);
+        if(action==="cancel-before"){await escape();await delay(430);}
+        if(["cancel-after","sort","restore"].includes(action))await wait(element(".flyHeld"));
+        const dest=action==="move"?x+14:action==="click"||action==="cancel-before"?x:next;
+        await mouse("mouseMoved",dest);
+        if(action==="cancel-after")await escape();
+        if(action.startsWith("cancel"))assert.equal(await evaluate('!!document.querySelector(".flyHeld")'),false);
+        await mouse("mouseReleased",dest);
+        await delay(210);
+        assert.equal(opens(),initial+Number(["click","sort","restore"].includes(action)),action);
+        assert.deepEqual(await contents(),action==="sort"?[order[1],order[0],...order.slice(2)]:order,action);
+      }
+    }finally{pointer.detach();}
+  }
+  await checkGestures(false);
   const before=await homeLayout();
   const pending=path.join(directory,"agenda-pending.json");
   fs.writeFileSync(pending,"[");
@@ -596,6 +632,10 @@ async function check(){
     win.setContentSize(1360,900);
   }
   await click(".coverActions .primary");
+  boot.config.entries=boot.config.entries.slice(0,1);
+  await win.loadFile(path.join(built,"index.html"));
+  await wait(element(".applist .link"));
+  await checkGestures(true);
   assert.equal(errors.length,0,errors.join("\n"));
   console.log("Desktop plugin, mobile, activity and theme checks passed");
   if(process.argv.includes("--capture"))console.log("Temporary captures",directory);
