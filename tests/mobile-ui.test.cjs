@@ -207,3 +207,69 @@ test("send credentials only to the same origin and require a matching action rec
   result = { ok: false, error: "未确认成功" };
   await assert.rejects(api("action", payload), /未确认成功/);
 });
+
+function coverView(t){
+  const {renderCover}=require("../packages/flyos-mobile/ui/app.js");
+  const requests=[],streams=[];
+  const a="/api/cover/11111111-1111-1111-1111-111111111111.webp";
+  const b=a.replaceAll("1","2");
+  let url=null;
+  const image={
+    hidden:true,complete:true,naturalWidth:0,
+    getAttribute:()=>url,
+    removeAttribute(){url=null;this.complete=true;this.naturalWidth=0},
+    set src(value){requests.push(value);url=value;this.complete=false;this.naturalWidth=0},
+    finish(ok){this.complete=true;this.naturalWidth=ok?640:0;this[ok?"onload":"onerror"]?.()}
+  };
+  const fallback={hidden:false,toggleAttribute(key,hidden){assert.equal(key,"hidden");this.hidden=hidden}};
+  let snapshot={cover:a};
+  const client=createClient({
+    render(next,{connected}={}){renderCover(image,fallback,"home",next.cover,connected)},
+    status(){},signedOut(){renderCover(image,fallback,"out")}
+  },async endpoint=>{assert.equal(endpoint,"state");return snapshot},()=>{
+    const stream=new EventEmitter();
+    stream.addEventListener=stream.on;
+    stream.close=()=>{};
+    streams.push(stream);
+    return stream;
+  });
+  t.after(()=>client.end());
+  return {a,b,client,image,fallback,requests,
+    update(cover){snapshot={cover};streams.at(-1).emit("state",{data:JSON.stringify(snapshot)})},
+    navigate:tab=>renderCover(image,fallback,tab,snapshot.cover)};
+}
+test("手机头图首次失败后重连补载同一版本，连续状态推送和已加载图片不重复取图",async t=>{
+  const {client,a,image,fallback,requests,update}=coverView(t);
+  await client.connect();
+  image.finish(false);
+  assert.ok(image.hidden&&!fallback.hidden);
+  for(let n=0;n<10;n++)update(a);
+  assert.deepEqual(requests,[a]);
+  client.offline();await client.resume();
+  assert.deepEqual(requests,[a,a]);
+  update(a);image.finish(true);
+  assert.ok(!image.hidden&&fallback.hidden);
+  await client.resume();update(a);
+  assert.deepEqual(requests,[a,a]);
+});
+test("手机头图换版、离开首页和撤权后，旧图片回调不能恢复显示",async t=>{
+  const {a,b,client,image,fallback,requests,update,navigate}=coverView(t);
+  await client.connect();
+  const old=image.onload;
+  update(b);image.finish(false);old();
+  assert.ok(image.hidden&&!fallback.hidden);
+  await client.resume();image.finish(true);
+  const completed=image.onload;
+  navigate("device");completed();
+  assert.ok(image.hidden&&fallback.hidden);
+  navigate("home");image.finish(true);
+  update(null);completed();
+  assert.ok(image.hidden&&!fallback.hidden);
+  update("https://example.invalid/private.webp");
+  assert.deepEqual(requests,[a,b,b,b]);
+  update(a);
+  const pending=image.onload;
+  client.end();pending();
+  assert.equal(image.getAttribute("src"),null);
+  assert.ok(image.hidden);
+});
