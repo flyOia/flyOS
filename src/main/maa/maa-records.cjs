@@ -113,15 +113,21 @@ function records(text,now=new Date()){
 // receipt even after it leaves the page or the last MiB of the log. Stream
 // one stable file snapshot and keep only structured evidence, not log text.
 const recoveryCache=new WeakMap()
-function* dailyLines(fd,size){
+function* dailyBlocks(fd,size){
  const buf=Buffer.alloc(128*1024)
- const decoder=new (require("node:string_decoder").StringDecoder)("utf8")
- let prefix=""
  for(let at=0;at<size;){
    const n=fs.readSync(fd,buf,0,Math.min(size-at,buf.length),at)
    if(!n)throw Error("日常日志读取中断")
    at+=n
-   const lines=(prefix+decoder.write(buf.subarray(0,n))).split(/\r?\n/)
+   yield buf.subarray(0,n)
+ }
+}
+function* dailyLines(blocks,hash){
+ const decoder=new (require("node:string_decoder").StringDecoder)("utf8")
+ let prefix=""
+ for(const block of blocks){
+   hash.update(block)
+   const lines=(prefix+decoder.write(block)).split(/\r?\n/)
    prefix=lines.pop()
    if(prefix.length>1024*1024)throw Error("日常日志行过长")
    yield* lines
@@ -132,18 +138,35 @@ function* dailyLines(fd,size){
 function recoveryRuns(layout){
  const file=path.join(layout.logs,"maa","daily.log")
  const now=new Date()
- const signature=st=>[st.dev,st.ino,st.size,st.mtimeNs,st.ctimeNs,now.toDateString()].join("/")
+ const signature=st=>[st.dev,st.ino,st.nlink,st.size,st.mtimeNs,st.ctimeNs,now.toDateString()].join("/")
  let fd
  try{
    const st=fs.lstatSync(file,{bigint:true,throwIfNoEntry:false})
    if(!st||!st.isFile()||st.nlink!==1n)return []
-   const key=signature(st),prior=recoveryCache.get(layout)
-   if(prior?.key===key)return prior.rows
+   const key=signature(st),prior=recoveryCache.get(layout),size=Number(st.size)
    fd=fs.openSync(file,"r")
-   if(signature(fs.fstatSync(fd,{bigint:true}))!==key)throw Error("日常日志已变化")
-   const rows=parseRuns(dailyLines(fd,Number(st.size)),now,false)
-   if(signature(fs.lstatSync(file,{bigint:true}))!==key)throw Error("日常日志已变化")
-   recoveryCache.set(layout,{key,rows})
+   const verify=()=>{
+     if(signature(fs.fstatSync(fd,{bigint:true}))!==key||
+        signature(fs.lstatSync(file,{bigint:true}))!==key)throw Error("日常日志已变化")
+   }
+   verify()
+   // Equal-length replacements can share timestamps on Windows. Reuse
+   // parsed evidence only after reading the bytes from this open file.
+   const hash=()=>require("node:crypto").createHash("sha256")
+   let observed
+   if(prior?.key===key){
+     const current=hash()
+     for(const block of dailyBlocks(fd,size))current.update(block)
+     verify()
+     observed=current.digest("hex")
+     if(observed===prior.digest)return prior.rows
+   }
+   const parsed=hash()
+   const rows=parseRuns(dailyLines(dailyBlocks(fd,size),parsed),now,false)
+   verify()
+   const digest=parsed.digest("hex")
+   if(observed&&digest!==observed)throw Error("日常日志已变化")
+   recoveryCache.set(layout,{key,digest,rows})
    return rows
  }finally{if(fd!==undefined)fs.closeSync(fd)}
 }
