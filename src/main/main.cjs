@@ -1197,6 +1197,7 @@ async function action(op, arg) {
   }
 }
 function createDeveloper(){
+  const waitsForMaa=id=>["maa","flyos-mobile","charger-monitor"].includes(id);
   let verifying="",checkedMaa,priorMobileMismatch=false;
   function resumeMaa(prepared){
     // Publish the validated instance. A failed preflight keeps the original.
@@ -1238,9 +1239,9 @@ function createDeveloper(){
       // During synchronous startup recovery we just read the whole map.
       return !!(permits(allowed)&&(setupDeferred||permits(approvalFile.read(fs,permissions))));
     },
+    queueWritePaused:id=>waitsForMaa(id)&&maaQueue?.writePaused(),
     busy:id=>authorizing.has(id)||tasks.stopping(id)||pending.has(id)||
-      (id==="maa"&&maaReports?.isBusy?.())||
-      (["maa","flyos-mobile","charger-monitor"].includes(id)&&maaQueue?.busy()),
+      (id==="maa"&&maaReports?.isBusy?.())||(waitsForMaa(id)&&maaQueue?.busy()),
     async confirm({id,from,to,digest,active,entry,launch,rollback,nativeDigest,priorNativeDigest,priorDigest}){
       if(id==="flyos-mobile"){
         const source=plugins.read(fixtures.sources(id));
