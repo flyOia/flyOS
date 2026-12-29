@@ -9,6 +9,23 @@ const registered = "等待战报回执";
 const unknown = "战报未确认送达";
 const cancelled = "未自动推送";
 const unregistered = "战报登记失败，等待重试";
+const waitingImage = "Bark 已接收 · 等待取图";
+const readImage = "图片已被读取";
+const closedImage = "Bark 已接收 · 取图链接已关闭";
+const expiredImage = "取图链接已过期 · 未检测到下载";
+const finalImage = status => status === readImage || status === closedImage || status === expiredImage;
+
+// History can lag a delivery while the queue is executing a later round.
+// Never downgrade an accepted message to an ambiguous claim.
+function reportStatus({id,report},receipt) {
+  if (!report || ["等待授权后发送","战报准备失败，等待重试",unregistered,unknown,staged,registered].includes(report))
+    return receipt?.(id) || report;
+  if (report===waitingImage || report===closedImage || report===expiredImage) {
+    const newer=receipt?.(id);
+    if (newer===readImage || (report===waitingImage && finalImage(newer))) return newer;
+  }
+  return report;
+}
 
 // Retry only a local read-modify-write. The callback must never deliver a
 // message, run a task or call an external service.
@@ -126,9 +143,9 @@ function createReportStore(home) {
   }
   // Only repair an existing claim. A queue receipt cannot authorize a send.
   function restoreReceipt(id,status) {
-    if (!sending.has(id) && results.get(id) === unknown &&
-        typeof status === "string" && /^(Bark 已接收|已发纯文字|图片已被读取)/.test(status))
-      completed.set(id,status);
+    const prior=receipt(id);
+    if ((prior===unknown && typeof status==="string" && (/^(Bark 已接收|已发纯文字)/.test(status)||finalImage(status))) ||
+        (prior===waitingImage && finalImage(status))) completed.set(id,status);
   }
   function restore(row,ticket) {
     // A queue receipt can outlive a failed registration. Restore only the
@@ -174,15 +191,27 @@ function createReportStore(home) {
     completed.set(id,status);
     try {
       await retryStorage(()=>{
+        // A late image receipt can supersede a POST receipt during backoff.
+        if (completed.get(id)!==status) return;
         const s=load();
         if (!s.roundIds?.includes(id)) throw Error("战报去重记录已变化");
-        save({roundResults:outcomes(s,id,status)},s);
+        // A delayed download updates an existing round in place. It must
+        // not displace the newest POST or reorder the bounded history.
+        const prior=results.get(id);
+        if (finalImage(prior) && prior!==status) return;
+        const patch={roundResults:finalImage(status)&&prior===waitingImage
+          ? s.roundResults.map(pair=>pair[0]===id?[id,status]:pair)
+          : outcomes(s,id,status)};
+        if (finalImage(status) && s.last?.roundId===id && s.last.status===waitingImage)
+          patch.last={...s.last,status};
+        save(patch,s);
       });
-      completed.delete(id);
+      if (completed.get(id)===status) completed.delete(id);
     } catch { /* Keep the final receipt in memory. Never call POST again. */ }
-    return status;
+    return receipt(id) ?? status;
   }
   return {load,save,capture,eligible,retireExpiredDaily,setAutomatic,register,restore,restoreReceipt,flush,close,claim,finish,receipt};
 }
 
-module.exports={createReportStore,unknown,cancelled,unregistered,staged,registered};
+module.exports={createReportStore,unknown,cancelled,unregistered,staged,registered,
+  waitingImage,readImage,closedImage,expiredImage,reportStatus};
