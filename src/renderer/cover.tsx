@@ -54,7 +54,7 @@ export function useCover(now: Date, running:boolean, mobileEnabled:boolean){
     let active=true;
     async function update(){
       try{
-        const src=shared?await mobileCrop(shared):null;
+        const src=shared?await mobileCrop(shared,()=>active):null;
         if(!active)return;
         await (window as any).fly.call("mobileCover",src);
         if(active)warn("");
@@ -78,22 +78,45 @@ function geometry(pic:Cover,aspect:number){
 }
 function forPhone(pic:Cover):Cover{return {...pic,...(pic.fullMobile?center:pic.mobile||center)};}
 function phoneRatio(pic:Cover){return pic.fullMobile?pic.aspect:2.5;}
-async function mobileCrop(pic:Cover) {
+function webp(canvas:HTMLCanvasElement,quality:number):Promise<Blob>{
+  return new Promise((resolve,reject)=>{
+    canvas.toBlob(blob=>blob?.type==="image/webp"?resolve(blob):reject(Error("图片编码失败")),"image/webp",quality);
+  });
+}
+function dataURL(blob:Blob):Promise<string>{
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve(reader.result as string);
+    reader.onerror=()=>reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+async function mobileCrop(pic:Cover,active:()=>boolean) {
   const image=new Image();
   image.src=pic.src;
   await image.decode();
   const canvas=document.createElement("canvas");
   const ratio=phoneRatio(pic);
   const longest=pic.fullMobile?1200:1000;
-  canvas.width=Math.max(1,Math.round(longest*Math.min(1,ratio)));
-  canvas.height=Math.max(1,Math.round(longest/Math.max(1,ratio)));
   const ctx=canvas.getContext("2d")!;
   const g=geometry(forPhone(pic),ratio);
-  ctx.imageSmoothingQuality="high";
-  ctx.drawImage(image,g.left*canvas.width,g.top*canvas.height,g.w*canvas.width,g.h*canvas.height);
-  for(const quality of [.88,.72,.55,.38]){
-    const src=canvas.toDataURL("image/webp",quality);
-    if(src.startsWith("data:image/webp;base64,")&&src.length<400*1024)return src;
+  // Alpha can exceed the byte budget even at low quality. Always redraw
+  // the same phone framing from the source, never from a previous resize.
+  for(const scale of [1,.8,.65,.5,.35]){
+    if(!active())return null;
+    canvas.width=Math.max(1,Math.round(longest*scale*Math.min(1,ratio)));
+    canvas.height=Math.max(1,Math.round(longest*scale/Math.max(1,ratio)));
+    ctx.imageSmoothingQuality="high";
+    ctx.drawImage(image,g.left*canvas.width,g.top*canvas.height,g.w*canvas.width,g.h*canvas.height);
+    const qualities=scale===1?[.88,.72,.55,.38]:[.72];
+    for(const quality of qualities){
+      const blob=await webp(canvas,quality);
+      if(!active())return null;
+      // mobile.cjs limits the WebP bytes and the encoded IPC string separately.
+      if(blob.size>400*1024)continue;
+      const src=await dataURL(blob);
+      if(src.length<=550000)return src;
+    }
   }
   throw Error("图片过大");
 }
@@ -143,8 +166,7 @@ async function decode(file:File):Promise<Cover>{
     const ctx=canvas.getContext("2d")!;
     ctx.imageSmoothingQuality="high";
     ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
-    const src=canvas.toDataURL("image/webp",.95);
-    if(src==="data:,")throw Error();
+    const src=await dataURL(await webp(canvas,.95));
     return {...center,src,aspect:canvas.width/canvas.height,fullMobile:true};
   }finally{bitmap.close()}
 }
