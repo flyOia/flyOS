@@ -217,6 +217,32 @@ for(const [start,end,ms,inside,missingHistory] of [
   });
 }
 
+for(const reverse of [false,true]){
+  test("队列历史缺失时连续补发仍各自保留仓库范围，后续通知不改变归属 · "+(reverse?"倒序":"顺序"),async t=>{
+    const h=setup(t),first=scanRound(h),second={...first,id:"second",started:h.start+5350,ended:h.start+10150};
+    fs.appendFileSync(h.daily,"\n"+h.lines.map((s,i)=>h.day.slice(5)+" 12:00:"+String(i+5).padStart(2,"0")+" "+s).join("\n"));
+    fs.unlinkSync(h.scan);
+    write(path.join(h.layout.plugins,"maa/app/debug/asst.log"),depotCallback(h,"05.720",99));
+    const pending=h.open();
+    for(const row of reverse?[second,first]:[first,second])await pending.round(row,false);
+    fs.unlinkSync(h.history);
+    const next=h.open();
+    await next.resume();
+    const check=async()=>{
+      const {runs}=await h.open().action({op:"summary"});
+      assert.deepEqual(runs.map(r=>r.depotStatus),["已入库","当天已有更新记录"]);
+      assert.equal(JSON.parse(fs.readFileSync(h.depot))[h.day].at,h.start+5720);
+    };
+    await check();
+    await next.round({id:"unrelated",title:"自选",status:"成功",source:"电脑",started:h.start+10500,ended:h.start+11500},true);
+    await h.open().resume();
+    await check();
+    assert.equal(h.posts.length,3);
+    assert.equal(h.renders.length,2);
+    next.revoke();
+  });
+}
+
 test("旧版独立日常无队列时间时保留日志末秒容差",async t=>{
   const h=setup(t);
   h.lines.push("执行结果 · "+h.start/1000+" · 已完成");h.save();h.advance(7000);

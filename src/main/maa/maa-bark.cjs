@@ -156,15 +156,16 @@ function service(layout,remote,deps={}){
  }
  function reportView(){
    let state
-   // A queue row may no longer be readable when viewing a pending report
-   // or its last receipt. Use these bounds only for the display and preview.
+   // Only constrain display and preview when the queue history is unavailable.
+   // A later notification can replace "last" while older runs are still visible.
    function depotWindowFor(run){
      try{state??=load()}catch{return}
-     const {pendingRounds=[],last}=state
+     const {pendingRounds=[],depotWindows}=state
      const matches=row=>Number.isFinite(row?.started)&&Number.isFinite(row.ended)&&withinRound(run,row)
      const pending=pendingRounds.filter(row=>row.daily&&matches(row))
      if(pending.length===1)return pending[0]
-     if(!pending.length&&last?.roundId&&last.id===run.id&&matches(last.depotWindow))return last.depotWindow
+     if(!pending.length&&Array.isArray(depotWindows))
+       return depotWindows.find(row=>row?.logId===run.id&&matches(row))
    }
    return summary(layout,undefined,row=>reportStatus(row,receipt),depotWindowFor)
  }
@@ -203,7 +204,6 @@ function service(layout,remote,deps={}){
    let key
    try{key=await (deps.key||readKey)(keyfile)}catch{throw Error("未能读取本机 Bark 密钥")}
    const title=screen?'明日方舟 · 模拟器截图':'明日方舟 · '+r.day.slice(5)+' 日常'+r.state
-   if(arg.roundId&&r?.depotStatus&&r.window)entry.depotWindow=r.window
    const loot=screen?null:r.loot
    const earned=screen?'':loot.items.map(t=>t.name+' ×'+t.qty.toLocaleString('en-US')).join('、')
    const net=loot?.depot?.items.map(t=>t.name+' +'+t.qty.toLocaleString('en-US')).join('、')
@@ -325,7 +325,8 @@ function service(layout,remote,deps={}){
             fresh.id!==prepared.id||fresh.pid!==prepared.pid||fresh.state!==prepared.state)))
          return store.holdConflict(row.id)
      }
-     store.claim(current,row.id)
+     const bounds=prepared?.depotStatus&&prepared.window
+     store.claim(current,row.id,bounds&&{logId:prepared.id,started:bounds.started,ended:bounds.ended})
      claimed=true
    }
    let status
