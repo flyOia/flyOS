@@ -412,6 +412,13 @@ async function check(){
   assert.equal(await evaluate("document.querySelector('.devGrid details pre').textContent"),original);
   await click(".devGrid section .devLine button");
   assert.equal(actions.findLast(a=>a.op==="copyText").arg,context);
+  // A live list update must also reach the copyable handoff, without
+  // resetting the task field or reloading an unchanged preview.
+  Object.assign(row,{health:"数据过期",diagnostic:"MAA · 模拟数据过期"});
+  await wait("document.querySelector('.devGrid section>pre').textContent.includes('模拟数据过期')");
+  assert.equal(await evaluate("document.querySelector('.devGrid textarea').value"),"核对排队任务");
+  await click(".devGrid section .devLine button");
+  assert.match(actions.findLast(a=>a.op==="copyText").arg,/核对排队任务[\s\S]*模拟数据过期/);
   handoff=undefined;
   await named("小组件首页");await delay(100);
   const railPositions=()=>evaluate(`Array.from(document.querySelectorAll(".rail button"),b=>{

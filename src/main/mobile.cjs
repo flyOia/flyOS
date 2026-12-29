@@ -88,7 +88,7 @@ function mobileBridge({ home, sampleFor, resample, handlers, business }) {
     if (!service) return { error: issue || "手机看板未启用" };
     const status = command({ op: "status" });
     return {
-      label: "已配对设备", value: status.devices.length, unit: "台",
+      label: "已配对设备", value: status.devices.length, unit: "台", serviceFailed: !!status.error,
       note: status.error || (status.running ? "手机看板运行中" : "在插件管理中配置手机配对"),
     };
   }

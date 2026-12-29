@@ -6,6 +6,32 @@ const {readMobile,projectData} = require("../../../packages/flyos-mobile/service
 const {validate,createVersions,slug} = require("./versions.cjs");
 const fixtures = require("./fixtures.cjs");
 const {sampleError}=require("../plugins.cjs");
+const {projection}=require("../business.cjs");
+
+// Only fixed labels can enter the diagnostic export.
+function sampleStatus(id,sample) {
+  const widgets=sample?.data?.widgets;
+  if(id==="charger-monitor"){
+    const site=widgets?.availability;
+    if(site?.stateUnavailable)return ["插件异常","排队状态暂不可读"];
+    if(site?.loginRequired)return ["授权失效","站点登录失效"];
+    if(site?.failed)return ["插件异常","站点刷新失败"];
+  }
+  if(id==="homework"){
+    const board=widgets?.board;
+    if(sample?.missingSnapshot||board?.snapshotMissing||(!Array.isArray(board?.rows)&&typeof board?.message==="string"))
+      return [sample?.lastSuccess?"数据过期":"等待采样","未读取到作业快照"];
+    if(board?.stale)return ["数据过期","作业同步已过期"];
+  }
+  if(id==="dorm-ddns"){
+    const {sync}=projection(id,sample?.data||{});
+    if(sync==="数据过期")return ["数据过期","域名记录已过期"];
+    if(sync==="请检查同步")return ["插件异常","请检查根域名同步"];
+    if(widgets?.subdomains?.last_error)return ["插件异常","子域名检查失败"];
+  }
+  if(id==="flyos-mobile"&&sample?.data?.serviceFailed)
+    return ["插件异常","手机服务启动失败，请检查端口和配置"];
+}
 
 function health({id,active,authorized,invalid,sample,interval,offline,failed,pending},now=Date.now()) {
   if (offline) return "电脑离线";
@@ -13,6 +39,8 @@ function health({id,active,authorized,invalid,sample,interval,offline,failed,pen
   if (invalid || (!active && authorized)) return "授权失效";
   if (!active) return "未启用";
   if (failed || sampleError(id,sample?.data) || sample?.refreshFailed) return "插件异常";
+  const state=sampleStatus(id,sample);
+  if(state)return state[0];
   if (!sample?.time) return "等待采样";
   if (now-sample.time > Math.max(15,interval*2)*1000) return "数据过期";
   return "正常";
@@ -68,7 +96,7 @@ function createCenter(options) {
   const {layout,root,registry,enabled,approved,memory,business,audit,interval,failures}=options;
   const versions=createVersions(options);
   const revision=new Map(),pages=new Map(),watches=[];
-  let watched=false;
+  let watched=false, previewSample;
   const row=a=>{
     const nativeMismatch=!!options.nativeMismatch?.(a);
     const sample=memory(a.id), active=!!enabled(a)&&!nativeMismatch;
@@ -76,8 +104,10 @@ function createCenter(options) {
     const period=interval(a)||60;
     const status=options.approvalIssue?.()?"授权暂不可读":health({id:a.id,active,pending:a.runtimePending||options.synchronizing?.(a.id),authorized:approved(a.id),invalid:a.invalid,sample,
       offline:options.online?.()===false,interval:period,failed:!!error});
-    return {id:a.id,name:a.name,version:a.version,active,nativeMismatch,health:nativeMismatch?"需更新插件":status,error:classify(error),
+    const info={id:a.id,name:a.name,version:a.version,active,nativeMismatch,health:nativeMismatch?"需更新插件":status,
+      error:classify(error)||(active&&sampleStatus(a.id,sample)?.[1])||"",
       ms:sample?.ms,time:a.id==="flclash"&&error?sample?.lastSuccess?.time:sample?.time,interval:period,revision:revision.get(a.id),digest:a.digest};
+    return {...info,diagnostic:diagnosis(info)};
   };
   function watch(){
     if(!layout.sandbox||watched)return;
@@ -86,9 +116,17 @@ function createCenter(options) {
       if(!fs.existsSync(dir))return;
       const watcher=fs.watch(dir,{recursive:true},(_,file)=>{
         if(!file)return;
-        const id=source||String(file).split(path.sep)[0];
-        if(!registry()[id])return;
         const entry=String(file).replaceAll("\\","/");
+        const id=source||entry.split("/")[0],installed=registry();
+        if(/^flyos-mobile\/ui\/card\.(css|js)$/.test(entry)){
+          for(const plugin of Object.values(installed)){
+            // Match inspect() even before the first mobile manifest is installed.
+            const dir=fixtures.sources(plugin.id)||plugin.dir;
+            if(!dir||!fs.existsSync(path.join(dir,"mobile","manifest.json")))continue;
+            revision.set(plugin.id,{number:(revision.get(plugin.id)?.number||0)+1,hint:"共享手机组件已刷新"});
+          }
+        }
+        if(!installed[id])return;
         const ui=/\.(css|html|png|webp|jpeg|jpg)$|\/mobile\/public\/.*\.js$/i.test(entry);
         const old=revision.get(id);
         revision.set(id,{number:(old?.number||0)+1,
@@ -102,26 +140,35 @@ function createCenter(options) {
     attach(fixtures.sources("hello"),"hello");
   }
   function preview(a, mobile, key) {
+    const prior=layout.sandbox?[...pages]:[];
     pages.clear();
-    const route=html=>{
+    const route=(slot,html)=>{
       if(!html)return null;
-      const token=randomUUID();
-      pages.set(token,html);
+      // Keep an unchanged iframe mounted when the opposite pane refreshes.
+      const same=prior.find(([,v])=>v.id===a.id&&v.slot===slot&&
+        (v.html===html || (Buffer.isBuffer(html)&&Buffer.isBuffer(v.html)&&html.equals(v.html))));
+      const token=same?.[0]||randomUUID();
+      pages.set(token,{id:a.id,slot,html});
       return "fly-widget://preview/"+token;
     };
-    const data=fixtures.sample(a.id,a.provider?.type==="static"?a.provider.data:{});
-    if(a.id==="charger-monitor") data.widgets={availability:require("../charger.cjs").demoStations()};
+    // Hot reload must not advance the simulated clock in the other pane.
+    if(!layout.sandbox||previewSample?.id!==a.id)previewSample={id:a.id,at:Date.now()};
+    const data=fixtures.sample(a.id,a.provider?.type==="static"?a.provider.data:{},previewSample.at);
+    if(a.id==="charger-monitor"){
+      previewSample.stations??=require("../charger.cjs").demoStations();
+      data.widgets={availability:previewSample.stations};
+    }
     const simulated=business.preview(a.id,data);
     const selected=a.widgets.find(w=>w.key===key)||
       a.widgets.find(w=>w.template!=="icon"&&w.template!=="html")||a.widgets[0];
     return {
-      widget:{...selected,html:route(selected.html)},data,
-      mobile:mobile?{widget:route(mobile.files.get(mobile.widget)),page:route(mobile.files.get(mobile.page)),
+      widget:{...selected,html:route("desktop:"+selected.key,selected.html)},data,
+      mobile:mobile?{widget:route("widget",mobile.files.get(mobile.widget)),page:route("page",mobile.files.get(mobile.page)),
         data:projectData(mobile.fields,simulated)}:null
     };
   }
   function inspect(a, key){
-    const r=row(a), result={...r,diagnostic:diagnosis(r),...summarizeHandoff(a.id,handoff(a.id)),
+    const r=row(a), result={...r,...summarizeHandoff(a.id,handoff(a.id)),
       history:a.id==="maa"?audit.history():[],versions:versions.list(a.id)};
     const latest=memory(a.id);
     if(r.active&&latest?.data&&!sampleError(a.id,latest.data)){
@@ -140,13 +187,16 @@ function createCenter(options) {
     try{
       const plugin=validate(dir,a.id,source?undefined:a.maaPolicy),mobile=readMobile(plugin);
       if(a.id==="charger-monitor")plugin.widgets.push({key:"availability",name:"充电站空位",template:"list",size:"4x2"});
-      const entry=plugin.provider?.entry||plugin.provider?.type||"static";
+      const entry=a.id==="flyos-mobile"?"宿主 · services/server.cjs":
+        a.id==="charger-monitor"?"宿主 · app/host.py":plugin.provider?.entry||plugin.provider?.type||"static";
       const manifest={id:a.id,version:plugin.version,dataVersion:plugin.dataVersion,
         entry,launch:plugin.launch?.type,refresh:plugin.refreshEntry,
         actions:mobile?.actions||[],fields:mobile?.fields||[],
         widgets:plugin.widgets.map(w=>({name:w.name,key:w.key,template:w.template})),
         files:plugin.all.slice(0,400),fileCount:plugin.all.length,
-        permissions:[plugin.provider?.type==="python"?"执行本地 Python":plugin.provider?.type==="http"?"读取回环 HTTP":"本地静态数据",
+        permissions:[a.id==="flyos-mobile"?"宿主手机服务 · 监听回环端口":
+          a.id==="charger-monitor"?"宿主充电站服务 · 执行本地 Python":
+          plugin.provider?.type==="python"?"执行本地 Python":plugin.provider?.type==="http"?"读取回环 HTTP":"本地静态数据",
           plugin.launch&&"启动应用",plugin.refreshEntry&&"手动刷新",mobile&&"手机共享"].filter(Boolean)};
       result.manifest=manifest;
       result.sourceDigest=plugin.digest;
@@ -189,7 +239,7 @@ function createCenter(options) {
     throw Error("未知开发操作");
   }
   return {command,get updating(){return versions.updating},synchronizing:options.synchronizing,
-    authorizationChanged:versions.authorizationChanged,html:key=>pages.get(key),
+    authorizationChanged:versions.authorizationChanged,html:key=>pages.get(key)?.html,
     recover(){if(options.canRecover?.()!==false)return versions.recover()},
     close(){versions.close();for(const w of watches)w.close();pages.clear()}};
 }
