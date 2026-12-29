@@ -1,69 +1,142 @@
-// Phone layout and connection checks using synthetic images and an isolated session.
-const {app,BrowserWindow}=require("electron");
+// After npm run build, run electron tests/mobile-cover-ui.cjs. Both windows
+// are hidden. Use the real renderer and cover validator, with no live service.
+const {app,BrowserWindow,ipcMain}=require("electron");
 const fs=require("node:fs"),os=require("node:os"),path=require("node:path");
 const assert=require("node:assert/strict");
+const {randomUUID}=require("node:crypto");
+const {setTimeout:delay}=require("node:timers/promises");
+for(const key of Object.keys(process.env))if(key.startsWith("FLYOS_"))delete process.env[key];
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),"flyos-phone-layout-"));
 for(const key of ["userData","sessionData","logs"])app.setPath(key,dir);
 app.once("quit",()=>fs.rmSync(dir,{recursive:true,force:true}));
+
+async function until(check,label){
+  for(let i=0;i<200;i++){
+    if(await check())return;
+    await delay(50);
+  }
+  throw Error("等待头图状态超时 "+label);
+}
+
+// Runs inside the desktop. A fixed seed makes both the detail and the
+// incompressible alpha channel reproducible without storing any fixtures.
+async function dropImage(w,h,alpha){
+  const canvas=document.createElement("canvas");
+  canvas.width=w;canvas.height=h;
+  const ctx=canvas.getContext("2d"),pixels=ctx.createImageData(w,h);
+  const data=new Uint32Array(pixels.data.buffer);
+  let n=123456789;
+  for(let i=0;i<data.length;i++){
+    n^=n<<13;n^=n>>>17;n^=n<<5;
+    data[i]=alpha?n:n|0xff000000;
+  }
+  ctx.putImageData(pixels,0,0);
+  function mark(x,y,width,height,colors){
+    for(const [u,v] of [[.03,.03],[.97,.03],[.03,.97],[.97,.97]]){
+      ctx.fillStyle=colors.shift();
+      ctx.fillRect(x+(u-.02)*width,y+(v-.02)*height,.04*width,.04*height);
+    }
+    if(alpha)ctx.clearRect(x+.48*width,y+.48*height,.04*width,.04*height);
+  }
+  mark(0,0,w,h,["red","lime","blue","yellow"]);
+  // At 150% zoom and 60% on both axes, this is the selected 5:2 region.
+  if(alpha)mark(240,768,800,320,["yellow","blue","lime","red"]);
+  const blob=await new Promise(done=>canvas.toBlob(done));
+  const transfer=new DataTransfer();
+  transfer.items.add(new File([blob],"sample.png",{type:"image/png"}));
+  document.querySelector(".coverEditor").dispatchEvent(new DragEvent("drop",{
+    bubbles:true,cancelable:true,dataTransfer:transfer
+  }));
+}
+
+async function desktopCovers(){
+  const bridge=require("../src/main/mobile.cjs").mobileBridge({home:dir});
+  const win=new BrowserWindow({show:false,webPreferences:{sandbox:true,backgroundThrottling:false,
+    partition:"desktop",preload:path.resolve(__dirname,"../src/main/preload.cjs")}});
+  win.webContents.session.webRequest.onBeforeRequest({urls:["https://*/*","http://*/*"]},(_,cb)=>cb({cancel:true}));
+  const updates=[];
+  ipcMain.handle("fly",(event,op,arg)=>{
+    assert.equal(event.sender,win.webContents);
+    if(op==="init")return {plugins:[{id:"flyos-mobile",name:"flyOS Mobile",active:true,widgets:[]}],samples:{},tasks:[],errors:[]};
+    if(op==="activity")return [];
+    if(op==="stats")return {cpu:[0,0],free:1,ram:2};
+    if(op==="mobile")return {running:true,origin:"https://flyos.invalid",port:27880,devices:[],issues:[],plugins:[]};
+    if(op==="mobileCover"){bridge.cover(arg);updates.push(arg)}
+  });
+  const page=code=>win.webContents.executeJavaScript(code);
+  const element=css=>"document.querySelector("+JSON.stringify(css)+")";
+  const ready=css=>until(()=>page("!!"+element(css)),css);
+  const click=async css=>{await ready(css);await page(element(css)+".click()")};
+  const share=".mobileSettings>section>.mobileCheck input:not(:disabled)";
+  const edit=".mobileSettings>section:has(>.mobileCheck)>button:not(:disabled)";
+  const save=".coverActions .primary:not(:disabled)";
+  async function upload(...args){
+    await click(edit);await ready(".coverEditor");
+    await page("("+dropImage.toString()+")(..."+JSON.stringify(args)+")");
+    await ready(".coverWindow img");
+    await ready(save);
+  }
+  async function receive(action){
+    updates.length=0;
+    await action();
+    await until(()=>updates.length,"mobileCover");
+    const [src]=updates;
+    assert.ok(src?.startsWith("data:image/webp;base64,"),"桌面导出失败，手机将回退默认图");
+    const bytes=Buffer.from(src.split(",")[1],"base64");
+    assert.ok(src.length<=550000&&bytes.length<=400*1024);
+    return bytes;
+  }
+  const load=()=>win.loadFile(path.resolve(__dirname,"../dist/index.html"));
+  try{
+    await load();
+    await click('[aria-label="插件管理"]');
+    await click('[aria-label="设置 flyOS Mobile"]');
+    await upload(1200,750,false);
+    await click(save);
+    await until(()=>page("!document.querySelector('.coverEditor')"),"保存未共享的插画");
+    assert.ok(updates.every(value=>value===null));
+    const landscape=await receive(()=>click(share));
+    assert.ok(updates[0].length>400*1024,"合规的 WebP 转为 Base64 后可超过 400 KiB");
+    await upload(1200,1600,true);
+    const portrait=await receive(()=>click(save));
+    await click(edit);
+    await click(".coverEditor .mobileCheck input");
+    for(let i=0;i<5;i++)await click('.coverScale [aria-label="放大"]');
+    for(const key of ["ArrowRight","ArrowDown"]){
+      await page(`document.querySelector(".coverStage").dispatchEvent(new KeyboardEvent("keydown",{
+        bubbles:true,shiftKey:true,key:"${key}"
+      }))`);
+    }
+    const manual=await receive(()=>click(save));
+    // Older records lack fullMobile. Reloading must not expand the shared area.
+    await page(`new Promise((resolve,reject)=>{
+      const open=indexedDB.open("flyOS.appearance");
+      open.onsuccess=()=>{
+        const db=open.result,tx=db.transaction("covers","readwrite");
+        const store=tx.objectStore("covers"),read=store.get("home");
+        read.onsuccess=()=>{const pic=read.result;delete pic.fullMobile;store.put(pic,"home")};
+        tx.oncomplete=()=>{db.close();resolve()};
+        tx.onabort=()=>reject(tx.error);
+      };
+    })`);
+    assert.ok(manual.equals(await receive(load)),"旧取景应继续同步同一范围");
+    return [{ratio:1.6,bytes:landscape},{ratio:.75,bytes:portrait},{ratio:2.5,bytes:manual}];
+  }finally{
+    ipcMain.removeHandler("fly");
+    win.destroy();
+  }
+}
+
 app.whenReady().then(async()=>{
   app.dock?.hide();
   const ui=path.resolve(__dirname,"../packages/flyos-mobile/ui");
-  const html=fs.readFileSync(path.join(ui,"index.html"),"utf8")
-    .replace('<script defer src="/app.js"></script>',"")
-    .replace('href="/style.css"','href="./style.css"');
-  fs.copyFileSync(path.join(ui,"style.css"),path.join(dir,"style.css"));
-  fs.writeFileSync(path.join(dir,"index.html"),html);
   const win=new BrowserWindow({show:false,useContentSize:true,webPreferences:{sandbox:true,backgroundThrottling:false}});
-  await win.loadFile(path.join(dir,"index.html"));
-  const metrics=win.webContents.debugger;
-  metrics.attach("1.3");
-  let count=0;
-  try{
-    for(const ratio of [2.5,1.6,.75]){
-      await win.webContents.executeJavaScript(`(async()=>{
-        const img=document.querySelector("#cover"),board=document.querySelector("#board");
-        board.hidden=img.hidden=false;
-        document.querySelector("#landscape").setAttribute("hidden","");
-        const canvas=document.createElement("canvas");
-        canvas.width=800*${ratio};canvas.height=800;
-        const ctx=canvas.getContext("2d");
-        ctx.fillStyle="#738168";ctx.fillRect(0,0,canvas.width,canvas.height);
-        ctx.fillStyle="#f9f7e9";
-        ctx.fillRect(0,canvas.height*.47,canvas.width,canvas.height*.06);
-        ctx.fillRect(canvas.width*.47,0,canvas.width*.06,canvas.height);
-        img.src=canvas.toDataURL("image/webp");
-        await img.decode();
-      })()`);
-      for(const [w,h] of [[320,568],[360,780],[390,844],[430,932],[480,800],[768,1024]]){
-        for(const [width,height] of [[w,h],[h,w]]){
-          await metrics.sendCommand("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:2,mobile:true});
-          const r=await win.webContents.executeJavaScript(`(async()=>{
-            await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
-            const img=document.querySelector("#cover"),board=document.querySelector("#board").getBoundingClientRect();
-            const box=img.getBoundingClientRect(),gap=document.querySelector("#cards").getBoundingClientRect().top-box.bottom;
-            const maxWidth=Math.min(img.naturalWidth,board.width,innerHeight*.46*img.naturalWidth/img.naturalHeight);
-            return {w:innerWidth,h:innerHeight,ratio:box.width/box.height,center:Math.abs(box.left+box.right-board.left-board.right),
-              gap,fit:getComputedStyle(img).objectFit,width:box.width,maxWidth,overflow:document.documentElement.scrollWidth-innerWidth};
-          })()`);
-          assert.deepEqual([r.w,r.h],[width,height]);
-          assert.ok(Math.abs(r.ratio-ratio)<.01&&Math.abs(r.width-r.maxWidth)<1&&r.center<1,JSON.stringify(r));
-          assert.ok(r.fit==="contain"&&r.gap>=10&&r.gap<=20&&r.overflow<=1,JSON.stringify(r));
-          count++;
-        }
-      }
-    }
-  }finally{
-    await metrics.sendCommand("Emulation.clearDeviceMetricsOverride");
-    metrics.detach();
-  }
-  console.log("Mobile cover orientation checks passed",count);
-  // Load the real shell and handle every request in this temporary session.
+  const covers=await desktopCovers();
   // Simulate a transient 503, then reconnect with exactly the same URL.
   const address="https://flyos.invalid";
-  const state={device:{name:"模拟手机",revision:1,expiresAt:null},plugins:[],
-    cover:"/api/cover/11111111-1111-1111-1111-111111111111.webp"};
-  const image=Buffer.from(await win.webContents.executeJavaScript(
-    'document.querySelector("#cover").src.split(",")[1]'),"base64");
+  const state={device:{name:"模拟手机",revision:1,expiresAt:null},
+    plugins:[{id:"sample",name:"模拟卡片",status:"ready",actions:[]}],cover:"/api/cover/"+randomUUID()+".webp"};
+  let image=covers[0].bytes;
   const calls=[];
   const response=(body,type,status=200)=>new Response(body,{status,
     headers:{"Content-Type":type+"; charset=utf-8","Cache-Control":"no-store"}});
@@ -85,13 +158,7 @@ app.whenReady().then(async()=>{
   });
   await win.loadURL(address);
   const page=code=>win.webContents.executeJavaScript(code);
-  async function wait(condition){
-    for(let i=0;i<80;i++){
-      if(await page(condition))return;
-      await new Promise(resolve=>setTimeout(resolve,50));
-    }
-    throw Error("等待头图状态超时 "+condition);
-  }
+  const wait=condition=>until(()=>page(condition),condition);
   await wait('!!window.stream&&document.querySelector("#cover").hasAttribute("src")&&document.querySelector("#cover").complete');
   const publish=()=>page("window.stream.dispatchEvent(new MessageEvent('state',{data:"+JSON.stringify(JSON.stringify(state))+"}))");
   await publish();
@@ -101,6 +168,59 @@ app.whenReady().then(async()=>{
   await wait('!document.querySelector("#cover").hidden&&document.querySelector("#cover").naturalWidth>0');
   await publish();await publish();
   assert.deepEqual(calls,[state.cover,state.cover]);
+
+  const metrics=win.webContents.debugger;
+  metrics.attach("1.3");
+  const gaps=[];
+  try{
+    for(const {ratio,bytes} of covers){
+      if(image!==bytes){
+        image=bytes;
+        state.cover="/api/cover/"+randomUUID()+".webp";
+        await publish();
+        await wait('!document.querySelector("#cover").hidden');
+      }
+      const {width,height,markers,alpha}=await page(`(()=>{
+        const img=document.querySelector("#cover"),canvas=document.createElement("canvas");
+        canvas.width=canvas.height=100;
+        const ctx=canvas.getContext("2d");
+        ctx.drawImage(img,0,0,100,100);
+        const pixel=(x,y)=>ctx.getImageData(x,y,1,1).data;
+        return {width:img.naturalWidth,height:img.naturalHeight,alpha:pixel(50,50)[3],
+          markers:[[3,3],[97,3],[3,97],[97,97]].map(([x,y])=>Array.from(pixel(x,y),v=>Math.round(v/255)))};
+      })()`);
+      const corners=[[1,0,0,1],[0,1,0,1],[0,0,1,1],[1,1,0,1]];
+      assert.deepEqual(markers,ratio===2.5?corners.reverse():corners);
+      if(ratio===1.6)assert.deepEqual([width,height],[1200,750]);
+      else{
+        assert.equal(alpha,0);
+        assert.ok(ratio===.75?height>=540&&height<1200:width>=600&&width<1000);
+      }
+      assert.equal(width/height,ratio);
+      console.log("Desktop WebP received",width,height,bytes.length);
+      for(const [w,h] of [[320,568],[360,780],[390,844],[430,932],[480,800],[768,1024]]){
+        for(const [width,height] of [[w,h],[h,w]]){
+          await metrics.sendCommand("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:2,mobile:true});
+          const r=await win.webContents.executeJavaScript(`(async()=>{
+            await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+            const img=document.querySelector("#cover"),board=document.querySelector("#board").getBoundingClientRect();
+            const box=img.getBoundingClientRect(),gap=document.querySelector("#cards article").getBoundingClientRect().top-box.bottom;
+            const maxWidth=Math.min(img.naturalWidth,board.width,innerHeight*.46*img.naturalWidth/img.naturalHeight);
+            return {w:innerWidth,h:innerHeight,ratio:box.width/box.height,center:Math.abs(box.left+box.right-board.left-board.right),
+              gap,fit:getComputedStyle(img).objectFit,width:box.width,maxWidth,overflow:document.documentElement.scrollWidth-innerWidth};
+          })()`);
+          assert.deepEqual([r.w,r.h],[width,height]);
+          assert.ok(Math.abs(r.ratio-ratio)<.01&&Math.abs(r.width-r.maxWidth)<1&&r.center<1,JSON.stringify(r));
+          assert.ok(r.fit==="contain"&&r.gap>=10&&r.gap<=20&&r.overflow<=1,JSON.stringify(r));
+          gaps.push(r.gap);
+        }
+      }
+    }
+  }finally{
+    await metrics.sendCommand("Emulation.clearDeviceMetricsOverride");
+    metrics.detach();
+  }
+  console.log("Mobile cover orientation checks passed",gaps.length,"card gap",Math.min(...gaps),Math.max(...gaps));
   await page("location.hash='device'");
   await wait('document.querySelector("#cover").hidden&&document.querySelector("#landscape").hasAttribute("hidden")');
   await page("location.hash='home'");
