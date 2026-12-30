@@ -136,7 +136,7 @@ app.whenReady().then(async()=>{
   const address="https://flyos.invalid";
   const state={device:{name:"模拟手机",revision:1,expiresAt:null},
     plugins:[{id:"sample",name:"模拟卡片",status:"ready",actions:[]}],cover:"/api/cover/"+randomUUID()+".webp"};
-  let image=covers[0].bytes;
+  let image=covers[0].bytes,holdNext;
   const calls=[];
   const response=(body,type,status=200)=>new Response(body,{status,
     headers:{"Content-Type":type+"; charset=utf-8","Cache-Control":"no-store"}});
@@ -152,6 +152,11 @@ app.whenReady().then(async()=>{
     if(url.pathname==="/api/state")return response(JSON.stringify(state),"application/json");
     if(url.pathname===state.cover){
       calls.push(url.pathname);
+      if(holdNext){
+        const pending=holdNext;
+        holdNext=null;
+        return pending;
+      }
       return calls.length===1?response("","text/plain",503):response(image,"image/webp");
     }
     return new Response(null,{status:404});
@@ -168,6 +173,20 @@ app.whenReady().then(async()=>{
   await wait('!document.querySelector("#cover").hidden&&document.querySelector("#cover").naturalWidth>0');
   await publish();await publish();
   assert.deepEqual(calls,[state.cover,state.cover]);
+
+  // A new state snapshot can arrive before the old image request fails.
+  const late=Promise.withResolvers(),before=calls.length;
+  holdNext=late.promise;
+  state.cover="/api/cover/"+randomUUID()+".webp";
+  await publish();
+  await until(()=>calls.length>before,"等待中的手机头图");
+  await page("window.previous=window.stream;window.dispatchEvent(new Event('offline'));window.dispatchEvent(new Event('online'))");
+  await wait("window.stream!==window.previous");
+  await publish();
+  assert.equal(calls.length,before+1);
+  late.resolve(response("","text/plain",503));
+  await wait('!document.querySelector("#cover").hidden&&document.querySelector("#cover").naturalWidth>0');
+  assert.deepEqual(calls.slice(before),[state.cover,state.cover]);
 
   const metrics=win.webContents.debugger;
   metrics.attach("1.3");
@@ -202,16 +221,22 @@ app.whenReady().then(async()=>{
         for(const [width,height] of [[w,h],[h,w]]){
           await metrics.sendCommand("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:2,mobile:true});
           const r=await win.webContents.executeJavaScript(`(async()=>{
+            window.scrollTo(0,0);
             await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
             const img=document.querySelector("#cover"),board=document.querySelector("#board").getBoundingClientRect();
             const box=img.getBoundingClientRect(),gap=document.querySelector("#cards article").getBoundingClientRect().top-box.bottom;
             const maxWidth=Math.min(img.naturalWidth,board.width,innerHeight*.46*img.naturalWidth/img.naturalHeight);
-            return {w:innerWidth,h:innerHeight,ratio:box.width/box.height,center:Math.abs(box.left+box.right-board.left-board.right),
+            // Check all four markers on the rendered page as well as in the WebP.
+            const visible=[[.03,.03],[.97,.03],[.03,.97],[.97,.97]].every(([x,y])=>
+              document.elementFromPoint(box.left+x*box.width,box.top+y*box.height)===img);
+            const clearance=document.querySelector("nav").getBoundingClientRect().top-box.bottom;
+            return {visible,clearance,w:innerWidth,h:innerHeight,ratio:box.width/box.height,center:Math.abs(box.left+box.right-board.left-board.right),
               gap,fit:getComputedStyle(img).objectFit,width:box.width,maxWidth,overflow:document.documentElement.scrollWidth-innerWidth};
           })()`);
           assert.deepEqual([r.w,r.h],[width,height]);
           assert.ok(Math.abs(r.ratio-ratio)<.01&&Math.abs(r.width-r.maxWidth)<1&&r.center<1,JSON.stringify(r));
           assert.ok(r.fit==="contain"&&r.gap>=10&&r.gap<=20&&r.overflow<=1,JSON.stringify(r));
+          assert.ok(r.visible&&r.clearance>=6,JSON.stringify(r));
           gaps.push(r.gap);
         }
       }

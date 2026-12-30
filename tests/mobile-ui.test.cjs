@@ -236,11 +236,13 @@ function coverView(t){
   t.after(()=>client.end());
   return {a,b,client,image,fallback,requests,
     update(cover){snapshot={cover};streams.at(-1).emit("state",{data:JSON.stringify(snapshot)})},
+    revoke:()=>streams.at(-1).emit("revoked"),
     navigate:tab=>renderCover(image,fallback,tab,snapshot.cover)};
 }
 test("手机头图首次失败后重连补载同一版本，连续状态推送和已加载图片不重复取图",async t=>{
   const {client,a,image,fallback,requests,update}=coverView(t);
   await client.connect();
+  update(a);
   image.finish(false);
   assert.ok(image.hidden&&!fallback.hidden);
   for(let n=0;n<10;n++)update(a);
@@ -251,6 +253,66 @@ test("手机头图首次失败后重连补载同一版本，连续状态推送�
   assert.ok(!image.hidden&&fallback.hidden);
   await client.resume();update(a);
   assert.deepEqual(requests,[a,a]);
+});
+test("手机头图重连快照先到，原请求随后失败才补载，迟到回调不影响补载",async t=>{
+  const {client,a,image,fallback,requests,update}=coverView(t);
+  await client.connect();
+  const {onload,onerror}=image;
+  client.offline();await client.resume();
+  update(a);
+  assert.deepEqual(requests,[a]);
+  image.finish(false);
+  assert.deepEqual(requests,[a,a]);
+  onerror();onload();
+  assert.ok(image.hidden&&!fallback.hidden);
+  image.finish(true);
+  assert.ok(!image.hidden&&fallback.hidden);
+  assert.deepEqual(requests,[a,a]);
+});
+test("手机头图加载期间多次重连只补载一次，再失败须等下一次重连",async t=>{
+  const {client,a,image,fallback,requests,update}=coverView(t);
+  await client.connect();
+  await client.resume();await client.resume();
+  assert.deepEqual(requests,[a]);
+  image.finish(false);
+  assert.deepEqual(requests,[a,a]);
+  image.finish(false);
+  for(let n=0;n<10;n++)update(a);
+  assert.ok(image.hidden&&!fallback.hidden);
+  assert.deepEqual(requests,[a,a]);
+  await client.resume();
+  assert.deepEqual(requests,[a,a,a]);
+});
+test("手机头图跨重连加载成功时沿用原请求",async t=>{
+  const {client,a,image,fallback,requests,update}=coverView(t);
+  await client.connect();
+  await client.resume();
+  const lateError=image.onerror;
+  image.finish(true);
+  lateError();update(a);
+  await client.resume();
+  assert.ok(!image.hidden&&fallback.hidden);
+  assert.deepEqual(requests,[a]);
+});
+test("等待补载时换图、离开首页、关闭共享或撤权，旧回调不能重试或恢复头图",async t=>{
+  const {client,a,b,image,fallback,requests,update,navigate,revoke}=coverView(t);
+  await client.connect();
+  async function invalidate(change,src,hideFallback){
+    await client.resume();
+    const {onload,onerror}=image;
+    change();
+    onerror();onload();
+    assert.equal(image.getAttribute("src"),src);
+    assert.ok(image.hidden);
+    assert.equal(fallback.hidden,hideFallback);
+  }
+  await invalidate(()=>update(b),b,false);
+  await invalidate(()=>navigate("device"),null,true);
+  navigate("home");
+  await invalidate(()=>update(null),null,false);
+  update(a);
+  await invalidate(revoke,null,true);
+  assert.deepEqual(requests,[a,b,b,a]);
 });
 test("手机头图换版、离开首页和撤权后，旧图片回调不能恢复显示",async t=>{
   const {a,b,client,image,fallback,requests,update,navigate}=coverView(t);

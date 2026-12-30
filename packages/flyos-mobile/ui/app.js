@@ -217,30 +217,40 @@ function sampleLabel(plugin) {
   return (message ? message + " · " : "") + "更新于 " + day + time;
 }
 
-// Reconnect can return the same artwork URL after a transient image error.
-// Only retry a failed load on a fresh connection, not on every SSE update.
+// A reconnect can precede the image error. Coalesce reconnects into one
+// retry for this request only, and ignore callbacks once it is superseded.
+const pendingCovers = new WeakMap();
+
+function loadCover(cover, landscape, artwork) {
+  const request = { retry: false };
+  pendingCovers.set(cover, request);
+  cover.hidden = true;
+  function finish(loaded) {
+    if (pendingCovers.get(cover) !== request) return;
+    pendingCovers.delete(cover);
+    if (!loaded && request.retry) return loadCover(cover, landscape, artwork);
+    cover.hidden = !loaded;
+    landscape.toggleAttribute("hidden", loaded);
+  }
+  cover.onload = () => finish(true);
+  cover.onerror = () => finish(false);
+  cover.src = artwork;
+}
+
 function renderCover(cover, landscape, tab, shared, connected = false) {
   const artwork = tab === "home" && typeof shared === "string" &&
     /^\/api\/cover\/[a-f0-9-]{36}\.webp$/.test(shared) && shared;
   if (!artwork) {
+    pendingCovers.delete(cover);
     cover.onload = cover.onerror = null;
     cover.hidden = true;
     cover.removeAttribute("src");
   } else if (cover.getAttribute("src") !== artwork ||
              (connected && cover.complete && !cover.naturalWidth)) {
-    cover.hidden = true;
-    function loaded() {
-      if (cover.onload !== loaded) return;
-      cover.hidden = false;
-      landscape.toggleAttribute("hidden", true);
-    }
-    cover.onload = loaded;
-    cover.onerror = () => {
-      if (cover.onload !== loaded) return;
-      cover.hidden = true;
-      landscape.toggleAttribute("hidden", false);
-    };
-    cover.src = artwork;
+    loadCover(cover, landscape, artwork);
+  } else if (connected && !cover.complete) {
+    const pending = pendingCovers.get(cover);
+    if (pending) pending.retry = true;
   }
   landscape.toggleAttribute("hidden", tab !== "home" || !cover.hidden);
 }
