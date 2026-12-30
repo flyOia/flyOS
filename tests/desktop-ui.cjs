@@ -697,10 +697,29 @@ async function check(){
     win.setContentSize(1360,900);
   }
   await click(".coverActions .primary");
-  boot.config.entries=boot.config.entries.slice(0,1);
+  const pins=plugins.filter(p=>p.active).map(p=>({
+    id:"tab-"+p.id,kind:"plugin",plugin:p.id,key:"metric",name:p.name+" 模拟读数"
+  }));
+  boot.config.entries=[boot.config.entries[0],...pins];
   await win.loadFile(path.join(built,"index.html"));
   await wait(element(".applist .link"));
   await checkGestures(true);
+  await checkScrollAreas(".widgetTabs");
+  const tabLeft=await evaluate(`(()=>{
+    const nav=document.querySelector(".widgetTabs"),active=nav.querySelector("[aria-pressed=true]");
+    active.dispatchEvent(new WheelEvent("wheel",{bubbles:true,cancelable:true,deltaY:240}));
+    if(nav.scrollLeft<=active.offsetLeft+active.offsetWidth)throw Error("当前标签应已移出视口");
+    return nav.scrollLeft;
+  })()`);
+  win.webContents.send("event",{sample:pins[0].plugin,data:{widgets:{metric:{value:42}}}});
+  await wait("document.querySelector('.widgetSurface .metric b')?.textContent.trim()==='42'");
+  await delay(1100); // Include a clock tick after the sample rerender.
+  assert.equal(await evaluate("document.querySelector('.widgetTabs').scrollLeft"),tabLeft);
+  await click(".widgetTabs button:last-child");
+  await wait(`(()=>{
+    const nav=document.querySelector(".widgetTabs"),last=nav.lastElementChild;
+    return last.ariaPressed==="true"&&last.getBoundingClientRect().right<=nav.getBoundingClientRect().right+1;
+  })()`);
   assert.equal(errors.length,0,errors.join("\n"));
   console.log("Desktop plugin, mobile, activity and theme checks passed");
   if(process.argv.includes("--capture"))console.log("Temporary captures",directory);
