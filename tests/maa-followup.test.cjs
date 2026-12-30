@@ -30,9 +30,9 @@ function setup(t) {
   let authorized=true;
   const posts=[],renders=[];
   const allowed=()=>authorized;
-  const open=()=>service(layout,null,{authorized:allowed,key:async()=>"mock",network:async()=>({}),
+  const open=(overrides={})=>service(layout,null,{authorized:allowed,key:async()=>"mock",network:async()=>({}),
     render:async r=>{renders.push(r.id);return Buffer.from("mock")},publish:async()=>({url:"https://mock.invalid/test",close(){}}),
-    post:async message=>posts.push(message.image)});
+    post:async message=>posts.push(message.image),...overrides});
   return {layout,start,day,lines,save,depot,scan,daily,history,report,posts,renders,allowed,open,
     authorize(value){authorized=value},advance(ms){now+=ms}};
 }
@@ -126,6 +126,197 @@ function scanRound(h,started=450,ended=5150){
   write(h.history,{history:[row],pending:[],requests:[]});
   return row;
 }
+
+// Recovery reads the log for depot reconciliation, report preparation and
+// the final check before claiming. Only disturb the selected daily.log read.
+for(const [mode,attempts] of [
+  ["prepare",[2]],["first-two",[1,2]],["claim",[3]],["text-claim",[3]],["interrupted",[2]],["changed",[2]]
+]){
+  test("原轮日常日志读取受阻，保留待发编号和上一条真实回执 · "+mode,async t=>{
+    const h=setup(t),row=scanRound(h);
+    const last={id:"prior",roundId:"prior",kind:"队列战报",status:"Bark 已接收",at:h.start-1000};
+    write(h.report,{auto:true,last,roundIds:[last.id],roundResults:[[last.id,last.status]]});
+    write(h.depot,{}); // Updates to an existing ledger commit via rename.
+    if(mode==="text-claim")write(h.daily,"");
+    h.authorize(false);
+    await h.open().round(row,false);
+    h.authorize(true);
+    let opened=0,watch,closed=0,faults=0,writes=0;
+    const open=fs.openSync,read=fs.readSync,rename=fs.renameSync;
+    t.mock.method(fs,"renameSync",(from,to)=>{
+      if(to===h.depot)writes++;
+      return rename(from,to);
+    });
+    const busy=t.mock.method(fs,"openSync",(file,...args)=>{
+      if(file!==h.daily||args[0]!=="r"||!attempts.includes(++opened))return open(file,...args);
+      if(mode==="interrupted"||mode==="changed"){
+        watch=open(file,...args);
+        return watch;
+      }
+      faults++;
+      throw Object.assign(Error("EBUSY synthetic-private-path/daily.log"),{code:"EBUSY"});
+    });
+    const short=t.mock.method(fs,"readSync",(fd,...args)=>{
+      if(fd!==watch)return read(fd,...args);
+      watch=undefined;
+      faults++;
+      if(mode==="interrupted")return 0;
+      const n=read(fd,...args);
+      fs.appendFileSync(h.daily,"\n");
+      return n;
+    });
+    const reports=h.open({publish:async()=>({url:"https://mock.invalid/first",close(){closed++}})});
+    const queue=createQueue({layout:h.layout,remote:{},reports,allowed:h.allowed});
+    await Promise.all([reports.resume(),reports.resume()]);
+    busy.mock.restore();short.mock.restore();
+    queue.syncReports();
+    const pending=JSON.parse(fs.readFileSync(h.report));
+    assert.equal(faults,attempts.length);
+    assert.equal(writes,Number(!["first-two","text-claim"].includes(mode)));
+    assert.deepEqual(h.posts,[]);
+    assert.equal(closed,Number(mode==="claim"));
+    assert.deepEqual(pending.pendingRounds.map(r=>r.id),[row.id]);
+    assert.deepEqual(pending.roundIds,[last.id]);
+    assert.deepEqual(pending.roundResults,[[last.id,last.status]]);
+    assert.deepEqual(pending.last,last);
+    if(mode==="text-claim")h.save();
+    const log=path.join(h.layout.logs,"maa","bark.log");
+    const view=await reports.action({op:"summary"});
+    const hint=readState(h.history).history[0].report;
+    assert.match(hint,/日常日志.*未发送.*复核/);
+    assert.equal(view.runs[0].report,hint);
+    assert.doesNotMatch(JSON.stringify([pending,view,hint,fs.existsSync(log)&&fs.readFileSync(log,"utf8")]),
+      /synthetic-private-path|EBUSY|flyos-finish-/);
+    const next=h.open(),restored=createQueue({layout:h.layout,remote:{},reports:next,allowed:h.allowed});
+    assert.equal(next.receipt(row.id),hint);
+    await next.resume();restored.syncReports();await next.resume();await h.open().resume();
+    assert.deepEqual(h.posts,["https://mock.invalid/test"]);
+    assert.equal(writes,1);
+    assert.equal(JSON.parse(fs.readFileSync(h.depot))[h.day].data["30012"],8);
+    assert.match(readState(h.history).history[0].report,/Bark 已接收/);
+    const sent=JSON.parse(fs.readFileSync(h.report));
+    assert.deepEqual(sent.roundIds,[row.id,last.id]);
+    assert.deepEqual(sent.pendingRounds,[]);
+  });
+}
+
+for(const [source,mode] of [["电脑","normal"],["定时","unknown"],["电脑","switched"],["定时","expired"]]){
+  test("首次收尾先登记，持续读不到日常日志时不重复执行或关机 · "+source+" "+mode,async t=>{
+    const h=setup(t),reports=h.open();
+    let runs=0,shutdowns=0,reads=0,registered;
+    const runner={
+      async run(_,ctx){
+        runs++;ctx.claim();
+        h.lines.push("队列已结束");h.save();h.advance(6000);
+        return {state:"success"};
+      },
+      async shutdown(){shutdowns++;return true}
+    };
+    const queue=reports=>createQueue({layout:h.layout,remote:{},allowed:h.allowed,reports,runner});
+    const open=fs.openSync;
+    const busy=t.mock.method(fs,"openSync",(file,...args)=>{
+      if(file===h.daily&&args[0]==="r"){
+        if(!reads++)registered=fs.existsSync(h.report)&&JSON.parse(fs.readFileSync(h.report)).pendingRounds?.[0]?.id;
+        throw Object.assign(Error("EACCES synthetic-private-path/daily.log"),{code:"EACCES"});
+      }
+      return open(file,...args);
+    });
+    const q=queue(reports),{id}=await q.submit({daily:true},{source});
+    await q.stop("drain");
+    assert.equal(registered,id);
+    assert.match(readState(h.history).history[0].report,/日常日志.*未发送.*复核/);
+    const restarted=h.open();
+    await restarted.resume();await restarted.resume();
+    assert.ok(reads>0&&reads<=5);
+    assert.equal(JSON.parse(fs.readFileSync(h.report)).pendingRounds[0].id,id);
+    assert.deepEqual(h.posts,[]);
+    assert.equal(fs.existsSync(h.depot),false);
+    busy.mock.restore();
+    h.authorize(false);restarted.revoke();await restarted.resume();
+    assert.equal(fs.existsSync(h.depot),false);
+    assert.deepEqual(h.posts,[]);
+    if(mode==="switched")for(const value of [false,true])await restarted.action({op:"auto",value});
+    if(mode==="expired")h.advance(86400000);
+    h.authorize(true);
+    const next=h.open({post:async msg=>{
+      h.posts.push(msg.image);
+      if(mode==="unknown")throw Error("mock timeout");
+    }});
+    const restored=queue(next);
+    await next.resume();restored.syncReports();await next.resume();await h.open().resume();
+    const skip=mode==="switched"||mode==="expired";
+    assert.deepEqual(h.posts,skip?[]:["https://mock.invalid/test"]);
+    assert.deepEqual([runs,shutdowns],[1,1]);
+    assert.equal(JSON.parse(fs.readFileSync(h.depot))[h.day].data["30012"],8);
+    assert.deepEqual(JSON.parse(fs.readFileSync(h.report)).roundIds,[id]);
+    const [row]=readState(h.history).history;
+    assert.equal(row.source,source);
+    assert.equal(row.report,skip?"未自动推送":mode==="unknown"?"战报未确认送达":"Bark 已接收 · 等待取图");
+  });
+}
+
+for(const mode of ["directory","linked","unconfigured"]){
+  test("日志原件不可用时保留原轮，未配置 Bark 的轮次不因后来设置而发送 · "+mode,async t=>{
+    const h=setup(t),row=scanRound(h),saved=h.daily+".saved";
+    const unconfigured=mode==="unconfigured";
+    await h.open().round(row,false);
+    if(mode==="directory"){
+      fs.renameSync(h.daily,saved);
+      fs.mkdirSync(h.daily);
+    }else fs.linkSync(h.daily,saved);
+    const reports=h.open(unconfigured?{key:undefined}:{});
+    await reports.resume();
+    assert.deepEqual(h.posts,[]);
+    assert.equal(fs.existsSync(h.depot),false);
+    if(unconfigured)assert.equal(reports.receipt(row.id),"未配置 Bark");
+    else assert.match(reports.receipt(row.id),/日常日志.*未发送/);
+    if(mode==="directory"){
+      fs.rmdirSync(h.daily);
+      fs.renameSync(saved,h.daily);
+    }else fs.unlinkSync(saved);
+    await h.open().resume();await h.open().resume();
+    assert.deepEqual(h.posts,unconfigured?[]:["https://mock.invalid/test"]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(h.report)).roundIds,[row.id]);
+    assert.equal(JSON.parse(fs.readFileSync(h.depot))[h.day].data["30012"],8);
+  });
+}
+
+test("文字准备期间原轮日志恢复，重新核对后只发图片",async t=>{
+  const h=setup(t),row=scanRound(h);
+  write(h.daily,"");
+  await h.open().round(row,false);
+  const reports=h.open({key:async()=>{h.save();return "mock"}});
+  await reports.resume();
+  assert.deepEqual(h.posts,[]);
+  assert.match(reports.receipt(row.id),/未发送.*复核/);
+  await h.open().resume();await h.open().resume();
+  assert.deepEqual(h.posts,["https://mock.invalid/test"]);
+  assert.equal(JSON.parse(fs.readFileSync(h.depot))[h.day].data["30012"],8);
+});
+
+test("图片认领落盘失败时关闭链接，保留真实回执且不记录私人路径",async t=>{
+  const h=setup(t),row=scanRound(h),rename=fs.renameSync;
+  const last={id:"prior",roundId:"prior",status:"Bark 已接收",at:h.start-1};
+  write(h.report,{auto:true,last});
+  let closed=0;
+  const reports=h.open({publish:async()=>({url:"https://mock.invalid/first",close(){closed++}})});
+  const busy=t.mock.method(fs,"renameSync",(from,to)=>{
+    if(to===h.report&&JSON.parse(fs.readFileSync(from)).roundIds?.includes(row.id))
+      throw Object.assign(Error("EBUSY synthetic-private-path/reports.json"),{code:"EBUSY"});
+    return rename(from,to);
+  });
+  assert.match(await reports.round(row,true),/准备失败/);
+  busy.mock.restore();
+  const pending=JSON.parse(fs.readFileSync(h.report));
+  assert.deepEqual(pending.last,last);
+  assert.equal(pending.pendingRounds[0].id,row.id);
+  assert.equal(closed,1);
+  assert.doesNotMatch(fs.readFileSync(path.join(h.layout.logs,"maa","bark.log"),"utf8"),/synthetic-private-path|EBUSY/);
+  assert.deepEqual(h.posts,[]);
+  await h.open().resume();await h.open().resume();
+  assert.deepEqual(h.posts,["https://mock.invalid/test"]);
+});
+
 function depotCallback(h,clock,count){
   const detail={what:"DepotInfo",details:{done:true,data:{"30012":count}}};
   return "["+h.day+" 12:00:"+clock+"][Px42] Assistant::append_callback | SubTaskExtraInfo "+JSON.stringify(detail);
@@ -537,7 +728,8 @@ for(const mode of ["normal","off","switched","expired","missing","different","bu
       assert.match((await fresh.action({op:"summary"})).runs[0].depotStatus,/已入库/);
     }
     assert.equal(h.posts.length,Number(!["off","switched","expired"].includes(mode)));
-    if(h.posts.length&&mode!=="missing")assert.ok(h.posts[0]);
+    if(mode==="missing")assert.deepEqual(h.posts,[undefined]);
+    else if(h.posts.length)assert.ok(h.posts[0]);
     assert.deepEqual([executions,shutdowns],[1,1]);
   });
 }
@@ -637,6 +829,78 @@ function olderDaily(h,total,legacy=false,padding=""){
   h.advance(65*60000);
   return target;
 }
+for(const legacy of [true,false]){
+  const changes=["append","end","step","expiry","withdrawal"];
+  if(legacy)changes.push("missing","duplicate","state","busy","pid","closed");
+  for(const change of changes){
+    test("图片准备后仍须核对同一轮日常日志 · "+(legacy?"旧版":"队列")+change,async t=>{
+      const h=setup(t),row=olderDaily(h,2,legacy);
+      const original=fs.readFileSync(h.daily,"utf8");
+      let prepared=false,rechecked=false,closed=0;
+      const stat=fs.lstatSync;
+      const lock=t.mock.method(fs,"lstatSync",(file,...args)=>{
+        if(file===h.daily&&prepared&&!rechecked){
+          rechecked=true;
+          if(change==="busy")throw Object.assign(Error("private-fault"),{code:"EBUSY"});
+          if(change==="expiry")h.advance(row.ended+86400000-Date.now());
+          if(change==="withdrawal")h.authorize(false);
+        }
+        return stat(file,...args);
+      });
+      const reports=h.open({publish:async()=>{
+        prepared=true;
+        if(change==="missing")fs.unlinkSync(h.daily);
+        if(change==="duplicate")write(h.daily,original+"\n"+original);
+        if(change==="state")write(h.daily,original.replace(" · 已完成"," · 有报错"));
+        if(change==="closed")write(h.daily,original.replace("模拟器已关闭","模拟器关闭失败"));
+        if(change==="pid")write(h.daily,original.replace("PID 42","PID 43"));
+        if(change==="end")write(h.daily,original.replace("12:00:05","12:00:04"));
+        if(change==="step")write(h.daily,original.replaceAll("仓库识别","其他任务"));
+        if(change==="append")fs.appendFileSync(h.daily,"\n"+h.day.slice(5)+" 12:50:00 已读取勾选 · 另一轮");
+        return {url:"https://mock.invalid/test",close(){closed++}};
+      }});
+      t.after(()=>reports.revoke());
+      await reports.resume();
+      lock.mock.restore();
+      const ok=change==="append",expired=change==="expiry";
+      const saved=JSON.parse(fs.readFileSync(h.report));
+      assert.ok(prepared);
+      if(["busy","expiry","withdrawal"].includes(change))assert.ok(rechecked);
+      assert.equal(h.posts.length,Number(ok));
+      assert.equal(closed,Number(!ok));
+      assert.deepEqual(saved.pendingRounds.map(r=>r.id),ok||expired?[]:[row.id]);
+      assert.deepEqual(saved.roundIds||[],ok||expired?[row.id]:[]);
+      assert.doesNotMatch(JSON.stringify(saved),/private-fault/);
+      if(expired)assert.equal(reports.receipt(row.id),"未自动推送");
+      if(legacy&&!ok&&!expired&&change!=="withdrawal")assert.match(reports.receipt(row.id),/日常日志.*未发送/);
+      h.authorize(true);
+      write(h.daily,original);
+      await h.open().resume();await h.open().resume();
+      assert.deepEqual(h.posts,expired?[]:["https://mock.invalid/test"]);
+      assert.deepEqual(JSON.parse(fs.readFileSync(h.report)).roundIds,[row.id]);
+    });
+  }
+}
+
+test("旧版日常读取受阻不影响下一条待发，重启后只补原图",async t=>{
+  const h=setup(t),row=olderDaily(h,1,true);
+  await h.open().round({id:"other",title:"模拟自选",source:"电脑",status:"成功",
+    started:h.start+8000,ended:h.start+10000},false);
+  const open=fs.openSync,reports=h.open();
+  let count=0;
+  const busy=t.mock.method(fs,"openSync",(file,...args)=>{
+    if(file===h.daily&&++count===2)throw Object.assign(Error("mock lock"),{code:"EBUSY"});
+    return open(file,...args);
+  });
+  await reports.resume();busy.mock.restore();
+  assert.match(reports.receipt(row.id),/日常日志.*未发送/);
+  assert.deepEqual(h.posts,[undefined]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(h.report)).roundIds,["other"]);
+  await h.open().resume();await h.open().resume();
+  assert.deepEqual(h.posts,[undefined,"https://mock.invalid/test"]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(h.report)).roundIds,[row.id,"other"]);
+});
+
 for(const [total,legacy,large] of [[30,false,false],[31,false,false],[31,true,false],[45,false,true]]){
   test("展示只保留 30 条，恢复按原轮查询 · "+[total,legacy,large].join("/"),async t=>{
     const h=setup(t),target=olderDaily(h,total,legacy,large?"模拟填充\n".repeat(110000):"");

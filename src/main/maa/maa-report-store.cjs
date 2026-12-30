@@ -7,6 +7,7 @@ const transient = new Set(["EBUSY","EPERM","EACCES","EINTR","EAGAIN","EMFILE","E
 const staged = "等待登记战报";
 const registered = "等待战报回执";
 const conflicting = "日常日志与队列结果不一致，等待复核";
+const logUnavailable = "日常日志暂时无法核对，战报未发送，等待复核";
 const unknown = "战报未确认送达";
 const cancelled = "未自动推送";
 const unregistered = "战报登记失败，等待重试";
@@ -19,7 +20,7 @@ const finalImage = status => status === readImage || status === closedImage || s
 // History can lag a delivery while the queue is executing a later round.
 // Never downgrade an accepted message to an ambiguous claim.
 function reportStatus({id,report},receipt) {
-  if (!report || ["等待授权后发送","战报准备失败，等待重试",unregistered,unknown,staged,registered,conflicting].includes(report))
+  if (!report || ["等待授权后发送","战报准备失败，等待重试",unregistered,unknown,staged,registered,conflicting,logUnavailable].includes(report))
     return receipt?.(id) || report;
   if (report===waitingImage || report===closedImage || report===expiredImage) {
     const newer=receipt?.(id);
@@ -61,8 +62,11 @@ function createReportStore(home) {
   function remember(state) {
     policy = {auto:state.auto, cycle:state.autoCycle};
     results = new Map(state.roundResults || []);
-    for (const row of state.pendingRounds || [])
-      if (row.requireVerifiedRun && !results.has(row.id)) results.set(row.id,conflicting);
+    for (const row of state.pendingRounds || []) {
+      if (results.has(row.id)) continue;
+      if (row.requireVerifiedRun || held.has(row.id)) results.set(row.id,conflicting);
+      else if (row.report===logUnavailable) results.set(row.id,logUnavailable);
+    }
     return state;
   }
   function load() {
@@ -221,6 +225,15 @@ function createReportStore(home) {
     for (const entry of [...registering.values()]) await register(entry.row,entry.ticket);
     for (const [id,status] of completed) await finish(id,status);
   }
+  // A read failure is a pending status, never a claim or a delivery receipt.
+  function waitForLog(s,id) {
+    const prior=receipt(id);
+    if (prior) return prior;
+    const row=s.pendingRounds?.find(item=>item.id===id);
+    if (!row) return unregistered;
+    save({pendingRounds:s.pendingRounds.map(item=>item===row?{...row,report:logUnavailable}:item)},s);
+    return logUnavailable;
+  }
   async function holdConflict(id) {
     held.add(id);
     try {
@@ -265,8 +278,8 @@ function createReportStore(home) {
     return receipt(id) ?? status;
   }
   return {load,save,saveLast,settleLast,capture,eligible,retireExpiredDaily,setAutomatic,register,restore,restoreReceipt,
-    flush,close,holdConflict,claim,finish,receipt};
+    flush,close,waitForLog,holdConflict,claim,finish,receipt};
 }
 
-module.exports={createReportStore,unknown,cancelled,unregistered,staged,registered,conflicting,
+module.exports={createReportStore,unknown,cancelled,unregistered,staged,registered,conflicting,logUnavailable,
   waitingImage,readImage,closedImage,expiredImage,reportStatus};

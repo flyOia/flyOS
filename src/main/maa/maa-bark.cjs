@@ -2,7 +2,8 @@ const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),
 const {randomBytes,createHash}=require('node:crypto')
 const {parse}=require('./maa-state.cjs')
 const {spawn}=require('node:child_process')
-const {createReportStore,unknown,cancelled,unregistered,conflicting,waitingImage,readImage,closedImage,expiredImage,reportStatus}=require('./maa-report-store.cjs')
+const {isDeepStrictEqual}=require('node:util')
+const {createReportStore,unknown,cancelled,unregistered,conflicting,logUnavailable,waitingImage,readImage,closedImage,expiredImage,reportStatus}=require('./maa-report-store.cjs')
 const {summary,harvest,reconcileDepot,roundLoot,legacyRun,withinRound}=require('./maa-records.cjs')
 function program(file,args,stdin,timeout=12000,env={}){
  return new Promise((ok,fail)=>{
@@ -26,6 +27,15 @@ async function readKey(file){
 async function privateNetwork(){
  const output=await ps("$idx=@(Get-NetConnectionProfile | Where-Object {$_.NetworkCategory -eq 'Private' -and $_.IPv4Connectivity -ne 'Disconnected'} | ForEach-Object {$_.InterfaceIndex});Get-NetIPAddress -AddressFamily IPv4 | Where-Object {$idx -contains $_.InterfaceIndex -and $_.AddressState -eq 'Preferred' -and !$_.SkipAsSource} | ForEach-Object {Write-Output ($_.IPAddress+'/'+$_.PrefixLength)}")
  return output.toString().trim().split(/\s+/).map(x=>x.split('/')).filter(([ip,len])=>/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip)&&+len>=8&&+len<=30).map(([ip,prefix])=>({ip,prefix:+prefix}))[0]
+}
+// Compare the original run's execution evidence only. Other runs may have
+// appended to the log, and queue/report bookkeeping may have advanced.
+const evidenceFields=["id","roundId","pid","state","end","seconds","steps","stages","sanity","skips","recruits"]
+function sameExecution(fresh,prepared){
+ if(!fresh?.verified||fresh.queueUnconfirmed||!prepared)return false
+ // Legacy workers also recorded the emulator outcome in the same log.
+ if(fresh.roundId&&(fresh.closed!==prepared.closed||fresh.closingNote!==prepared.closingNote))return false
+ return evidenceFields.every(key=>isDeepStrictEqual(fresh[key],prepared[key]))
 }
 function posterInput({date,start,end,state,seconds,steps,stages,sanity,recruitment,skips,closed,closingNote,loot}){
  return JSON.stringify({date,start,end,state,seconds,steps,stages,sanity,recruitment,skips,closed,closingNote,loot})
@@ -262,7 +272,8 @@ function service(layout,remote,deps={}){
    return entry
   }catch(e){
    discard(link)
-   if(!submitted&&e?.cancelled)throw e
+   // Only a submitted automatic report can replace the last POST receipt.
+   if(!submitted&&(arg.roundId||e?.cancelled))throw e
    entry.status=submitted&&entry.roundId?unknown:e.message
    log(entry.kind+' '+entry.status)
    await saveLast(entry)
@@ -272,7 +283,9 @@ function service(layout,remote,deps={}){
  // Automatic queue notifications are claimed on disk before posting.
  // A timeout after POST is ambiguous and must never cause an automatic resend.
  let chain=Promise.resolve()
- function dailyRecord(row){
+ // A stable read without a unique receipt permits the normal text fallback.
+ // An interrupted or changing snapshot cannot justify a delivery decision.
+ function dailyRecord(row,prepare=true){
    if(!row.daily||!['成功','失败'].includes(row.status))return null
    try{
      const {runs}=summary(layout,row)
@@ -280,12 +293,13 @@ function service(layout,remote,deps={}){
      if(runs.length!==1)return null
      const [entry]=runs
      if(!entry.verified||entry.queueUnconfirmed||entry.state==="未确认")return null
+     if(!prepare)return entry
      const record={...entry,closed:row.closed,
        closingNote:row.detail||(row.cleanup==="none"?"未接管模拟器":"模拟器供下一轮复用")}
      try{harvest(layout,record)}catch{log('本次仓库记录不可用')}
      record.loot=roundLoot(layout,entry,row)
      return record
-   }catch{log('本次仓库记录不可用');return null}
+   }catch{return logUnavailable}
  }
  // Registration and final receipts are local transactions. The delivery
  // chain serializes the one external operation and never retries it.
@@ -313,13 +327,17 @@ function service(layout,remote,deps={}){
      if(skip)return skip
      // Rendering and publishing are asynchronous. Revalidate the original
      // receipt before claiming the POST, without harvesting a second time.
-     if(row.daily&&["成功","失败"].includes(row.status)){
-       const {runs}=summary(layout,row)
-       const [fresh]=runs
-       if(runs.some(run=>run.queueConflict)||
-          (prepared&&(runs.length!==1||!fresh.verified||fresh.queueUnconfirmed||
-            fresh.id!==prepared.id||fresh.pid!==prepared.pid||fresh.state!==prepared.state)))
-         return store.holdConflict(row.id)
+     const legacy=row.id.startsWith("daily:")
+     if(legacy||(row.daily&&["成功","失败"].includes(row.status))){
+       const fresh=legacy?legacyRecord(row,false):dailyRecord(row,false)
+       // A large log read can outlast the grant or the 24-hour window.
+       const stop=check(current)
+       if(stop)return stop
+       if(fresh===logUnavailable)return store.waitForLog(current,row.id)
+       if(fresh===conflicting||(prepared&&!sameExecution(fresh,prepared)))
+         return legacy?store.waitForLog(current,row.id):store.holdConflict(row.id)
+       // Evidence appeared while preparing text. Rebuild from it on the next scan.
+       if(!prepared&&(fresh||legacy))return store.waitForLog(current,row.id)
      }
      const bounds=prepared?.depotStatus&&prepared.window
      store.claim(current,row.id,bounds&&{logId:prepared.id,started:bounds.started,ended:bounds.ended})
@@ -329,8 +347,10 @@ function service(layout,remote,deps={}){
    try{
      const s=load(),skip=check(s)
      if(skip)return skip
+     const prepared=record||dailyRecord(row)
      if(!deps.key&&!fs.lstatSync(keyfile,{throwIfNoEntry:false}))return store.close(s,row.id,"未配置 Bark")
-     result=await deliver(row,record,beforePost)
+     if(prepared===logUnavailable)return store.waitForLog(s,row.id)
+     result=await deliver(row,prepared,beforePost)
    }catch(error){
      if(!claimed){
        // A resume may have joined this in-flight preparation just as the
@@ -353,8 +373,7 @@ function service(layout,remote,deps={}){
    }
    return claimed?store.finish(row.id,result.status):result
  }
- async function deliver(row,record,beforePost){
-   const r=record||dailyRecord(row)
+ async function deliver(row,r,beforePost){
    // Keep the original pending ticket until the two outcomes agree.
    if(r===conflicting||(!r&&store.receipt(row.id)===conflicting))return store.holdConflict(row.id)
    if(r)return send({op:"report",id:r.id,roundId:row.id,record:r,automatic:true,beforePost:()=>beforePost(r)})
@@ -416,13 +435,15 @@ function service(layout,remote,deps={}){
      if(row)store.restore(row,row.ticket)
    }catch{ /* Older workers have no checkpoint. Leave existing pending rows intact. */ }
  }
- function legacyRecord(row){
+ function legacyRecord(row,prepare=true){
    if(closing.has(row.id))return
-   // The old daily worker did not write a queue row. Only its verified
-   // execution receipt can supply a report. Never synthesize a queue result.
-   const run=legacyRun(layout,row.id)
-   if(!run||run.state!==row.status)return
-   return {...run,loot:roundLoot(layout,run)}
+   // A legacy worker has no queue row. A failed read defers only this
+   // ticket, allowing independent reports to continue in the same pass.
+   try{
+     const run=legacyRun(layout,row.id)
+     if(!run||run.state!==row.status)return
+     return prepare?{...run,loot:roundLoot(layout,run)}:run
+   }catch{return logUnavailable}
  }
  let resuming
  return {
@@ -436,11 +457,10 @@ function service(layout,remote,deps={}){
   restoreReceipt:store.restoreReceipt,
   receipt,
   async round(row,authorized,ticket=store.capture(),onRegistered,canResume){
-    // Depot history is independent of whether automatic notifications are on.
-    const record=authorized&&dailyRecord(row)
-    if(ticket?.auto===false)return "未开启自动战报"
     if(onRegistered)handingOff.add(row.id)
-    const terminal=await store.register(row,ticket)
+    const terminal=ticket?.auto===false?"未开启自动战报":await store.register(row,ticket)
+    // Register first. Depot history still applies when notifications are off.
+    const record=row.daily&&authorized&&permitted(generation)&&dailyRecord(row)
     if(terminal){handingOff.delete(row.id);return terminal}
     if(onRegistered&&!await onRegistered())return unregistered
     handingOff.delete(row.id)
