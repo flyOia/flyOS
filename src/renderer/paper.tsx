@@ -35,6 +35,7 @@ import {Banner} from "./cover";
 import { pad, PluginPage } from "./widgets";
 import "./paper.css";
 import {holdSort,ordered,useDisplayOrder} from "./hold-sort";
+import {useWidgetTabScroll} from "./scroll";
 import StationTrend from "../../packages/charger-monitor/ui/station-trend";
 function Tool({ title, run, children, cls = "",drag }: any) {
   return (
@@ -63,6 +64,14 @@ const shortTime = (t: number) => {
     pad(d.getMinutes())
   );
 };
+function WidgetTabs({label,tabs,currentId,reorderTabs,select}) {
+  const active=useWidgetTabScroll(tabs,currentId);
+  return <nav className="widgetTabs" aria-label={label+"组件切换"}>
+    {tabs.map(t=><button {...holdSort(t.id,"x",reorderTabs)} key={t.id} title={t.name}
+      aria-pressed={t.id===currentId} ref={t.id===currentId?active:null}
+      onClick={()=>select(t.id)}>{t.name}</button>)}
+  </nav>;
+}
 function Week({ now }) {
   const [offset, set] = useState(0);
   const dates = Array.from(
@@ -430,11 +439,8 @@ export function Paper({
               {columns.map(({side,tabs,current,select,surface,reorderTabs})=>{
                 const label=side==="left"?"左栏":"右栏";
                 return <section key={side} className="rightWidgets dashboardSlot" aria-label={label}>
-                  {tabs.length>1&&<nav className="widgetTabs" aria-label={label+"组件切换"}>
-                    {tabs.map(t=><button {...holdSort(t.id,"x",reorderTabs)} key={t.id} title={t.name} aria-pressed={t===current}
-                      ref={b=>{if(b&&t===current&&!document.body.classList.contains("flySorting"))b.scrollIntoView({block:"nearest",inline:"nearest"})}}
-                      onClick={()=>select(t.id)}>{t.name}</button>)}
-                  </nav>}
+                  {tabs.length>1&&<WidgetTabs label={label} tabs={tabs} currentId={current?.id}
+                    reorderTabs={reorderTabs} select={select}/>}
                   {current?.id==="homework"?<Homework launch={launch} now={now} plugins={plugins} samples={samples} modal={modal}/>:
                     current?<>
                       <h2><LayoutGrid/>{current.name}<span/>

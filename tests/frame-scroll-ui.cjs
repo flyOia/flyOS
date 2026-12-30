@@ -63,6 +63,7 @@ app.whenReady().then(async()=>{
   }
   win.webContents.debugger.attach("1.3");
   for(const [source,row] of [
+    ["ai-quota/overview.html",{name:"模拟周额度",value:72}],
     ["ai-quota/ui/balance-view.html",{name:"模拟额度",value:50}],
     ["homework/board.html",{group:"未交",title:"模拟作业",course:"模拟课程",status:"未交"}]
   ]){
@@ -70,6 +71,7 @@ app.whenReady().then(async()=>{
     await sendData({rows:Array(20).fill(row)});
     await checkBars("html","body");
     await checkBoundary("html");
+    await checkBoundary("body");
     await wheel("html");
     assert.ok(await evaluate("scrollY>0"),source);
     console.log(source,"页面滚动通过");

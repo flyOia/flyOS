@@ -37,6 +37,55 @@ test("拖动只调整可见槽位，隐藏、停用或移除后仍记住原顺�
   assert.deepEqual(railOrder(order,catalog,["d","x"]),order);
 });
 
+test("组件标签横滑后保留位置，仅在选中项或顺序变化时沿栏内横向定位",t=>{
+  const React=require("react");
+  const {useWidgetTabScroll}=require("../src/renderer/scroll.ts");
+  const outer={scrollTop:55},moves=[];
+  let sorting=false,reduce=false,previous;
+  const nav={parentElement:outer,scrollLeft:0,clientWidth:170,
+    ownerDocument:{
+      body:{classList:{contains:name=>name==="flySorting"&&sorting}},
+      defaultView:{matchMedia:query=>({matches:query==="(prefers-reduced-motion: reduce)"&&reduce})}
+    },
+    scrollTo(options){moves.push(options);this.scrollLeft=options.left}};
+  const active={current:null};
+  t.mock.method(React,"useRef",()=>active);
+  // Apply React's dependency comparison to fresh tab objects on each render.
+  t.mock.method(React,"useLayoutEffect",(effect,deps)=>{
+    if(!previous||deps.some((dep,i)=>!Object.is(dep,previous[i])))effect();
+    previous=deps;
+  });
+  const render=(id,order="abcd")=>{
+    active.current={parentElement:nav,offsetLeft:order.indexOf(id)*90,offsetWidth:80,
+      scrollIntoView(){assert.fail("不应滚动祖先容器")}};
+    assert.equal(useWidgetTabScroll([...order].map(id=>({id})),id),active);
+  };
+  render("a");
+  nav.scrollLeft=145;
+  render("a");render("a");
+  assert.equal(nav.scrollLeft,145);
+  assert.deepEqual(moves,[]);
+  render("b");
+  render("c"); // Already fully visible at the right edge.
+  assert.deepEqual(moves,[{left:90,behavior:"smooth"}]);
+  reduce=true;
+  render("c","abdc");
+  render("c","eabdc");
+  assert.deepEqual(moves.slice(1),[{left:180,behavior:"instant"},{left:270,behavior:"instant"}]);
+  sorting=true;
+  render("a","eabdc");
+  sorting=false;
+  render("a","eabdc");
+  assert.equal(moves.length,3);
+  assert.equal(nav.scrollLeft,270);
+  render("b","eabdc");
+  assert.deepEqual(moves.at(-1),{left:180,behavior:"instant"});
+  nav.clientWidth=60;
+  render("e","eabdc");
+  assert.deepEqual(moves.at(-1),{left:0,behavior:"instant"});
+  assert.equal(outer.scrollTop,55);
+});
+
 test("插件筛选同时匹配名称、摘要、分类和启停状态", async () => {
   const {filterPlugins} = await model;
   const plugins = [
@@ -145,6 +194,19 @@ test("日常版清理示例并保留自定义快捷项，沙盒不会默认引�
   assert.equal(old.entries.length,1);
   assert.equal(old.entries[0].icon,"personal");
   assert.equal(old.entries[0].target,"app.exe");
+});
+
+test("额度概览独立隐藏滚动条并隔离滚动边界，保留溢出内容",()=>{
+  const html=fs.readFileSync(path.resolve("packages/ai-quota/overview.html"),"utf8");
+  const css=html.match(/<style>([\s\S]*?)<\/style>/)[1];
+  const root=css.match(/html,\s*body\s*\{([^}]*)\}/)?.[1]||"";
+  assert.match(root,/scrollbar-width:\s*none/);
+  assert.match(root,/overscroll-behavior:\s*contain/);
+  assert.match(css,/::-webkit-scrollbar\s*\{[^}]*display:\s*none/);
+  for(const [,selectors,rules] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)){
+    if(selectors.split(",").some(s=>["*","html","body","main"].includes(s.trim())))
+      assert.doesNotMatch(rules,/overflow(?:-[xy])?\s*:[^;]*(?:hidden|clip)/);
+  }
 });
 
 test("额度面板的余额与曲线使用同一种货币，手动百分比和 Codex 不受影响",()=>{
