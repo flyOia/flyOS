@@ -1,19 +1,23 @@
 const path=require('node:path'),fs=require('node:fs'),policy=require('./maa-state.cjs');
 const rel=k=>k.split(path.sep).join('/');
-const display=k=>String(k).replace(/[\x00-\x1f\x7f]/g,'?').slice(0,190);
-function reason(a,approved,baseline){
+const displayLimit=190;
+const display=k=>String(k).replace(/[\x00-\x1f\x7f]/g,'?').slice(0,displayLimit);
+function reason(a,approved,baseline,onlyVisible=false){
  if(a.invalid)return a.invalid;
  if(!approved||approved===a.digest)return "";
  if(!baseline||baseline.digest!==approved||!baseline.parts)return 'MAA · 授权策略已升级或缺少文件基线，请复核后重新启用';
  const prior=baseline.parts,now=a.parts;
  const changes=[];
- for(const k of new Set([...Object.keys(prior),...Object.keys(now)])){
+ // When listing failed, report only edits the scan could actually see.
+ const files=onlyVisible ? Object.keys(now) : new Set([...Object.keys(prior),...Object.keys(now)]);
+ for(const k of files){
    if(prior[k]===now[k])continue;
    const type=!Object.hasOwn(now,k)?'已删除':!Object.hasOwn(prior,k)?'已新增':k.startsWith("app/config/")?'受保护配置变化':'文件内容变化';
    const resource=a.maaPolicy?.resources&&require("./maa-items.cjs").eligible(k);
    changes.push(display(k)+' · '+type+(resource?"（无法核实官方资源）":""));
    if(changes.length===4)break;
  }
+ if(onlyVisible&&!changes.length)return "";
  return 'MAA · '+(changes.join('，')||'校验策略变化')+'，请复核后重新启用';
 }
 function describe(err){
@@ -22,12 +26,12 @@ function describe(err){
    // Use the path built from the plugin listing, never the OS error's path.
    const name=display(err.relative.replace(/[\\·\u202a-\u202e\u2066-\u2069]/g,"?")).slice(0,110);
    const step=err.operation==="readdir"?"读取目录 readdir":
-     err.operation==="readFile"?"读取配置内容 readFile":
+     err.operation==="readFile"?(err.runtimeRule?"读取运行文件内容 readFile":"读取配置内容 readFile"):
      err.operation==="lstat-after"?"读取后复查文件属性 lstat":"读取文件属性 lstat";
    return name+" · "+step+" ("+err.code+")";
  }
  const msg=String(err.message||'');
- const safe=msg.match(/^([^\r\n]+?) · (公告格式、大小或链接未通过校验|版本摘要结构、版本号或官方详情地址未通过校验|等待官方物品资源核验|运行文件属性暂不可读|调试 PNG 无效、超限或写入中|JSON 不完整、含歧义或状态结构不符|路径或链接错误|不允许链接文件|非普通文件或多重硬链接|读取失败或写入中|ID 或 JSON 存在歧义|非法运行例外|必须为完整应用|JSON 无效)$/);
+ const safe=msg.match(/^([^\r\n]+?) · (公告格式、大小或链接未通过校验|版本摘要结构、版本号或官方详情地址未通过校验|等待官方物品资源核验|调试 PNG 无效、超限或写入中|JSON 不完整、含歧义或状态结构不符|路径或链接错误|不允许链接文件|非普通文件或多重硬链接|读取失败或写入中|ID 或 JSON 存在歧义|非法运行例外|必须为完整应用|JSON 无效)$/);
  if(msg==="MAA 运行文件规则无效，请重新检查")return "maa-authorized-files.json · 运行文件规则无效，请核对原件后重启";
  if(safe)return display(safe[1])+' · '+safe[2];
  if(err.path)return display(path.basename(err.path))+' · 无法读取或正在写入';
@@ -59,7 +63,8 @@ function review(read, {grant, baseline, wait, busy, version, paused = false, now
   } catch (error) {
     const data = policy.isRuntimePending(error);
     const config = policy.isConfigPending(error);
-    const scan = error instanceof policy.ScanError;
+    const failure = error.readFailure || error;
+    const scan = failure instanceof policy.ScanError;
     // A recognized path alone is insufficient. Require the loader's
     // comparison of the protected files, including this configuration.
     const matching = grant && error.protectedDigest === grant;
@@ -69,8 +74,11 @@ function review(read, {grant, baseline, wait, busy, version, paused = false, now
     if (!paused && ((data && matching) || knownConfig)) {
       const time = now();
       if (wait?.grant !== grant) wait = {at:time, busy, grant, reason:describe(error)};
-      const failure=error.directory || error;
-      if (failure instanceof policy.ScanError && !wait.scan) wait={...wait,scan:describe(failure)};
+      if (scan && !wait.scan) {
+        // An idle runtime probe may briefly race a file rotation. Keep its
+        // evidence for a timeout without filling history on every retry.
+        wait={...wait,scan:describe(failure),idleRead:!!failure.runtimeRule && !wait.busy};
+      }
       const left = waitLimit - (time - wait.at);
       if (wait.expired || left<=0) return timeout();
       return {wait, retry:Math.min(300,left), plugin:{
@@ -80,12 +88,16 @@ function review(read, {grant, baseline, wait, busy, version, paused = false, now
         ...(wait.scan && {problem:"MAA · "+wait.scan+"，等待复核，保留原授权代次"}),
       }};
     }
-    let problem="MAA · " + describe(error);
-    if ((config || (data && !scan)) && error.parts && grant && !matching && !paused) {
-      const diff=reason({digest:error.protectedDigest,parts:error.parts},grant,baseline);
-      problem=scan ? diff+"（"+describe(error)+"），原授权代次失效" : diff;
+    let problem="MAA · " + describe(failure);
+    const diff=(config || data || scan) && error.parts && grant && !matching && !paused &&
+      reason({digest:error.protectedDigest,parts:error.parts},grant,baseline,error.incompleteListing);
+    if (diff) {
+      // Leave room for the actual I/O error in the bounded audit record.
+      const suffix=scan ? "（"+describe(failure)+"），原授权代次失效" : "";
+      const room=displayLimit-suffix.length;
+      problem=(scan && diff.length>room ? diff.slice(0,room-1)+"…" : diff)+suffix;
     } else if (scan) {
-      const cause=!grant ? "未通过校验" : error.retryable&&!matching ?
+      const cause=!grant ? "未通过校验" : failure.retryable&&!matching ?
         "受保护文件无法核对，原授权代次失效" : "无法完成校验，原授权代次失效";
       problem+="，"+cause;
     }

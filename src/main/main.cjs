@@ -492,6 +492,9 @@ function scanPlugins() {
     else retryApprovalsLater();
   }
   const ready=approvalState==="ready";
+  // A timeout or a protected change can clear interruptedGrant during this scan.
+  // Keep the comparison digest for local diagnostics only.
+  const interruptedForAudit=approvalTimer && interruptedGrant;
   if(ready)baseline=maaAuth.recoverBaseline(maaBaseline,allowed.maa,baseline);
   let next = {},
     bad = approvalIssue?[approvalIssue]:[];
@@ -524,14 +527,14 @@ function scanPlugins() {
   pluginErrors=bad;
   registry = next;
   if(ready&&maaRuntimeReady&&!maaQueue&&!paused.has("maa"))startMaaRuntime();
-  publishPlugins(false);
+  publishPlugins(false,interruptedForAudit);
   // Publication can recheck the same file for a report. Reset retries only
   // when that read has also succeeded.
   if(approvalState==="ready")approvalAttempts=0;
   if(retryingApproval&&!approvalTimer)maaQueue?.approvalSettled?.(approvalState==="ready"&&!quitting);
   if(startupSchedules.length&&(maaQueue||(!approvalTimer&&!runtimeTimer)))releaseStartupSchedules();
 }
-function publishPlugins(onlyMaa) {
+function publishPlugins(onlyMaa,interruptedForAudit) {
   const next=registry, bad=pluginErrors.slice(), suspended=new Map();
   if(next.maa?.problem&&!next.maa.runtimePending)bad.push(next.maa.problem);
   if(!next.maa?.runtimePending && !(approvalTimer && interruptedGrant)){
@@ -539,8 +542,12 @@ function publishPlugins(onlyMaa) {
     maaQueue?.reviewSettled?.();
   }
   if(next.maa?.runtimePending&&!next.maa.invalid&&allowed.maa)suspended.set("maa",allowed.maa);
-  if(approvalState==="ready"&&!paused.has("maa")&&(!next.maa?.runtimePending||next.maa.problem))
-    maaAudit.observe(next.maa,allowed.maa,baseline,maaWriteStarted?.busy??maaQueue?.busy(),maaWriteStarted?.at);
+  const auditGrant=approvalState==="ready" ? allowed.maa : interruptedForAudit;
+  const recordReview=next.maa?.runtimePending
+    ? next.maa.problem && !maaWriteStarted?.idleRead
+    : approvalState==="ready" || (interruptedForAudit && next.maa?.problem);
+  if(recordReview && !paused.has("maa"))
+    maaAudit.observe(next.maa,auditGrant,baseline,maaWriteStarted?.busy??maaQueue?.busy(),maaWriteStarted?.at);
   if(runtimeIssue)bad.push(runtimeIssue);
   if(!onlyMaa&&!walletAuthorized(walletJob))revokeWallet();
   for (const [id, job] of pending) {

@@ -172,28 +172,29 @@ function kind(k){
  }
  return "";
 }
-// Only recognized runtime data can wait for a transient metadata failure.
-// The loader still verifies every protected file before permitting a wait.
 class RuntimeWrite extends Error {}
 const transientIO = new Set(["EBUSY","EACCES","EPERM","EAGAIN","EINTR","ENOENT"]);
-// A failed directory listing is never a runtime-file exemption. Only a
-// descendant of app already seen as a directory can qualify for a rescan.
+const fileReads = new Set(["lstat","readFile","lstat-after"]);
+const runtimeData = type => ["frame","stats","daily","log","announcement","summary"].includes(type);
+// Only wrap filesystem calls. A parser failure is never evidence of a
+// transient read error, even if the parser supplies its own error code.
 class ScanError extends Error {
   constructor(operation, relative, code) {
     super("MAA 文件扫描失败");
     this.operation=operation;
     this.relative=relative || ".";
     this.code=typeof code==="string" && /^E[A-Z0-9]{1,15}$/.test(code) ? code : "UNKNOWN";
-    this.retryable=operation==="readdir" && relative.startsWith("app/") && transientIO.has(this.code);
+    // A directory must already have been listed under app. For data files
+    // the loader must also check the selected rule and protected digest.
+    const rule=fileReads.has(operation) ? kind(relative) : "";
+    if(runtimeData(rule))this.runtimeRule=rule;
+    this.retryable=transientIO.has(this.code) &&
+      (operation==="readdir" ? relative.startsWith("app/") : !!this.runtimeRule);
   }
 }
-const runtimeData = type => ["frame","stats","daily","log","announcement","summary"].includes(type);
 function metadata(file, k, operation="lstat") {
   try { return fs.lstatSync(file,{bigint:true}); }
-  catch (err) {
-    if (!transientIO.has(err.code) || !runtimeData(kind(k))) throw new ScanError(operation,k,err.code);
-    throw Object.assign(new RuntimeWrite(k+" · 运行文件属性暂不可读"), {relative:k, code:err.code});
-  }
+  catch (err) { throw new ScanError(operation,k,err.code); }
 }
 
 // No protected projection can be trusted until the whole configuration
@@ -203,7 +204,7 @@ function isConfigPending(err){
  // A known configuration must still be present. Directory retries and
  // runtime-data exceptions have different rules for a missing path.
  return err instanceof ConfigWrite || (err instanceof ScanError &&
-   ["lstat","readFile","lstat-after"].includes(err.operation) &&
+   fileReads.has(err.operation) &&
    err.code!=="ENOENT" && transientIO.has(err.code) && kind(err.relative)==="config");
 }
 const pngHeader=Buffer.from("89504e470d0a1a0a0000000d49484452","hex");
@@ -232,10 +233,7 @@ function validate(f,k,type,st){
  try{
    check(st.size<=limit);
    try{raw=fs.readFileSync(f)}
-   catch(err){
-     if(type==="config")throw new ScanError("readFile",k,err.code);
-     throw err;
-   }
+   catch(err){throw new ScanError("readFile",k,err.code)}
    check(raw.length>0&&raw.length<=limit);
    if(type==="frame")require("./maa-png.cjs").validateFrame(raw);
    else if(type==="announcement")cache.announcement(raw);
@@ -248,8 +246,7 @@ function validate(f,k,type,st){
    check(!changed);
    return result||null;
  }catch(err){
-   if(err instanceof RuntimeWrite)throw err;
-   if(type==="config" && err instanceof ScanError){
+   if(err instanceof ScanError){
      // Even when the final stat fails, an observed change is evidence
      // against the old grant. It can never be used to approve a plugin.
      if(result)err.projection=result;
@@ -260,7 +257,7 @@ function validate(f,k,type,st){
      type==="frame"?" · 调试 PNG 无效、超限或写入中":" · JSON 不完整、含歧义或状态结构不符");
    if(type==="config"&&(changed||err instanceof MissingJSONInput||raw?.length===0))
      throw Object.assign(new ConfigWrite(message),{relative:k,projection:result});
-   if(runtime&&(changed||err instanceof MissingJSONInput||err instanceof cache.PartialNotice||raw?.length===0||transientIO.has(err.code)||
+   if(runtime&&(changed||err instanceof MissingJSONInput||err instanceof cache.PartialNotice||raw?.length===0||
        raw&&raw.length<=8388608&&incomplete(type,raw)))throw Object.assign(new RuntimeWrite(message),{relative:k});
    throw Error(message);
  }

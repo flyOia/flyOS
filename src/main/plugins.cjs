@@ -94,10 +94,17 @@ function digestFiles(dir,scan,manifest,maaPolicy,options){
       native.update(hash().update(JSON.stringify(contract)).digest());
     }else native.update(digest);
   }
-  let size=0, unfinished=scan.interrupted;
+  let size=0, unfinished, scanFailure=scan.interrupted;
   // A partial package never enters the cache. Continue hashing protected
   // files so a changed script takes precedence over a busy runtime file.
   function pending(error) {
+    if(error instanceof policy.ScanError && error.runtimeRule){
+      if(!policy.allows(maaPolicy,error.runtimeRule))throw error;
+      // Keep the first real I/O failure ahead of ordinary short writes.
+      // A permanent error must still block a simultaneous retryable one.
+      if(!scanFailure || scanFailure.retryable&&!error.retryable)scanFailure=error;
+      return;
+    }
     if(!policy.isRuntimePending(error))throw error;
     // A half-written file takes precedence over a metadata-only lookup.
     // Never let a simultaneous lookup grant manual wait eligibility to it.
@@ -230,15 +237,17 @@ function digestFiles(dir,scan,manifest,maaPolicy,options){
     if(mobile||native)recordDigest(k,record.digest);
     h.update(record.digest);
   }
-  if(blockedConfigs.length){
-    // Diagnose the first I/O error but require a match for every blocked
-    // config, including any projection read before a failed final stat.
-    unfinished=blockedConfigs.find(error=>error instanceof policy.ScanError) ?? blockedConfigs[0];
+  if(blockedConfigs.length && (!scanFailure || scanFailure.retryable)){
+    // Every blocked config must match, including projections read before a
+    // failed final stat. Keep the directory, then config, then data diagnostic.
+    const configFailure=blockedConfigs.find(error=>error instanceof policy.ScanError);
+    unfinished=configFailure ?? blockedConfigs[0];
     unfinished.configFiles=blockedConfigs.map(error=>error.relative);
-    unfinished.directory=scan.interrupted;
-  }
+    unfinished.readFailure=configFailure ? scan.interrupted : scanFailure;
+  }else if(scanFailure)unfinished=scanFailure;
   if(unfinished){
     // A diagnostic comparison only. Never return or cache this as a plugin.
+    unfinished.incompleteListing=!!scan.interrupted;
     unfinished.protectedDigest=h.digest("hex");
     unfinished.parts=parts;
     throw unfinished;
