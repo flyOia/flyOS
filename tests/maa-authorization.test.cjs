@@ -371,8 +371,8 @@ for(const changed of [false,true]){
 }
 
 const gui="app/config/gui.new.json";
-const configSteps=["lstat","readFile","lstat-after"];
-function blockConfig(t,file,step,code,hold=false){
+const fileReadSteps=["lstat","readFile","lstat-after"];
+function blockFileRead(t,file,step,code,hold=false){
   const method=step==="readFile"?"readFileSync":"lstatSync",read=fs[method];
   const target=step==="lstat-after"?2:1;
   let calls=0,failures=0;
@@ -409,11 +409,187 @@ async function claimedDaily(t,source){
   return {...h,check:()=>h.exec("recheckMaa()"),config:path.join(h.live,gui),generation,ready,finish};
 }
 
-for(const source of ["电脑","定时"])for(const step of configSteps){
+const notice="app/cache/announcement.md",report="app/data/DailyReport/2026-12-29.json";
+for(const source of ["电脑","定时"])for(const [name,bytes] of [
+  [frame,png],[notice,"### 更新公告\n新版本"],[report,'{"version":1,"sessions":[]}'],
+]){
+  for(const [step,code] of [["lstat","EACCES"],["readFile","EBUSY"],["lstat-after","EINTR"]]){
+    test("启动期间运行文件读取受阻，恢复后保留审计且只下发一次 · "+[source,name,step].join(" "),async t=>{
+      const h=await claimedDaily(t,source),file=path.join(h.live,name);
+      fs.mkdirSync(path.dirname(file),{recursive:true});
+      fs.writeFileSync(file,bytes);
+      const unlock=blockFileRead(t,file,step,code);
+      assert.equal(h.check(),false);
+      unlock();
+      assert.ok(h.exec("registry.maa.runtimePending && !registry.maa.invalid && !registry.maa.keepReservation"));
+      assert.ok(!h.exec("enabled(registry.maa)||registry.maa.digest||appCache.has(maaKey)"));
+      assert.equal(h.exec("maaGeneration"),h.generation);
+      if(source==="电脑")assert.ok(h.check());
+      await h.finish(true);
+      const history=auth.audit(h.home).history();
+      assert.equal(history.length,1);
+      const [entry]=history;
+      assert.equal(entry.busy,true);
+      assert.equal(entry.diff[0].file,name);
+      assert.equal(entry.diff[0].change,"等待复核");
+      assert.match(entry.reason,step==="readFile"?/运行文件内容 readFile/:step==="lstat-after"?/读取后.*lstat/:/读取文件属性 lstat/);
+      assert.match(entry.reason,new RegExp(code+".*等待复核.*保留原授权代次"));
+      assert.doesNotMatch(entry.reason,/配置|PNG 无效|公告格式|JSON 不完整/);
+    });
+  }
+}
+
+for(const [mode,step,code] of [
+  ["timeout","readFile","EPERM"],["revoke","lstat","ENOENT"],["hard","readFile","EIO"],
+  ["unknown","lstat-after","private-code"],["script","lstat-after","EAGAIN"],["script","readFile","EIO"],
+]){
+  test("运行文件读取故障不能恢复失效的原轮 · "+[mode,step,code].join(" "),async t=>{
+    const h=await claimedDaily(t,step==="readFile"?"定时":"电脑");
+    fs.writeFileSync(h.file,png);
+    const script=path.join(h.live,"worker.py"),original=fs.readFileSync(script);
+    if(mode==="script")fs.appendFileSync(script,"# changed");
+    const unlock=blockFileRead(t,h.file,step,code);
+    assert.equal(h.check(),false);
+    unlock();
+    const waiting=mode==="timeout"||mode==="revoke";
+    assert.equal(h.exec("!!registry.maa.runtimePending"),waiting);
+    const reason=h.exec("maaAudit.history()[0].reason");
+    assert.ok(reason.includes(frame));
+    assert.ok(reason.includes(mode==="unknown"?"UNKNOWN":code));
+    assert.doesNotMatch(reason,/PNG 无效|private-/);
+    if(!waiting)assert.match(reason,/原授权代次失效/);
+    if(mode==="script"){
+      assert.match(reason,/worker\.py.*文件内容变化/);
+      fs.writeFileSync(script,original);
+    }
+    if(mode==="revoke"){
+      const file=path.join(h.home,"enabled.json"),grant=fs.readFileSync(file);
+      fs.writeFileSync(file,"{}");
+      assert.equal(h.check(),false);
+      fs.writeFileSync(file,grant);
+    }
+    if(mode==="timeout"){
+      const first=h.exec("maaWriteStarted.at");
+      const second=blockFileRead(t,h.file,"lstat","EINTR");
+      assert.equal(h.check(),false);
+      second();
+      assert.equal(h.exec("maaWriteStarted.at"),first);
+      assert.equal(h.exec("maaAudit.history().length"),1);
+      h.exec("maaWriteStarted.at-=3200");
+      assert.equal(h.check(),false);
+      assert.match(h.exec("maaAudit.history()[0].reason"),/readFile.*EPERM.*复核超时.*原授权代次失效/);
+    }
+    assert.ok(h.check());
+    const row=await h.finish(false);
+    if(mode==="timeout")assert.match(row.detail,/ADB 就绪后复核.*复核超时/);
+    else assert.doesNotMatch(row.detail,/复核超时/);
+  });
+}
+
+test("空闲时运行文件读取受阻，复核超时才保存诊断",t=>{
+  const h=queueFixture(t,()=>assert.fail("空闲复核不应执行任务"));
+  fs.writeFileSync(h.file,png);
+  const unlock=blockFileRead(t,h.file,"readFile","EBUSY");
+  assert.equal(h.exec("recheckMaa()"),false);
+  unlock();
+  assert.match(h.exec("registry.maa.problem"),/readFile.*EBUSY.*等待复核/);
+  assert.equal(h.exec("maaAudit.history().length"),0);
+  assert.equal(h.exec("maaWriteStarted.at-=3200;recheckMaa()"),false);
+  const [entry]=auth.audit(h.home).history();
+  assert.equal(entry.busy,false);
+  assert.match(entry.reason,/readFile.*EBUSY.*复核超时.*代次失效/);
+});
+
+test("多处受保护文件变化时，审计保留首项变化和读取故障",t=>{
+  const {a,dir,home,write}=setup(t);
+  write(frame,png);
+  write("worker.py","# changed");
+  for(let i=0;i<3;i++)write("app/other"+i+"-".repeat(50)+".py","# added");
+  const unlock=blockFileRead(t,path.join(dir,frame),"readFile","EIO");
+  const {plugin,wait}=auth.review(()=>read(dir),{grant:a.digest,baseline:a,busy:true});
+  unlock();
+  assert.equal(wait,null);
+  auth.audit(home).observe(plugin,a.digest,a,true);
+  const [entry]=auth.audit(home).history();
+  assert.ok(entry.reason.includes(frame));
+  assert.match(entry.reason,/worker\.py.*文件内容变化.*readFile.*EIO.*代次失效/);
+});
+
+test("短写不单独记入审计，叠加读取错误时保留操作且不放宽配置复核",async t=>{
+  const h=await claimedDaily(t,"电脑");
+  const file=path.join(h.live,notice),config=fs.readFileSync(h.config);
+  fs.mkdirSync(path.dirname(file),{recursive:true});
+  fs.writeFileSync(file,"### ");
+  assert.equal(h.check(),false);
+  assert.equal(h.exec("maaAudit.history().length"),0);
+  fs.writeFileSync(h.file,png);
+  fs.writeFileSync(h.config,"{");
+  const unlock=blockFileRead(t,h.file,"readFile","EBUSY");
+  assert.equal(h.check(),false);
+  unlock();
+  assert.ok(h.exec("registry.maa.runtimePending && registry.maa.invalid && registry.maa.keepReservation"));
+  assert.match(h.exec("maaAudit.history()[0].reason"),/readFile.*EBUSY.*等待复核/);
+  fs.writeFileSync(h.config,config);
+  fs.writeFileSync(file,"### 更新");
+  await h.finish(true);
+});
+
+test("运行文件和配置同时受阻时，不可重试的错误优先于等待",t=>{
+  const {a,dir,write}=setup(t);
+  write(notice,"### 更新");
+  write(frame,png);
+  for(const blocked of [frame,notice]){
+    const release=[blockFileRead(t,path.join(dir,gui),"lstat","EBUSY"),
+      ...[frame,notice].map(name=>blockFileRead(t,path.join(dir,name),"readFile",name===blocked?"EIO":"EPERM"))];
+    const {plugin,wait}=auth.review(()=>read(dir,{maaParts:a.parts}),{grant:a.digest,baseline:a});
+    for(const unlock of release.reverse())unlock();
+    assert.equal(wait,null);
+    assert.ok(plugin.invalid&&!plugin.keepReservation&&!plugin.digest);
+    assert.ok(plugin.problem.includes(blocked));
+    assert.match(plugin.problem,/readFile.*EIO.*原授权代次失效/);
+  }
+});
+
+test("目录和运行文件同时受阻也要报告已读出的脚本修改，不误报被遮挡的文件已删除",t=>{
+  const {a,dir,write}=setup(t);
+  write(frame,png);
+  write("worker.py","# changed");
+  const release=blockDirectory(t,path.join(dir,"app/config"),"EACCES");
+  const unlock=blockFileRead(t,path.join(dir,frame),"readFile","EBUSY");
+  const {plugin,wait}=auth.review(()=>read(dir),{grant:a.digest,baseline:a});
+  unlock();release();
+  assert.equal(wait,null);
+  assert.match(plugin.problem,/worker\.py.*文件内容变化.*readdir.*EACCES.*原授权代次失效/);
+  assert.doesNotMatch(plugin.problem,/已删除/);
+});
+
+test("运行文件的读取故障不能绕过规则，真实内容错误不报告为 I/O",t=>{
+  const {dir,write,a}=setup(t);
+  const choices=[{mode:"strict"},{mode:"custom",rules:["daily"]}].map(maaPolicy=>read(dir,{maaPolicy}));
+  write(frame,png);
+  for(const baseline of choices)for(const step of fileReadSteps){
+    const unlock=blockFileRead(t,path.join(dir,frame),step,"EBUSY");
+    const {plugin,wait}=auth.review(()=>read(dir,{maaPolicy:baseline.maaPolicy}),{grant:baseline.digest,baseline});
+    unlock();
+    assert.equal(wait,null);
+    assert.ok(plugin.invalid&&!plugin.digest);
+  }
+  fs.unlinkSync(path.join(dir,frame));
+  for(const [name,content,match] of [[frame,"bad",/PNG 无效/],[notice,"bad",/公告格式/],[report,"{}",/JSON 不完整/]]){
+    write(name,content);
+    const {plugin,wait}=auth.review(()=>read(dir),{grant:a.digest,baseline:a});
+    assert.equal(wait,null);
+    assert.match(plugin.problem,match);
+    assert.doesNotMatch(plugin.problem,/readFile|lstat|UNKNOWN/);
+    fs.unlinkSync(path.join(dir,name));
+  }
+});
+
+for(const source of ["电脑","定时"])for(const step of fileReadSteps){
   for(const code of ["EBUSY","EACCES","EPERM","EAGAIN","EINTR"]){
     test("已授权配置暂不可读，原轮完整复核后只下发一次 · "+[source,step,code].join(" "),async t=>{
       const h=await claimedDaily(t,source);
-      const unlock=blockConfig(t,h.config,step,code);
+      const unlock=blockFileRead(t,h.config,step,code);
       assert.equal(h.check(),false);
       unlock();
       assert.ok(h.exec("registry.maa.runtimePending && registry.maa.invalid && registry.maa.keepReservation"));
@@ -433,7 +609,7 @@ for(const source of ["电脑","定时"])for(const step of configSteps){
 
 test("配置持续受阻时原轮等待，拒绝新的电脑和手机请求",async t=>{
   const h=await claimedDaily(t,"定时");
-  const unlock=blockConfig(t,h.config,"readFile","EACCES",true);
+  const unlock=blockFileRead(t,h.config,"readFile","EACCES",true);
   h.ready.resolve();await h.waiting();
   await assert.rejects(h.ctx.runMaa("电脑"),/授权/);
   await assert.rejects(h.queue.submit({daily:true},{source:"手机",requestId:"blocked"}),/授权/);
@@ -445,11 +621,11 @@ test("配置持续受阻时原轮等待，拒绝新的电脑和手机请求",asy
 
 test("更换配置读取操作和错误码仍从首次受阻计时，晚到的成功检查不能恢复原轮",async t=>{
   const h=await claimedDaily(t,"电脑");
-  const read=blockConfig(t,h.config,"readFile","EBUSY");
+  const read=blockFileRead(t,h.config,"readFile","EBUSY");
   assert.equal(h.check(),false);
   read();
   const start=h.exec("maaWriteStarted.at");
-  const stat=blockConfig(t,h.config,"lstat","EAGAIN");
+  const stat=blockFileRead(t,h.config,"lstat","EAGAIN");
   assert.equal(h.check(),false);
   stat();
   assert.equal(h.exec("maaWriteStarted.at"),start);
@@ -479,7 +655,7 @@ for(const [mode,step,problem] of [
     // Either observe the change during the blocked scan, or only on recovery.
     const simultaneous=mode==="script"||mode==="observed";
     if(simultaneous)change();
-    const unlock=blockConfig(t,h.config,step,"EBUSY");
+    const unlock=blockFileRead(t,h.config,step,"EBUSY");
     assert.equal(h.check(),false);
     unlock();
     if(!simultaneous){
@@ -508,7 +684,7 @@ for(const maaPolicy of [{mode:"smart"},{mode:"custom",rules:["config"]}]){
       const file=path.join(dir,k),before=fs.readFileSync(file,"utf8");
       for(const changed of [false,true]){
         if(changed)write(k,before.replace(/original|backup/,"private-command"));
-        const unlock=blockConfig(t,file,"lstat-after","EBUSY");
+        const unlock=blockFileRead(t,file,"lstat-after","EBUSY");
         const {plugin}=auth.review(()=>read(dir,{maaPolicy,maaParts:baseline.parts}),{grant:baseline.digest,baseline});
         unlock();
         assert.equal(!!plugin.keepReservation,!changed,k);
@@ -531,8 +707,8 @@ test("多份配置同时受阻时，每份都要匹配原授权基线",t=>{
   for(const mode of ["unchanged","wrong-part","changed"]){
     const parts=mode==="wrong-part"?{...baseline.parts,[gui]:"0".repeat(64)}:baseline.parts;
     if(mode==="changed")write(gui,raw.replace("original","private-command"));
-    const first=blockConfig(t,path.join(dir,other),"lstat","EPERM");
-    const second=blockConfig(t,path.join(dir,gui),"lstat-after","EINTR");
+    const first=blockFileRead(t,path.join(dir,other),"lstat","EPERM");
+    const second=blockFileRead(t,path.join(dir,gui),"lstat-after","EINTR");
     const {plugin}=auth.review(()=>read(dir,{maaParts:parts}),{grant:baseline.digest,baseline:{...baseline,parts}});
     second();first();
     assert.equal(!!plugin.runtimePending,mode==="unchanged",mode);
@@ -542,13 +718,13 @@ test("多份配置同时受阻时，每份都要匹配原授权基线",t=>{
   }
 });
 
-for(const step of configSteps){
+for(const step of fileReadSteps){
   test("配置读取等待仅限已授权、允许且基线一致的配置 · "+step,t=>{
     const {dir,write,a}=setup(t);
     const strict=read(dir,{maaPolicy:{mode:"strict"}});
     const custom=read(dir,{maaPolicy:{mode:"custom",rules:["daily"]}});
     function denied(baseline,grant,code="EBUSY",key=gui){
-      const unlock=blockConfig(t,path.join(dir,key),step,code);
+      const unlock=blockFileRead(t,path.join(dir,key),step,code);
       const {plugin,wait}=auth.review(()=>read(dir,{maaPolicy:baseline?.maaPolicy,maaParts:baseline?.parts}),{grant,baseline});
       unlock();
       assert.equal(wait,null);
@@ -606,6 +782,40 @@ function blockDirectory(t,dir,code){
     return list(current,...args);
   });
   return ()=>fault.mock.restore();
+}
+
+for(const mode of ["恢复","超时","目录读取失败","撤权后重新启用"]){
+  test("授权文件同时被占用时仍保留本轮目录复核记录 · "+mode,async t=>{
+    const h=await claimedDaily(t,mode==="恢复"?"定时":"电脑");
+    const dir=path.join(h.live,"app","session");
+    fs.mkdirSync(dir);
+    const unlockDir=blockDirectory(t,dir,mode==="目录读取失败"?"EIO":"EPERM");
+    const unlockGrant=blockFileRead(t,path.join(h.home,"enabled.json"),"readFile","EBUSY",true);
+    assert.equal(h.check(),false);
+    assert.ok(h.exec("approvalState==='unknown' && !allowed.maa && !enabled(registry.maa)"));
+    if(mode==="超时"){
+      h.exec("maaWriteStarted.at-=4000");
+      assert.equal(h.check(),false);
+    }
+    unlockGrant();
+    unlockDir();
+    if(mode==="撤权后重新启用"){
+      const grants=path.join(h.home,"enabled.json"),original=fs.readFileSync(grants);
+      fs.writeFileSync(grants,"{}");
+      assert.equal(h.check(),false);
+      fs.writeFileSync(grants,original);
+    }
+    assert.ok(h.check());
+    const row=await h.finish(mode==="恢复");
+    const entries=auth.audit(h.home).history();
+    assert.equal(entries.length,mode==="超时"?2:1);
+    const [last]=entries;
+    assert.equal(last.busy,true);
+    assert.equal(last.diff[0].file,"app/session");
+    assert.match(last.reason,mode==="超时"?/readdir.*EPERM.*复核超时.*代次失效/:
+      mode==="目录读取失败"?/readdir.*EIO.*代次失效/:/readdir.*EPERM.*等待复核/);
+    if(mode==="超时")assert.match(row.detail,/ADB 就绪后复核.*超时/);
+  });
 }
 
 // The first complete read may be the check at ADB ready, several seconds
