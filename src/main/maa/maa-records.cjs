@@ -142,7 +142,9 @@ function recoveryRuns(layout){
  let fd
  try{
    const st=fs.lstatSync(file,{bigint:true,throwIfNoEntry:false})
-   if(!st||!st.isFile()||st.nlink!==1n)return []
+   if(!st)return []
+   // A present but unusable log cannot establish that there is no receipt.
+   if(!st.isFile()||st.nlink!==1n)throw Error("日常日志不是普通文件或存在多重硬链接")
    const key=signature(st),prior=recoveryCache.get(layout),size=Number(st.size)
    fd=fs.openSync(file,"r")
    const verify=()=>{
