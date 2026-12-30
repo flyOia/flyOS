@@ -37,7 +37,8 @@
 </main>
 <script>
 const { $, node } = fly;
-let selected = [], revision, snapshot, hour;
+const maxAge = 420;
+let selected = [], revision, snapshot, currentState, hour, expiryTimer;
 $("open").onclick = fly.open;
 $("reserve").onclick = () => {
   if (!snapshot || $("reserve").disabled) return;
@@ -46,6 +47,14 @@ $("reserve").onclick = () => {
   fly.action("reserve", payload);
 };
 $("pick").onchange = () => { hour = undefined; plot(); };
+function staleDeadline(state) {
+  if (state?.status === "stale" && Number.isFinite(state.updatedAt)) return state.updatedAt + maxAge * 1000;
+}
+function isCurrent(d, i, state) {
+  const deadline = staleDeadline(state);
+  if (deadline != null && Date.now() > deadline) return false;
+  return Boolean(d.measured[i] && d.now - d.measured[i] <= maxAge);
+}
 function plot() {
   const d = snapshot, i = $("pick").selectedIndex, bars = $("bars");
   const focused = bars.contains?.(document.activeElement);
@@ -83,7 +92,7 @@ function plot() {
     };
   }
   if (focused) active?.focus({ preventScroll:true });
-  if (d.idle[i] === 0 && d.waitLow[i] != null) {
+  if (isCurrent(d, i, currentState) && d.idle[i] === 0 && d.waitLow[i] != null) {
     $("forecast").textContent = "同一时段预计等候 " + d.waitLow[i] + "–" + d.waitHigh[i]
       + " 分钟 · 可信度" + d.confidence[i] + " · " + d.days[i] + " 天样本";
   }
@@ -104,6 +113,17 @@ fly.mount((d, state) => {
     if (index < 0) hour = undefined;
   }
   snapshot = d;
+  currentState = state;
+  // A failed refresh can leave the same snapshot on screen without another push.
+  if (expiryTimer != null) clearTimeout(expiryTimer);
+  const deadline = staleDeadline(state);
+  if (deadline != null) {
+    const remaining = deadline - Date.now();
+    if (remaining >= 0) {
+      expiryTimer = setTimeout(fly.draw, Math.min(remaining, maxAge * 1000) + 1);
+      expiryTimer?.unref?.();
+    }
+  }
   if (revision !== d.revision) {
     selected = d.armed ? d.selected.slice() : d.names.map((_, i) => i);
     revision = d.revision;
@@ -111,7 +131,7 @@ fly.mount((d, state) => {
   const permitted = fly.can("reserve");
   $("warning").textContent = d.stateUnavailable ? "电脑暂时无法读取排队状态，已暂停新排队和提醒" :
     d.loginRequired ? "站点授权失效，请在电脑更新令牌" :
-    d.failed ? "站点刷新失败，保留最近采样" : "";
+    d.failed || state.status === "stale" ? "站点刷新失败，保留最近采样" : "";
   $("status").textContent = (d.sandbox ? "模拟 · " : "") + (d.armed ? "排队中" : "未排队");
   $("stamp").textContent = d.armed && d.since ? fly.date(d.since * 1000) + " 开始" : "已关注 " + d.names.length + " 个站点";
   const list = $("stations");
@@ -136,9 +156,9 @@ fly.mount((d, state) => {
       };
     }
     node(label, "span", name + (d.armed && d.selected.includes(i) ? " · 排队中" : ""));
-    const current = d.measured[i] && d.now - d.measured[i] <= 420;
+    const current = isCurrent(d, i, currentState);
     node(row, "strong", d.idle[i] == null || !current ? (d.measured[i] ? "已过期" : "待采样")
-      : d.idle[i] + " / " + d.total[i] + " 空闲", d.idle[i] === 0 ? "warn" : "");
+      : d.idle[i] + " / " + d.total[i] + " 空闲", current && d.idle[i] === 0 ? "warn" : "");
   });
   if (state.detail) plot();
 });

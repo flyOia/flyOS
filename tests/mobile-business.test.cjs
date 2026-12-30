@@ -231,7 +231,7 @@ function card(id) {
   for (const [,tag,id] of html.matchAll(/<(\w+) [^>]*?id="(\w+)"/g)) elements[id]=node(tag);
   const document={body:node("body"), createElement:node, getElementById:id=>elements[id]};
   const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(([,code])=>code).join("\n");
-  vm.runInNewContext(script,{document,parent,window,ResizeObserver:class{observe(){}},
+  vm.runInNewContext(script,{document,parent,window,Date,setTimeout,clearTimeout,ResizeObserver:class{observe(){}},
     crypto:{randomUUID:()=>"request-example"}});
   const send = (data, detail = false, options = {})=>window.message({source:parent,data:{
     type:"fly:data",data,detail,actions:mobile.actions,online:true,status:"ready",...options,
@@ -845,6 +845,65 @@ test("混合额度只沿用成功时间，手动来源不随重发或其他来�
   assert.equal(read().time,first-20);
   business.quota([{id:"deepseek",unit:"¥",failed:true}]);
   assert.equal(read().time,null);
+});
+
+test("充电站逐站核对采样时间，过期后清除等候预测和满位标记，保留历史",()=>{
+  const {send,elements:e,sent}=card("charger-monitor");
+  const row={idle:0,total:8,forecast:{low:5,high:10,confidence:"中",days:8}};
+  const data=projection("charger-monitor",{now:10000,items:[
+    {...row,label:"东侧",ts:9580,trend:[[[9580,0]]]},
+    {...row,label:"西侧",ts:10000,trend:[[[10000,0]]]},
+  ]});
+  const reading=i=>e.stations.children[i].children.at(-1);
+  send(data,true);
+  assert.equal(reading(0).textContent,"0 / 8 空闲");
+  assert.equal(reading(0).className,"warn");
+  assert.match(e.forecast.textContent,/预计等候 5–10 分钟/);
+  send({...data,now:10001},true);
+  assert.equal(reading(0).textContent,"已过期");
+  assert.equal(e.forecast.textContent,"");
+  assert.notEqual(reading(0).className,"warn");
+  assert.match(e.bucket.textContent,/平均 0 个空位/);
+  e.pick.value="1";e.pick.onchange();
+  assert.equal(reading(1).textContent,"0 / 8 空闲");
+  assert.match(e.forecast.textContent,/预计等候 5–10 分钟/);
+  e.pick.value="0";e.pick.onchange();
+  assert.equal(e.forecast.textContent,"");
+  assert.deepEqual(sent,[]);
+});
+
+test("充电站刷新失败时提示历史回退，七分钟后冻结的快照不再显示空位或预测",t=>{
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:1800000000000});
+  const {send,elements:e,sent}=card("charger-monitor");
+  const data=projection("charger-monitor",demoStations());
+  const stale={status:"stale",updatedAt:Date.now()};
+  const reading=()=>e.stations.children[0].children.at(-1);
+  send(data,true,stale);
+  assert.equal(e.warning.textContent,"站点刷新失败，保留最近采样");
+  t.mock.timers.tick(420000);
+  assert.equal(reading().textContent,"0 / 10 空闲");
+  assert.match(e.forecast.textContent,/预计等候 8–18 分钟/);
+  assert.equal(e.reserve.disabled,true);
+  t.mock.timers.tick(1);
+  assert.equal(reading().textContent,"已过期");
+  assert.notEqual(reading().className,"warn");
+  assert.equal(e.forecast.textContent,"");
+  send(data,true,stale);
+  assert.equal(reading().textContent,"已过期");
+  e.pick.value="1";e.pick.onchange();
+  e.pick.value="0";e.pick.onchange();
+  assert.equal(e.forecast.textContent,"");
+  send({...data,loginRequired:true},true,stale);
+  assert.match(e.warning.textContent,/授权失效/);
+  send({...data,stateUnavailable:true,loginRequired:true},true,stale);
+  assert.match(e.warning.textContent,/暂时无法读取/);
+  send({...data,failed:true},true);
+  assert.match(e.warning.textContent,/刷新失败/);
+  send(data,true,{updatedAt:stale.updatedAt});
+  assert.equal(e.warning.textContent,"");
+  assert.equal(reading().textContent,"0 / 10 空闲");
+  assert.match(e.forecast.textContent,/预计等候 8–18 分钟/);
+  assert.deepEqual(sent,[]);
 });
 
 test("充电站同步保留选中时段，换站或数据失效时回到最近可用时段",()=>{

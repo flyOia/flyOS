@@ -116,14 +116,47 @@ function StationQueue({data:d}){
   </div>
 }
 
+type Station={
+  label:string; device?:string|number; ts?:number; idle?:number; total?:number; trend?:Point[][];
+  forecast?:{low:number;high:number;confidence:string;days:number};
+};
+function useStations(rows:Station[],now:number){
+  const [order,saveOrder]=useDisplayOrder("flyos.stationOrder");
+  const keys=new Set<string>(), byLabel=new Map<string,string|null>();
+  const refNow=Math.max(Number(now)||0,Date.now()/1000);
+  const stations=rows.map((item,i)=>{
+    const device=String(item.device??"");
+    let key=device?"device:"+device:"row:"+i+":"+item.label;
+    if(keys.has(key))key="duplicate:"+i+":"+device;
+    keys.add(key);
+    byLabel.set(item.label,byLabel.has(item.label)?null:key);
+    const fresh=Number.isFinite(item.idle)&&Number.isFinite(item.ts)&&refNow-item.ts<=420;
+    return {...item,device,key,fresh};
+  });
+  // Migrate unambiguous names before a later rename can lose the saved order.
+  // Drop ambiguous legacy labels, but keep absent station IDs in their slot.
+  const migrated=[...new Set(order.map(id=>keys.has(id)?id:byLabel.get(id)===null?null:(byLabel.get(id)||id))
+    .filter((id):id is string=>!!id))];
+  const prevKey=order.join("\0"), nextKey=migrated.join("\0");
+  React.useEffect(()=>{
+    if(nextKey!==prevKey)saveOrder(migrated);
+  },[nextKey,prevKey]);
+  function reorder(visible:string[]){
+    const set=new Set(visible);
+    const full=[...migrated,...visible.filter(id=>!migrated.includes(id))];
+    let i=0;
+    saveOrder(full.map(id=>set.has(id)?visible[i++]:id));
+  }
+  return [ordered(stations,migrated,item=>item.key),reorder] as const;
+}
+
 export default function StationTrend({data:d}){
   const [hours,setHours]=useState(()=>{const h=Number(localStorage.getItem("flyos.station.hours"));return ranges.includes(h)?h:6});
   const [expanded,expand]=useState("");
-  const [name,select]=useState("");
-  const [order,saveOrder]=useDisplayOrder("flyos.stationOrder");
-  const items=ordered<any>(d.items,order,t=>t.label);
-  const current=items.find(t=>t.label===name)||items[0];
-  const opened=current?.device && current.device===expanded;
+  const [selectedKey,select]=useState("");
+  const [items,saveOrder]=useStations(d.items,d.now);
+  const current=items.find(item=>item.key===selectedKey)||items[0];
+  const opened=current?.device && current.key===expanded;
   return <div className={"stationSummary stationTrend"+(opened?" withPower":"")}>
     <div className="stationState"><Zap/>{d.label}
       {d.since>0&&<small>自 {stamp(d.since)} 起</small>}
@@ -133,23 +166,23 @@ export default function StationTrend({data:d}){
     </div>
     {!current?<small>{d.note}</small>:<>
       <div className="stationChoices">
-        {items.map((item,i)=>{
-          const fresh=Number.isFinite(item.idle)&&Date.now()/1000-item.ts<=420;
-          return <button key={item.label} {...(items.length>1?holdSort(item.label,"y",ids=>{select(current.label);saveOrder(ids)}):{})} aria-pressed={item===current} aria-expanded={!!item.device&&expanded===item.device}
-            onClick={()=>{select(item.label);expand(expanded===item.device?"":item.device||"")}}>
+        {items.map(item=>
+          <button key={item.key} {...(items.length>1?holdSort(item.key,"y",ids=>{select(current.key);saveOrder(ids)}):{})}
+            aria-pressed={item===current} aria-expanded={item.device?expanded===item.key:undefined}
+            onClick={()=>{select(item.key);expand(item.device&&expanded!==item.key?item.key:"")}}>
             <b>{item.label}</b>
-            <small>{fresh?stamp(item.ts)+" 采样":item.ts?"采样已过期":"等待采样"}</small>
-            <strong>{fresh?item.idle+" / "+item.total+" 空闲":"—"}</strong>
+            <small>{item.fresh?stamp(item.ts)+" 采样":item.ts?"采样已过期":"等待采样"}</small>
+            <strong>{item.fresh?item.idle+" / "+item.total+" 空闲":"—"}</strong>
             {item.device&&<ChevronDown size={15}/>}
           </button>
-        })}
+        )}
       </div>
       {d.revision && <StationQueue key={d.revision} data={d}/>}
-      {current.forecast && current.idle===0 && <small className="stationForecast">
+      {current.fresh && current.idle===0 && current.forecast && <small className="stationForecast">
         同时段预计等候 {current.forecast.low}–{current.forecast.high} 分钟 · 可信度{current.forecast.confidence} · 样本 {current.forecast.days} 天
       </small>}
-      {opened&&<Power key={expanded} device={expanded}/>}
-      <Plot key={current.label+hours} groups={current.trend||[]} end={d.now||Math.floor(Date.now()/1000)} hours={hours}/>
+      {opened&&<Power key={current.key} device={current.device}/>}
+      <Plot key={current.key+":"+hours} groups={current.trend||[]} end={d.now||Math.floor(Date.now()/1000)} hours={hours}/>
     </>}
   </div>
 }
