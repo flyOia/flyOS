@@ -210,7 +210,7 @@ test("仅沙盒允许复核手机服务后重载，日常服务维持固定授�
   assert.equal(lab.command({op:"status"}).port,27880);
 });
 
-function card(id) {
+function card(id, globals = {}) {
   const mobile = readMobile(plugin(id)), html = mobile.files.get(mobile.widget).toString();
   const elements = {}, sent = [];
   const parent = {postMessage:msg=>sent.push(msg)};
@@ -232,7 +232,7 @@ function card(id) {
   const document={body:node("body"), createElement:node, getElementById:id=>elements[id]};
   const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(([,code])=>code).join("\n");
   vm.runInNewContext(script,{document,parent,window,Date,setTimeout,clearTimeout,ResizeObserver:class{observe(){}},
-    crypto:{randomUUID:()=>"request-example"}});
+    crypto:{randomUUID:()=>"request-example"},...globals});
   const send = (data, detail = false, options = {})=>window.message({source:parent,data:{
     type:"fly:data",data,detail,actions:mobile.actions,online:true,status:"ready",...options,
   }});
@@ -1142,6 +1142,40 @@ test("充电站手机端兼容双端时钟偏差、慢快照同采样不续命�
       phoneSynced.send(oldExpired,true,{status:"ready",online:true,updatedAt:pcStart,now:syncedNow});
       assert.equal(phoneSynced.elements.stations.children[0].children.at(-1).textContent,"已过期");
       assert.equal(phoneSynced.elements.forecast.textContent,"");
+    }
+
+    // 手机快 600 秒打开 stale 后将系统时间向后回拨 600 秒，且无新业务推送：跨站到期定时重绘与切换趋势站点均不得复活过期预测。
+    {
+      let wall=Date.now()+600000, mono=1000;
+      const FakeDate=class extends Date{
+        constructor(...args){ super(...(args.length?args:[wall])); }
+        static now(){ return wall; }
+      };
+      const rolled=card("charger-monitor",{Date:FakeDate,performance:{now:()=>mono}});
+      const hostMs=wall-600000, hostSec=Math.floor(hostMs/1000);
+      const twoStations=projection("charger-monitor",{
+        now:hostSec,
+        items:[
+          {label:"老站",idle:0,total:10,ts:hostSec-800,trend:[[[hostSec-800,0]]],forecast:{low:8,high:18,confidence:"中",days:8}},
+          {label:"临期站",idle:0,total:10,ts:hostSec-416,trend:[[[hostSec-416,0]]],forecast:{low:5,high:10,confidence:"中",days:8}},
+        ],
+      });
+      rolled.send(twoStations,true,{status:"stale",online:true,updatedAt:hostMs,now:hostMs});
+      assert.equal(rolled.elements.stations.children[0].children.at(-1).textContent,"已过期");
+      assert.equal(rolled.elements.stations.children[1].children.at(-1).textContent,"0 / 10 空闲");
+      assert.equal(rolled.elements.forecast.textContent,"");
+      // 模拟手机壁钟向后回拨 600 秒，单调时钟稳定推进 4001ms 触发第二站到期定时器（无新 state 推送）。
+      wall-=600000;
+      mono+=4001;
+      t.mock.timers.tick(4001);
+      assert.equal(rolled.elements.stations.children[0].children.at(-1).textContent,"已过期");
+      assert.equal(rolled.elements.stations.children[1].children.at(-1).textContent,"已过期");
+      assert.equal(rolled.elements.forecast.textContent,"");
+      // 切换趋势站点同样基于单调时钟判断，绝不复活 800 秒过期站点的预测。
+      rolled.elements.pick.value="1"; rolled.elements.pick.onchange();
+      assert.equal(rolled.elements.forecast.textContent,"");
+      rolled.elements.pick.value="0"; rolled.elements.pick.onchange();
+      assert.equal(rolled.elements.forecast.textContent,"");
     }
 
     // 旧外壳（无 state.now）下手机快 600 秒首次打开 stale，随后收到较新 ready 采样时应恢复有效，不被首条 stale 污染。

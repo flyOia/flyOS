@@ -42,7 +42,13 @@ const maxHostSec = 4_102_444_800;
 const futureSlackMs = 60_000;
 let selected = [], revision, revisionStations = null, revisionInvalid = false;
 let snapshot, currentState, hour, expiryTimer;
-let hostOffset = null, epochKind = null, fallbackSnapMs = null;
+let hostAnchor = null, epochKind = null, fallbackSnapMs = null;
+function monoNow() {
+  return typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
+}
+function currentHostNowMs(mono = monoNow()) {
+  return hostAnchor ? hostAnchor.hostMs + Math.max(0, mono - hostAnchor.monoMs) : null;
+}
 $("open").onclick = fly.open;
 $("reserve").onclick = () => {
   if (!snapshot || $("reserve").disabled) return;
@@ -89,7 +95,7 @@ function sameEpochMs(ms, kind, sec) {
   if (kind === "real") return isRealMs(ms);
   return !isRealMs(ms) && (sec == null || ms >= sec * 1000 - 5000);
 }
-function syncClock(d, state, nowMs) {
+function syncClock(d, state, nowMs, mono) {
   const sec = isValidHostSec(d?.now) ? d.now : null;
   const realSignal = isRealMs(state?.now) || isRealMs(state?.updatedAt) || (sec != null && isRealSec(sec));
   // Once real Unix epoch is active, ignore synthetic/zero/out-of-range timestamps.
@@ -98,7 +104,7 @@ function syncClock(d, state, nowMs) {
     else if (sec != null) epochKind = "synthetic";
   } else if (epochKind === "synthetic" && realSignal) {
     epochKind = "real";
-    hostOffset = null;
+    hostAnchor = null;
     fallbackSnapMs = null;
   }
   if (!epochKind) return;
@@ -116,65 +122,64 @@ function syncClock(d, state, nowMs) {
   }
 
   if (stateNowMs != null) {
-    // Authoritative live host clock from flyos-mobile >= 1.1.5: recalibrate directly
-    // on every fresh fly:data push so phone clock adjustments (even with an
-    // overestimated intermediate push before resync) recover immediately, while
-    // ignoring far-future d.now. Local expiry-timer redraws skip syncClock().
+    // Authoritative live host clock from flyos-mobile >= 1.1.5: anchor against
+    // monotonic time so wall-clock jumps cannot rewind local redraws, while
+    // every fresh push recalibrates directly and ignores far-future d.now.
     const observed = snapMs != null && snapMs <= stateNowMs + futureSlackMs
       ? Math.max(stateNowMs, snapMs) : stateNowMs;
-    hostOffset = observed - nowMs;
+    hostAnchor = { hostMs: observed, monoMs: mono };
     fallbackSnapMs = null;
     return;
   }
 
-  if (hostOffset == null && state?.status !== "ready" && epochKind === "real" && updMs != null && isRealMs(nowMs)) {
+  if (!hostAnchor && state?.status !== "ready" && epochKind === "real" && updMs != null && isRealMs(nowMs)) {
     // Fallback for older flyos-mobile shells (< 1.1.5) that do not forward state.now.
     const observed = snapMs != null ? Math.max(snapMs, nowMs) : nowMs;
-    hostOffset = observed - nowMs;
+    hostAnchor = { hostMs: observed, monoMs: mono };
     fallbackSnapMs = snapMs;
     return;
   }
 
   if (snapMs != null) {
-    const candidate = snapMs - nowMs;
+    const current = currentHostNowMs(mono);
     if (fallbackSnapMs != null && state?.status === "ready" && snapMs > fallbackSnapMs) {
       // A newer ready snapshot clears any earlier legacy-stale local fallback.
-      hostOffset = candidate;
+      hostAnchor = { hostMs: snapMs, monoMs: mono };
       fallbackSnapMs = null;
-    } else if (hostOffset == null) {
-      hostOffset = candidate;
-    } else if (candidate > hostOffset && (updMs != null || candidate <= hostOffset + futureSlackMs)) {
-      hostOffset = candidate;
+    } else if (current == null) {
+      hostAnchor = { hostMs: snapMs, monoMs: mono };
+    } else if (snapMs > current && (updMs != null || snapMs <= current + futureSlackMs)) {
+      hostAnchor = { hostMs: snapMs, monoMs: mono };
     }
   }
 }
-function deadlineOf(d, i, nowMs) {
+function remainingMs(d, i, mono = monoNow()) {
   const ts = d?.measured?.[i];
-  if (!isValidHostSec(ts) || hostOffset == null || !epochKind) return null;
+  const hostNowMs = currentHostNowMs(mono);
+  if (!isValidHostSec(ts) || hostNowMs == null || !epochKind) return null;
   if ((epochKind === "real") !== isRealSec(ts)) return null;
   const sec = isValidHostSec(d?.now) && ((epochKind === "real") === isRealSec(d.now)) ? d.now : null;
   if (sec != null && sec - ts > maxAge) return null;
-  const hostNowMs = nowMs + hostOffset;
   const tsMs = ts * 1000;
   if (tsMs > hostNowMs + futureSlackMs) return null;
-  const deadline = tsMs + maxAge * 1000 - hostOffset;
-  return Number.isFinite(deadline) ? deadline : null;
+  const remaining = tsMs + maxAge * 1000 - hostNowMs;
+  return Number.isFinite(remaining) ? remaining : null;
 }
-function isCurrent(d, i, nowMs = Date.now()) {
-  const deadline = deadlineOf(d, i, nowMs);
-  return deadline != null && nowMs <= deadline;
+function isCurrent(d, i, mono = monoNow()) {
+  const remaining = remainingMs(d, i, mono);
+  return remaining != null && remaining >= 0;
 }
-function nextDeadline(d, nowMs) {
+function nextRemainingMs(d, mono) {
   const names = namesOf(d);
   let earliest;
   for (let i = 0; i < names.length; i++) {
     if (!hasReading(d, i)) continue;
-    const deadline = deadlineOf(d, i, nowMs);
-    if (deadline != null && deadline >= nowMs && (earliest == null || deadline < earliest)) earliest = deadline;
+    const remaining = remainingMs(d, i, mono);
+    if (remaining != null && remaining >= 0 && (earliest == null || remaining < earliest)) earliest = remaining;
   }
   return earliest;
 }
-function plot(nowMs = Date.now()) {
+function plot(mono = monoNow()) {
   const d = snapshot, names = namesOf(d), i = $("pick").selectedIndex, bars = $("bars");
   const focused = bars.contains?.(document.activeElement);
   bars.replaceChildren();
@@ -214,7 +219,7 @@ function plot(nowMs = Date.now()) {
     if (focused) active?.focus({ preventScroll:true });
   }
   const low = d.waitLow?.[i], high = d.waitHigh?.[i];
-  if (isCurrent(d, i, nowMs) && hasReading(d, i) && d.idle[i] === 0 && Number.isFinite(low) && Number.isFinite(high)) {
+  if (isCurrent(d, i, mono) && hasReading(d, i) && d.idle[i] === 0 && Number.isFinite(low) && Number.isFinite(high)) {
     const confidence = d.confidence?.[i] ?? "", days = Number.isFinite(d.days?.[i]) ? d.days[i] : 0;
     $("forecast").textContent = "同一时段预计等候 " + low + "–" + high
       + " 分钟 · 可信度" + confidence + " · " + days + " 天样本";
@@ -233,17 +238,16 @@ fly.mount((d, state) => {
     pick.value = String(Math.max(index,0));
     if (index < 0) hour = undefined;
   }
-  const nowMs = Date.now();
+  const nowMs = Date.now(), mono = monoNow();
   const freshPush = state !== currentState || d !== snapshot;
   snapshot = d;
   currentState = state;
-  if (freshPush) syncClock(d, state, nowMs);
+  if (freshPush) syncClock(d, state, nowMs, mono);
   // Re-evaluate each station's 7-minute window even without another push.
   if (expiryTimer != null) clearTimeout(expiryTimer);
   expiryTimer = undefined;
-  const deadline = nextDeadline(d, nowMs);
-  if (deadline != null) {
-    const remaining = Math.max(0, deadline - nowMs);
+  const remaining = nextRemainingMs(d, mono);
+  if (remaining != null) {
     expiryTimer = setTimeout(fly.draw, Math.min(remaining, maxAge * 1000) + 1);
     expiryTimer?.unref?.();
   }
@@ -295,12 +299,12 @@ fly.mount((d, state) => {
       };
     }
     node(label, "span", (validName(name) ? name : "") + (d.armed && selectedRows.includes(i) ? " · 排队中" : ""));
-    const current = isCurrent(d, i, nowMs);
+    const current = isCurrent(d, i, mono);
     const valid = hasReading(d, i);
     const measured = d.measured?.[i];
     node(row, "strong", !valid || !current ? (isValidHostSec(measured) ? "已过期" : "待采样")
       : d.idle[i] + " / " + d.total[i] + " 空闲", current && valid && d.idle[i] === 0 ? "warn" : "");
   });
-  if (state.detail) plot(nowMs);
+  if (state.detail) plot(mono);
 });
 </script></body></html>
