@@ -87,7 +87,9 @@ function write(f, v) {
 const approvalFile=require("./permissions.cjs");
 const approvalRetryDelays=[80,240,600,1200];
 let allowed=Object.create(null), persistedApprovals, approvalState="unknown", approvalIssue="";
+let maaWatchBaseline;
 function publishApprovals(grants){
+  if(maaWatchBaseline && maaWatchBaseline.grant!==grants.maa)maaWatchBaseline=undefined;
   allowed=grants;
   persistedApprovals={...grants};
   approvalState="ready";
@@ -354,6 +356,11 @@ function noteMaaGrantReadFailure(){
   maaApprovalRetry??={grant:allowed.maa,at:maaWriteStarted.at,busy:maaWriteStarted.busy,
     retired:false,exhausted:false};
 }
+function observeMaaBusy(){
+  const busy=!!maaQueue?.busy();
+  if(maaApprovalRetry && !maaApprovalRetry.exhausted && busy)maaApprovalRetry.busy=true;
+  return busy;
+}
 function finishMaaApprovalRetries(){
   if(approvalState!=="unknown" || approvalTimer || approvalAttempts<approvalRetryDelays.length)return;
   // The final package scan has already covered queued watcher events.
@@ -365,7 +372,8 @@ function finishMaaApprovalRetries(){
   const wait=maaWriteStarted, detail=wait?.scan || wait?.firstScan;
   const subject=detail ? detail+"，enabled.json" : "enabled.json ·";
   const problem="MAA · "+subject+" 授权读取重试耗尽（"+approvalAttempts+" 次），原授权代次失效";
-  if(!paused.has("maa"))maaAudit.observe({invalid:true,problem},retry.grant,baseline,wait?.busy||retry.busy,retry.at);
+  const busy=!!(retry.busy || wait?.busy || maaQueue?.busy());
+  if(!paused.has("maa"))maaAudit.observe({invalid:true,problem},retry.grant,baseline,busy,retry.at);
   interruptedGrant=undefined;
   maaWriteStarted=null;
   return problem;
@@ -410,8 +418,13 @@ function readMaa(name = "maa", readFailure) {
     if (name !== "maa") throw Error("MAA 目录名称无效");
     return readInstalled(p.join(root,name));
   }, {grant, baseline, wait:maaWriteStarted, version:registry.maa?.version,
-      busy:!!maaQueue?.busy(), paused:paused.has("maa")});
+      busy:observeMaaBusy(), paused:paused.has("maa")});
   const a = status.plugin;
+  // Keep only the inputs a file notification needs to disprove this grant.
+  // Never put them on a pending registry entry or in the executable cache.
+  if(approved(a) && !paused.has("maa") && a.parts && a.dir){
+    maaWatchBaseline={generation:maaGeneration,grant:a.digest,dir:a.dir,parts:a.parts,maaPolicy:a.maaPolicy};
+  }
   // Losing the grant file must neither reset a file review deadline nor
   // conceal an observed change to the protected files.
   if (interrupted && !a.runtimePending && a.digest!==interrupted) interruptedGrant=undefined;
@@ -462,6 +475,7 @@ function reloadMaa() {
 // the same digest cannot change why an earlier generation was retired.
 let maaGeneration = {timedOut:false};
 function retireMaaGeneration(timedOut=false) {
+  maaWatchBaseline=undefined;
   if(approvalState==="unknown" && maaApprovalRetry){
     if(maaApprovalRetry.retired)return;
     maaApprovalRetry.retired=true;
@@ -510,23 +524,27 @@ function readInstalled(dir){
   return plugin;
 }
 function watchPlugins() {
-  function failedProbe(error) {
-    const interruptedForAudit=approvalTimer && interruptedGrant;
-    // A previous unnamed event can already be forcing a full recheck.
-    // Its checkingMaa flag blocks execution, not evidence against the grant.
-    if(paused.has("maa")||(!approved(registry.maa)&&!interruptedForAudit))return;
-    // Retire the affected generation before a successful reread can mask
-    // the error. Only the subsequent full check may enable a new one.
-    registry.maa=readMaa("maa",error);
-    publishPlugins(true,interruptedForAudit);
+  function unchangedMaaFile(event) {
+    const current=registry.maa, interrupted=approvalTimer && interruptedGrant;
+    const grant=allowed.maa || interrupted;
+    const pending=current?.runtimePending && !current.parts && !paused.has("maa") &&
+      grant && maaWriteStarted?.grant===grant && maaWatchBaseline?.generation===maaGeneration &&
+      maaWatchBaseline.grant===grant;
+    const unchanged=maaAuth.unchanged(pending?maaWatchBaseline:current,event,error=>{
+      // An unnamed event may already have blocked execution. A verified
+      // edit or hard read error must still retire the waiting generation.
+      if(paused.has("maa")||(!pending&&!approved(current)&&!interrupted))return;
+      registry.maa=readMaa("maa",error);
+      publishPlugins(true,interrupted);
+    });
+    // Matching a single file can never settle or skip a pending review.
+    return unchanged && !pending && !checkingMaa;
   }
   const watcher=fs.watch(root, { recursive: true }, (_, file) => {
     const id=file && String(file).split(/[\\/]/)[0];
     if(id?.startsWith("."))return;
     if(!id||id.toLowerCase()==="maa"){
-      // A final grant read can start a review while the last verified
-      // package is still available. Probe it, but never skip a due review.
-      if(id==="maa"&&maaAuth.unchanged(registry.maa,String(file).slice(4),failedProbe)&&!checkingMaa)return;
+      if(id==="maa"&&unchangedMaaFile(String(file).slice(4)))return;
       if(id==="maa"&&allowed.maa&&!paused.has("maa")){recheckMaa();return}
       invalidateMaa();
     }
@@ -1065,7 +1083,10 @@ async function runMaa(source="定时",due=()=>true){
       return new Promise((resolve,reject)=>startupSchedules.push({resolve,reject,due}));
     throw Error(maaProblem());
   }
-  return maaQueue.submit({daily:true},{source,due});
+  const submitted=maaQueue.submit({daily:true},{source,due});
+  // A timer can reserve a place and be cancelled before the next scan.
+  if(maaApprovalRetry)observeMaaBusy();
+  return submitted;
 }
 function releaseSchedules(failed=false){
   for(const slot of heldSchedules.splice(0)){
@@ -1509,6 +1530,7 @@ function createDeveloper(){
       verifying=id;
       send({plugins:list(),errors});
       if(id==="maa"){
+        maaWatchBaseline=undefined;
         checkedMaa=undefined;
         maaRecoveryIssue="";
         await dockMaa(null);

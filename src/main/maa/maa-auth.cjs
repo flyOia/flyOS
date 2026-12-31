@@ -88,7 +88,8 @@ function review(read, {grant, baseline, wait, busy, version, paused = false, now
       const failure=error instanceof WatchedConfigChange ? error.failure : error;
       const detail=failure instanceof policy.ScanError ? "（"+describe(failure)+"）" : "";
       const problem="MAA · "+display(configChange.file)+" · 受保护配置变化"+detail+"，原授权代次失效";
-      return {wait:null,plugin:{...blocked,version:"未通过校验",invalid:true,problem,configChange}};
+      return {wait:null,plugin:{...blocked,version:"未通过校验",invalid:true,problem,
+        configChange:{...configChange,readFailure:!!detail}}};
     }
     const data = policy.isRuntimePending(error);
     const config = policy.isConfigPending(error);
@@ -284,9 +285,9 @@ function audit(home) {
     }catch{}
   }
   refresh();
-  let last="";
+  let last;
   function observe(a,approved,baseline,busy,at=Date.now()) {
-    if(!approved||!a?.problem){last="";return}
+    if(!approved||!a?.problem){last=undefined;return}
     const diff=[];
     if(!a.invalid&&baseline?.digest===approved&&baseline.parts&&a.parts){
       for(const k of new Set([...Object.keys(baseline.parts),...Object.keys(a.parts)])){
@@ -303,18 +304,28 @@ function audit(home) {
     const reason=display(a.problem),signature=JSON.stringify(config
       ? [approved,diff[0].file,a.configChange?.projection ?? a.parts[diff[0].file]]
       : [reason,diff,!!(a.runtimePending && busy)]);
-    if(last===signature)return;
+    const duplicate=last?.signature===signature;
+    const readFailure=!!a.configChange?.readFailure;
+    if(duplicate && (!readFailure || last.readFailure))return;
     if(!diff.length){
       const parts=reason.replace(/^MAA · /,"").split(" · ");
       diff.push({file:parts.length>1?parts[0]:"MAA",change:a.runtimePending?"等待复核":"校验失败",rule:parts.at(-1)});
     }
     const prior=refresh();
     if(!prior)return;
-    const next=[{at,busy:!!busy,reason,diff},...prior].slice(0,80);
     try{
+      // The full scan can be the first to encounter a failed post-read
+      // stat. Enrich only the exact row we saved, even if another writer
+      // has since added a newer entry. Preserve its time and task state.
+      const index=duplicate ? prior.findIndex(row=>JSON.stringify(row)===last.record) : -1;
+      const entry=index<0 ? {at,busy:!!busy,reason,diff} : {...prior[index],reason};
+      const next=prior.slice();
+      if(index<0)next.unshift(entry);
+      else next[index]=entry;
+      if(next.length>80)next.length=80;
       fs.writeFileSync(file+".tmp",JSON.stringify(next),{mode:0o600});
       fs.renameSync(file+".tmp",file);
-      seenFile=true;entries=next;last=signature;
+      seenFile=true;entries=next;last={signature,readFailure,record:JSON.stringify(entry)};
     }catch{ /* Recording a failure cannot change an authorization decision. */ }
   }
   function history(){
