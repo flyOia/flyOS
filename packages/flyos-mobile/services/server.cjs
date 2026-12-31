@@ -31,7 +31,7 @@ function createEvents(catalog) {
       res.once("drain", client.drain);
       return;
     }
-    res.write(frame(type, type === "state" ? catalog.snapshot(device) : {}));
+    res.write(frame(type, type === "state" ? catalog.snapshot(device) : { now: Date.now() }));
   }
 
   function disconnect(id, reason) {

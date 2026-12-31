@@ -1,15 +1,55 @@
 "use strict";
 
 const offlineHint = "连接已中断，请在电脑上核对是否执行。不会自动重试。";
+const expiredHint = "登录已失效，请重新配对。";
+const denied = status => status === 401 || status === 403;
 const actionLabels = { setStage: "提交明日方舟任务", reserve: "更改空位排队", launch: "启动 MAA 或 MuMu 12" };
 const outcomes = { queued:"已提交到电脑队列，请在历史中核对结果", applied:"电脑已更新排队状态",
   launch:"已发送启动请求，请在电脑上核对" };
 
-function quickActions(plugin) {
+function validStationNames(data) {
+  return Array.isArray(data?.names) && data.names.length > 0 &&
+    data.names.every(name => typeof name === "string" && name.trim());
+}
+
+const stationKey = (data, i) => data.stationRefs?.[i] || data.names[i];
+
+// Remember the whole ordered list across navigation and iframe recreation.
+// Restoring an earlier list cannot make a changed revision safe again.
+function trackStations(previous, { digest, data }) {
+  if (previous?.digest !== digest) previous = undefined;
+  if (!data?.revision) return previous;
+  const valid = validStationNames(data);
+  if (previous?.revision !== data.revision) {
+    const keys = valid ? data.names.map((_, i) => stationKey(data, i)) : [];
+    return { digest, revision: data.revision, keys, invalid: !valid };
+  }
+  if (!valid || previous.keys.length !== data.names.length ||
+      previous.keys.some((key, i) => key !== stationKey(data, i))) previous.invalid = true;
+  return previous;
+}
+
+function canStartQueue(data) {
+  return validStationNames(data) && !data.armed && !data.loginRequired && !data.stateUnavailable;
+}
+
+function reserveValidator(data, { armed, revision, stations }) {
+  if (armed === false) return current => current?.revision === revision;
+  if (armed !== true || !revision || !canStartQueue(data) || !Array.isArray(stations) || !stations.length ||
+      new Set(stations).size !== stations.length ||
+      !stations.every(i => Number.isInteger(i) && i >= 0 && i < data.names.length)) return () => false;
+  // Queue revision alone does not identify the stations shown for confirmation.
+  const count = data.names.length;
+  const targets = stations.map(i => ({ i, name: data.names[i], ref: stationKey(data, i) }));
+  return current => current?.revision === revision && canStartQueue(current) && current.names.length === count &&
+    targets.every(({ i, name, ref }) => current.names[i] === name && stationKey(current, i) === ref);
+}
+
+function quickActions(plugin, queue) {
   const { id, data, actions, status } = plugin;
   if (status !== "ready" || !data) return [];
   if (id === "charger-monitor" && actions.includes("reserve") && data.revision &&
-      (data.armed || (!data.loginRequired && !data.stateUnavailable && data.names?.length))) {
+      (data.armed || (!queue?.invalid && canStartQueue(data)))) {
     const payload = { armed:!data.armed, revision:data.revision };
     if (payload.armed) payload.stations = data.names.map((_,i) => i);
     return [{ label:data.armed ? "结束排队" : "开始排队 · 全部关注站点", action:"reserve", payload }];
@@ -43,7 +83,7 @@ function actionSummary(plugin, action, payload) {
   return lines.join("\n");
 }
 
-async function api(endpoint, body) {
+async function api(endpoint, body, syncClock) {
   const response = await fetch("/api/" + endpoint, {
     credentials: "same-origin",
     referrerPolicy: "same-origin",
@@ -56,6 +96,9 @@ async function api(endpoint, body) {
       body: JSON.stringify(body),
     }),
   });
+  syncClock?.(Number(response.headers?.get?.("X-Flyos-Now")));
+  if ((endpoint !== "pair" && response.status === 401) || (endpoint === "state" && response.status === 403))
+    throw Object.assign(Error(expiredHint), { status: response.status });
   const result = await response.json().catch(() => null);
   if (!response.ok || result?.ok === false) {
     const error = new Error(result?.error || (endpoint === "action" ? offlineHint : "请求失败，请稍后再试"));
@@ -72,8 +115,39 @@ async function api(endpoint, body) {
 
 // A new connection always starts with a fresh read. Never enqueue a POST or
 // let a late response from a closed connection restore a revoked session.
-function createClient(view, request = api, listen = () => new EventSource("/api/events")) {
+function createClient(view, transport = api, listen = () => new EventSource("/api/events"), monoNow = () => performance.now()) {
   let generation = 0, stream, timer, delay = 1000, online = false, stopped = true;
+  let session = 0, deviceId, pairing = false, clock, clockSeq = 0;
+
+  // A phone clock adjustment must not change request order or elapsed time.
+  function clockSample(hostNow, seq) {
+    if (Number.isSafeInteger(hostNow) && hostNow > 0) return { seq, hostNow, mono: monoNow() };
+  }
+
+  function syncClock(sample) {
+    if (sample && (!clock || sample.seq >= clock.seq)) clock = sample;
+  }
+
+  function request(endpoint, body, onClock = syncClock) {
+    const current = generation, owner = session, seq = ++clockSeq;
+    return transport(endpoint, body, now => {
+      if (generation === current && session === owner) onClock(clockSample(now, seq));
+    });
+  }
+
+  function changeSession() {
+    session++;
+    delay = 1000;
+    deviceId = clock = undefined;
+    view.clear?.();
+  }
+
+  function acceptDevice(snapshot) {
+    // Another tab may have replaced the shared cookie while SSE was down.
+    const id = snapshot.device?.id;
+    if (deviceId !== undefined && id !== deviceId) changeSession();
+    deviceId = id;
+  }
 
   function reset() {
     generation++;
@@ -86,11 +160,13 @@ function createClient(view, request = api, listen = () => new EventSource("/api/
   function end(reason, cause) {
     reset();
     stopped = true;
+    pairing = false;
+    changeSession();
     view.signedOut(reason, cause);
   }
 
   function offline() {
-    if (stopped) return;
+    if (stopped || pairing) return;
     reset();
     view.status("offline");
     timer = setTimeout(() => connect(), delay);
@@ -98,20 +174,43 @@ function createClient(view, request = api, listen = () => new EventSource("/api/
   }
 
   async function connect(pair) {
+    // The pair response sets the cookie. Never read the old one in parallel.
+    if (pairing) return;
     const wasOnline = online;
     reset();
+    if (pair) {
+      pairing = true;
+      changeSession();
+    }
     stopped = false;
     const current = generation;
+    let activeSession = session;
+    // A reconnect supersedes ordinary results, but a denial still applies
+    // across connections for the same device.
+    function stateFailed(error, owner) {
+      if (session !== owner) return;
+      if (denied(error.status)) end(expiredHint);
+      else if (generation === current) offline();
+    }
     if (pair) view.status("pairing");
     else if (wasOnline) view.status("connecting");
     try {
-      const snapshot = await request(pair ? "pair" : "state", pair);
+      // Associate the response clock with the device in this snapshot.
+      let timing;
+      const snapshot = await request(pair ? "pair" : "state", pair, sample => { timing = sample; });
       if (generation !== current) return;
+      pairing = false;
+      acceptDevice(snapshot);
+      activeSession = session;
+      syncClock(timing);
       view.render(snapshot, { connected: true });
       let revision = snapshot.device?.revision;
       stream = listen();
-      function heartbeat() {
+      function heartbeat(event) {
         if (generation !== current) return;
+        if (event?.data) {
+          try { syncClock(clockSample(JSON.parse(event.data)?.now, ++clockSeq)); } catch {}
+        }
         clearTimeout(timer);
         timer = setTimeout(offline, 25_000);
       }
@@ -122,11 +221,13 @@ function createClient(view, request = api, listen = () => new EventSource("/api/
         heartbeat();
         try {
           const next = JSON.parse(event.data);
+          acceptDevice(next);
           view.render(next);
           if (revision !== next.device?.revision) {
             revision = next.device?.revision;
             // Renew the browser credential after a desktop extension, without replaying any action.
-            void request("state").catch(() => { if (generation === current) offline(); });
+            const owner = session;
+            void request("state").catch(error => stateFailed(error, owner));
           }
         } catch {
           offline();
@@ -149,29 +250,33 @@ function createClient(view, request = api, listen = () => new EventSource("/api/
       });
       stream.onerror = () => { if (generation === current) offline(); };
     } catch (error) {
-      if (generation !== current) return;
-      if (pair && error.status) end(error.message + "。");
-      else if (error.status === 401) end("登录已失效，请重新配对。");
-      else offline();
+      if (generation === current && pairing)
+        end(error.status ? error.message + "。" : "配对结果未确认，请检查登录状态。");
+      else stateFailed(error, activeSession);
     }
   }
 
   async function post(endpoint, body) {
     if (!online) throw Error("已离线，无法操作");
-    const current = generation;
+    const current = generation, activeSession = session;
     try {
       const result = await request(endpoint, body);
       // The server may already have confirmed logout over SSE. A late HTTP
       // response must not sign out a subsequently established session.
       if (endpoint === "logout") {
-        if (generation === current) end("已退出登录。");
+        if (session === activeSession) end("已退出登录。");
         return result;
       }
-      if (generation !== current) throw Error(offlineHint);
+      if (session !== activeSession || generation !== current) throw Error(offlineHint);
       return result;
     } catch (error) {
+      if (session !== activeSession) throw Error(offlineHint);
+      if (error.status === 401) {
+        end(expiredHint);
+        throw error;
+      }
+      if (error.status === 403) throw error;
       if (generation !== current) throw Error(offlineHint);
-      if (error.status === 401) end("登录已失效，请重新配对。");
       if (error.status) throw error;
       offline();
       throw Error(offlineHint);
@@ -182,6 +287,18 @@ function createClient(view, request = api, listen = () => new EventSource("/api/
     connect, end, offline, post,
     resume() { if (!stopped) return connect(); },
     get online() { return online; },
+    get session() { return session; },
+    get now() { return clock && Math.round(clock.hostNow + Math.max(0, monoNow() - clock.mono)); },
+  };
+}
+
+function frameData({ plugin, detail, queue }, { online, now }) {
+  let actions = online ? plugin.actions : [];
+  if (queue?.invalid && !plugin.data?.armed) actions = actions.filter(action => action !== "reserve");
+  return {
+    type: "fly:data", data: plugin.data, updatedAt: plugin.updatedAt, now,
+    status: plugin.status, error: plugin.error, detail,
+    online, actions,
   };
 }
 
@@ -220,37 +337,88 @@ function sampleLabel(plugin) {
 // A reconnect can precede the image error. Coalesce reconnects into one
 // retry for this request only, and ignore callbacks once it is superseded.
 const pendingCovers = new WeakMap();
+const shownCovers = new WeakMap();
 
-function loadCover(cover, landscape, artwork) {
-  const request = { retry: false };
-  pendingCovers.set(cover, request);
-  cover.hidden = true;
-  function finish(loaded) {
-    if (pendingCovers.get(cover) !== request) return;
-    pendingCovers.delete(cover);
-    if (!loaded && request.retry) return loadCover(cover, landscape, artwork);
-    cover.hidden = !loaded;
-    landscape.toggleAttribute("hidden", loaded);
-  }
-  cover.onload = () => finish(true);
-  cover.onerror = () => finish(false);
-  cover.src = artwork;
+function revokeShownCover(cover) {
+  const src = shownCovers.get(cover);
+  if (!src) return;
+  shownCovers.delete(cover);
+  URL.revokeObjectURL(src);
 }
 
-function renderCover(cover, landscape, tab, shared, connected = false) {
+function clearPendingCover(cover) {
+  const request = pendingCovers.get(cover);
+  if (!request) return;
+  pendingCovers.delete(cover);
+  clearTimeout(request.timer);
+  request.controller.abort();
+  if (request.src) {
+    URL.revokeObjectURL(request.src);
+    request.src = null;
+  }
+}
+
+async function loadCover(cover, landscape, artwork, end) {
+  const request = { retry: false, controller: new AbortController() };
+  pendingCovers.set(cover, request);
+  request.timer = setTimeout(() => request.controller.abort(), 20_000);
+  request.timer?.unref?.();
+  let loaded = false;
+  let loadedSrc = null;
+  try {
+    // An <img> error alone cannot distinguish a refusal from a temporary outage.
+    const response = await fetch(artwork, {
+      credentials: "same-origin", referrerPolicy: "no-referrer", cache: "no-store",
+      redirect: "error", signal: request.controller.signal,
+    });
+    if (pendingCovers.get(cover) !== request) return;
+    if (denied(response.status)) {
+      clearPendingCover(cover);
+      return end?.(expiredHint);
+    }
+    if (response.ok) {
+      const blob = await response.blob();
+      if (pendingCovers.get(cover) !== request) return;
+      request.src = URL.createObjectURL(blob);
+      cover.src = request.src;
+      await cover.decode();
+      if (pendingCovers.get(cover) !== request) return;
+      loaded = true;
+      loadedSrc = request.src;
+      request.src = null;
+    }
+  } catch {
+    // Network and decode failures use the same single reconnect opportunity.
+  }
+  if (pendingCovers.get(cover) !== request) return;
+  clearPendingCover(cover);
+  if (!loaded) cover.removeAttribute("src");
+  if (!loaded && request.retry) return loadCover(cover, landscape, artwork, end);
+  if (loaded) {
+    revokeShownCover(cover);
+    shownCovers.set(cover, loadedSrc);
+  }
+  cover.hidden = !loaded;
+  landscape.toggleAttribute("hidden", loaded);
+}
+
+function renderCover(cover, landscape, tab, shared, connected = false, end) {
   const artwork = tab === "home" && typeof shared === "string" &&
     /^\/api\/cover\/[a-f0-9-]{36}\.webp$/.test(shared) && shared;
-  if (!artwork) {
-    pendingCovers.delete(cover);
-    cover.onload = cover.onerror = null;
+  // The image src is a short-lived blob URL. Compare the shared version instead.
+  if (!artwork || cover.dataset.artwork !== artwork) {
+    clearPendingCover(cover);
+    revokeShownCover(cover);
     cover.hidden = true;
     cover.removeAttribute("src");
-  } else if (cover.getAttribute("src") !== artwork ||
-             (connected && cover.complete && !cover.naturalWidth)) {
-    loadCover(cover, landscape, artwork);
-  } else if (connected && !cover.complete) {
+    if (artwork) {
+      cover.dataset.artwork = artwork;
+      loadCover(cover, landscape, artwork, end);
+    } else delete cover.dataset.artwork;
+  } else if (connected) {
     const pending = pendingCovers.get(cover);
     if (pending) pending.retry = true;
+    else if (cover.hidden) loadCover(cover, landscape, artwork, end);
   }
   landscape.toggleAttribute("hidden", tab !== "home" || !cover.hidden);
 }
@@ -258,26 +426,48 @@ function renderCover(cover, landscape, tab, shared, connected = false) {
 function mount() {
   const $ = id => document.getElementById(id);
   const board = $("board"), gate = $("gate"), dialog = $("confirm"), cards = new Map();
-  const client = createClient({ status, render, signedOut });
+  const client = createClient({ status, render, clear: clearSession, signedOut });
   const menu = $("shortcuts"), cover = $("cover");
   let snapshot, token, noticeTimer, stale = false, menuCard;
+  let queue, pendingStart;
 
-  function notice(text) {
+  function fitCover() {
+    if (cover.hidden) return;
+    // Measure the space at the top of the document even when the user has scrolled.
+    const top = cover.getBoundingClientRect().top + window.scrollY;
+    const available = document.querySelector("nav").getBoundingClientRect().top - top - 10;
+    const limit = Math.floor(Math.min(available, window.innerHeight * .46));
+    cover.style.setProperty("--cover-max", limit + "px");
+  }
+
+  window.addEventListener("resize", fitCover);
+  // Revealing the decoded image also changes the heading and short-screen layout.
+  new MutationObserver(fitCover).observe(cover, { attributeFilter: ["hidden"] });
+  // Only the body's padding may change when the safe area moves. Defer the
+  // measurement because fitting the image can itself resize the body.
+  const sizes = new ResizeObserver(() => requestAnimationFrame(fitCover));
+  for (const el of document.querySelectorAll("body, header, #offline, .heading, nav"))
+    sizes.observe(el, { box: "border-box" });
+
+  function notice(text, owner = client.session) {
+    if (owner !== client.session) return;
     clearTimeout(noticeTimer);
     $("notice").textContent = text;
     $("notice").hidden = false;
     noticeTimer = setTimeout(() => { $("notice").hidden = true; }, 4500);
   }
 
-  function ask(title, details) {
+  function ask(title, details, validateStart) {
     if (dialog.open || dialog.onclose || !client.online || document.hidden) return Promise.resolve(false);
     $("question").textContent = title;
     $("params").textContent = details;
     dialog.returnValue = "";
+    pendingStart = validateStart;
     dialog.showModal();
     return new Promise(resolve => {
       dialog.onclose = () => {
         dialog.onclose = null;
+        pendingStart = null;
         $("question").textContent = $("params").textContent = "";
         resolve(dialog.returnValue === "yes");
       };
@@ -295,20 +485,30 @@ function mount() {
     if (!client.online && dialog.open) dialog.close("no");
     if (!client.online && menu.open) menu.close();
     for (const card of cards.values()) update(card);
+    fitCover();
   }
 
-  function signedOut(reason, cause) {
+  function clearSession() {
     snapshot = null;
+    queue = undefined;
+    stale = false;
+    clearTimeout(noticeTimer);
+    if (dialog.open) dialog.close("no");
+    if (menu.open) menu.close();
+    menuCard = null;
     for (const card of cards.values()) card.element.remove();
     cards.clear();
     renderCover(cover, $("landscape"), "out");
     $("unavailable").textContent = "";
     $("choices").replaceChildren();
     $("shortcutTitle").textContent = "";
-    $("name").textContent = $("title").textContent = $("subtitle").textContent = "";
+    $("name").textContent = $("expiry").textContent = $("title").textContent = $("subtitle").textContent = "";
     $("notice").textContent = $("question").textContent = $("params").textContent = "";
     $("notice").hidden = true;
     board.hidden = true;
+  }
+
+  function signedOut(reason, cause) {
     gate.hidden = false;
     $("pairForm").hidden = !token;
     $("check").hidden = !!token;
@@ -330,24 +530,20 @@ function mount() {
     button.disabled = !client.online || plugin.status === "refreshing" || button.hasAttribute("aria-busy");
     button.classList.toggle("refreshing", plugin.status === "refreshing");
     element.querySelector(".more").disabled = !client.online;
-    if (menu.open && menuCard === card && card.menuState !== JSON.stringify(quickActions(plugin))) menu.close();
+    if (menu.open && menuCard === card && card.menuState !== JSON.stringify(quickActions(plugin, card.queue))) menu.close();
     if (!frame) return;
     frame.inert = !client.online;
-    if (card.loaded) frame.contentWindow?.postMessage({
-      type: "fly:data", data: plugin.data, updatedAt: plugin.updatedAt,
-      status: plugin.status, error: plugin.error, detail: card.detail,
-      online: client.online, actions: client.online ? plugin.actions : [],
-    }, "*");
+    if (card.loaded) frame.contentWindow?.postMessage(frameData(card, client), "*");
   }
 
   async function refresh(card) {
     const { button, plugin } = card;
-    if (button.disabled) throw Error("当前无法刷新");
+    if (button.disabled || card.session !== client.session) throw Error("当前无法刷新");
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
     try {
       await client.post("refresh", { id: plugin.id });
-      notice("已请求更新" + plugin.name);
+      notice("已请求更新" + plugin.name, card.session);
     } finally {
       button.removeAttribute("aria-busy");
       button.disabled = !client.online || card.plugin.status === "refreshing";
@@ -355,26 +551,32 @@ function mount() {
   }
 
   async function requestAction(card, action, requestId, payload, source) {
-    const { plugin } = card;
+    const { plugin, queue: revision } = card;
     const title = actionLabels[action];
+    const starting = action === "reserve" && payload.armed === true;
+    const validReserve = action === "reserve" && reserveValidator(plugin.data, payload);
     const valid = () => client.online && !document.hidden && cards.get(plugin.id) === card &&
       (!source || card.frame?.contentWindow === source) &&
       card.plugin.digest === plugin.digest && card.plugin.actions.includes(action) &&
-      card.plugin.status === "ready" && (action !== "reserve" || card.plugin.data?.revision === payload.revision);
+      (!starting || (revision === card.queue && !revision?.invalid)) &&
+      card.plugin.status === "ready" && (!validReserve || validReserve(card.plugin.data));
     if (!title || !valid()) throw Error("操作已失效，请刷新");
     const summary = (plugin.data?.sandbox ? "模拟操作\n" : "") + actionSummary(plugin, action, payload);
-    if (!await ask("确认" + title + "？", summary)) throw Error("未确认操作");
+    const confirmed = await ask("确认" + title + "？", summary, starting ? valid : null);
+    if (starting && revision?.invalid) throw Error("站点列表已变更，请等待电脑更新后重新选站");
+    if (!confirmed) throw Error("未确认操作");
     if (!valid()) throw Error("状态已变更，请重新确认");
     const result = await client.post("action", { id:plugin.id, action, requestId, payload });
     const message = outcomes[result.outcome] || "已提交，请核对电脑状态";
-    notice(message);
+    notice(message, card.session);
     return message;
   }
 
   function shortcuts(card) {
     if (!client.online || dialog.open || menu.open || document.hidden) return;
     menuCard = card;
-    card.menuState = JSON.stringify(quickActions(card.plugin));
+    const actions = quickActions(card.plugin, card.queue);
+    card.menuState = JSON.stringify(actions);
     const root = $("choices");
     $("shortcutTitle").textContent = card.plugin.name;
     root.replaceChildren();
@@ -383,11 +585,11 @@ function mount() {
       button.textContent = text;
       button.onclick = async () => {
         menu.close();
-        try { await run(); } catch(error) { if (snapshot) notice(error.message); }
+        try { await run(); } catch(error) { notice(error.message, card.session); }
       };
       root.append(button);
     }
-    for (const { label, action, payload } of quickActions(card.plugin)) {
+    for (const { label, action, payload } of actions) {
       choice(label, () => requestAction(card, action, crypto.randomUUID(), payload));
     }
     if (card.plugin.page) choice("查看详情", () => { location.hash = "plugin/" + card.plugin.id; });
@@ -425,7 +627,7 @@ function mount() {
   function createCard(plugin, detail, src) {
     const element = $("card").content.firstElementChild.cloneNode(true);
     const link = element.querySelector("a"), button = element.querySelector("button");
-    const card = { element, button, plugin, detail, src };
+    const card = { element, button, plugin, detail, src, session: client.session };
     if (detail) link.replaceChildren(element.querySelector("small"));
     else {
       link.querySelector("span").textContent = plugin.name;
@@ -433,7 +635,7 @@ function mount() {
       bindMenu(card, link);
     }
     button.setAttribute("aria-label", "刷新" + plugin.name);
-    button.onclick = () => refresh(card).catch(error => { if (snapshot) notice(error.message); });
+    button.onclick = () => refresh(card).catch(error => notice(error.message, card.session));
     if (src) {
       const frame = card.frame = document.createElement("iframe");
       frame.title = plugin.name + (detail ? "详情" : "小组件");
@@ -441,6 +643,7 @@ function mount() {
       frame.referrerPolicy = "no-referrer";
       if (detail) frame.className = "detail";
       frame.onload = () => {
+        if (card.session !== client.session) return;
         // A WindowProxy survives navigation. Do not keep using it to deliver
         // a plugin's data to another document.
         if (card.loaded) {
@@ -462,6 +665,8 @@ function mount() {
   function render(state, { navigation = false, connected = false } = {}) {
     snapshot = state;
     const { plugins, device } = state;
+    const charger = plugins.find(plugin => plugin.id === "charger-monitor");
+    if (charger) queue = trackStations(queue, charger);
     gate.hidden = true;
     board.hidden = false;
     const route = location.hash;
@@ -474,7 +679,7 @@ function mount() {
     }
     $("back").hidden = !detail;
     if (!detail) $("back").href = "#" + tab;
-    renderCover(cover, $("landscape"), tab, state.cover, connected);
+    renderCover(cover, $("landscape"), tab, state.cover, connected, client.end);
     $("unavailable").hidden = !state.unavailable || !!detail;
     $("unavailable").textContent = state.unavailable
       ? state.unavailable + " 个已授权插件暂停共享。请在电脑上检查插件状态和设备权限。" : "";
@@ -504,9 +709,12 @@ function mount() {
     for (const plugin of visible) {
       const card = cards.get(plugin.id) || createCard(plugin, !!detail, frameUrl(plugin));
       card.plugin = plugin;
+      if (plugin === charger) card.queue = queue;
       update(card);
     }
+    if (dialog.open && pendingStart && !pendingStart()) dialog.close("no");
     if (!navigation) stale = false;
+    fitCover();
   }
 
   window.addEventListener("message", async event => {
@@ -528,9 +736,10 @@ function mount() {
       receipt.ok = true;
     } catch (error) {
       receipt.error = error.message;
-      if (snapshot) notice(error.message);
+      notice(error.message, card.session);
     }
-    if (cards.get(id) === card) card.frame?.contentWindow?.postMessage(receipt, "*");
+    if (card.session === client.session && cards.get(id) === card)
+      card.frame?.contentWindow?.postMessage(receipt, "*");
   });
 
   $("dismiss").onclick = () => menu.close();
@@ -538,9 +747,10 @@ function mount() {
   $("accept").onclick = () => dialog.close("yes");
   $("cancel").onclick = () => dialog.close("no");
   $("logout").onclick = async () => {
-    if (!await ask("退出这台手机？", "退出后需要重新扫码配对。")) return;
+    const owner = client.session;
+    if (!await ask("退出这台手机？", "退出后需要重新扫码配对。") || owner !== client.session) return;
     try { await client.post("logout", {}); }
-    catch (error) { if (snapshot) notice(error.message); }
+    catch (error) { notice(error.message, owner); }
   };
   $("pairForm").onsubmit = event => {
     event.preventDefault();
@@ -574,5 +784,5 @@ function mount() {
   navigate();
 }
 
-if (typeof module !== "undefined") module.exports = { api, createClient, frameRequest, sampleLabel, quickActions, actionSummary, renderCover };
+if (typeof module !== "undefined") module.exports = { api, createClient, frameData, frameRequest, sampleLabel, quickActions, actionSummary, renderCover };
 else mount();
