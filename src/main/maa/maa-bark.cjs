@@ -3,7 +3,7 @@ const {randomBytes,createHash}=require('node:crypto')
 const {parse}=require('./maa-state.cjs')
 const {spawn}=require('node:child_process')
 const {isDeepStrictEqual}=require('node:util')
-const {createReportStore,unknown,cancelled,unregistered,conflicting,logUnavailable,waitingImage,readImage,closedImage,expiredImage,reportStatus}=require('./maa-report-store.cjs')
+const {createReportStore,unknown,cancelled,unconfigured,unregistered,conflicting,logUnavailable,waitingImage,readImage,closedImage,expiredImage,reportStatus}=require('./maa-report-store.cjs')
 const {summary,harvest,reconcileDepot,roundLoot,legacyRun,withinRound}=require('./maa-records.cjs')
 function program(file,args,stdin,timeout=12000,env={}){
  return new Promise((ok,fail)=>{
@@ -85,6 +85,14 @@ function service(layout,remote,deps={}){
  const home=layout.data('maa'),keyfile=path.join(home,'bark.dpapi')
  const store=createReportStore(home)
  const {load,save}=store
+ // Only confirmed absence is terminal. A locked key can be read on a later scan.
+ function keyConfigured(){
+   if(deps.key)return true
+   try{return !!fs.lstatSync(keyfile,{throwIfNoEntry:false})}catch{return undefined}
+ }
+ function withKeyStatus(ticket){
+   return ticket?.auto===true&&keyConfigured()===false?{...ticket,noKey:true}:ticket
+ }
  const log=msg=>{try{fs.appendFileSync(path.join(layout.logs,'maa','bark.log'),new Date().toISOString()+' '+msg+'\n')}catch{}}
  let busy=false,cache,pending
  const shares=new Map()
@@ -261,7 +269,7 @@ function service(layout,remote,deps={}){
    const skip=arg.beforePost?.()
    if(skip){
     discard(link)
-    return skip
+    return await skip
    }
    submitted=true
    await (deps.post||post)(message)
@@ -313,13 +321,17 @@ function service(layout,remote,deps={}){
  }
  async function postRound(row,record,ticket,canResume,allowRefresh=true){
    while(busy)await new Promise(resolve=>setTimeout(resolve,100))
-   const preparing=generation
-   let claimed=false
-   function check(s){
+   const preparing=generation,legacy=row.id.startsWith("daily:")
+   let submitted=false
+   function check(s,conflict=false){
      if(s.roundIds?.includes(row.id))return store.receipt(row.id)||"此轮已处理"
      if(!store.eligible(s,ticket,row))return store.close(s,row.id,cancelled)
      if(!s.pendingRounds?.some(item=>item.id===row.id))return unregistered
+     if(conflict)return store.holdConflict(row.id)
+     const configured=keyConfigured()
+     if(ticket.noKey===true||configured===false)return store.close(s,row.id,unconfigured)
      if(deps.authorized?.()===false)return "等待授权后发送"
+     if(!configured)return "战报准备失败，等待重试"
    }
    function beforePost(prepared){
      const current=load()
@@ -327,32 +339,35 @@ function service(layout,remote,deps={}){
      if(skip)return skip
      // Rendering and publishing are asynchronous. Revalidate the original
      // receipt before claiming the POST, without harvesting a second time.
-     const legacy=row.id.startsWith("daily:")
      if(legacy||(row.daily&&["成功","失败"].includes(row.status))){
        const fresh=legacy?legacyRecord(row,false):dailyRecord(row,false)
-       // A large log read can outlast the grant or the 24-hour window.
-       const stop=check(current)
+       // Retain a conflict even if authorization was revoked during this read.
+       const changed=fresh!==logUnavailable&&(fresh===conflicting||(prepared&&!sameExecution(fresh,prepared)))
+       const stop=check(current,!legacy&&changed)
        if(stop)return stop
-       if(fresh===logUnavailable)return store.waitForLog(current,row.id)
-       if(fresh===conflicting||(prepared&&!sameExecution(fresh,prepared)))
-         return legacy?store.waitForLog(current,row.id):store.holdConflict(row.id)
+       if(fresh===logUnavailable||changed)return store.waitForLog(current,row.id)
        // Evidence appeared while preparing text. Rebuild from it on the next scan.
        if(!prepared&&(fresh||legacy))return store.waitForLog(current,row.id)
      }
      const bounds=prepared?.depotStatus&&prepared.window
-     store.claim(current,row.id,bounds&&{logId:prepared.id,started:bounds.started,ended:bounds.ended})
-     claimed=true
+     const release=store.claim(current,row.id,bounds&&{logId:prepared.id,started:bounds.started,ended:bounds.ended})
+     // The atomic replacement and the grant check can both take time.
+     // Both delivery paths enter POST synchronously once this returns.
+     const allowed=permitted(preparing)
+     if(!store.eligible(current,ticket,row))return store.finish(row.id,cancelled)
+     if(!allowed||preparing!==generation)return release()
+     submitted=true
    }
    let result
    try{
-     const s=load(),skip=check(s)
+     const s=load(),skip=check(s,record===conflicting)
      if(skip)return skip
-     const prepared=record||dailyRecord(row)
-     if(!deps.key&&!fs.lstatSync(keyfile,{throwIfNoEntry:false}))return store.close(s,row.id,"未配置 Bark")
+     const prepared=record||(legacy?legacyRecord(row):dailyRecord(row))
+     if(legacy&&!prepared)return
      if(prepared===logUnavailable)return store.waitForLog(s,row.id)
      result=await deliver(row,prepared,beforePost)
    }catch(error){
-     if(!claimed){
+     if(!submitted){
        // A resume may have joined this in-flight preparation just as the
        // old link was invalidated. Rebuild once, under the original ticket.
        // Only a local, pre-claim cancellation is eligible. Never repeat POST.
@@ -361,9 +376,7 @@ function service(layout,remote,deps={}){
          if(skip)return skip
          if(allowRefresh&&error?.cancelled&&preparing!==generation&&resumedGeneration===generation&&
             (!canResume||canResume())){
-           const legacy=row.id.startsWith("daily:")
-           const fresh=legacy?legacyRecord(row):null
-           if(!legacy||fresh)return postRound(row,fresh,ticket,canResume,false)
+           return postRound(row,null,ticket,canResume,false)
          }
        }catch{ /* Preserve the pending entry until a fresh scan. */ }
        log("战报准备失败，保留待发记录")
@@ -371,7 +384,7 @@ function service(layout,remote,deps={}){
      }
      return store.finish(row.id,unknown)
    }
-   return claimed?store.finish(row.id,result.status):result
+   return submitted?store.finish(row.id,result.status):result
  }
  async function deliver(row,r,beforePost){
    // Keep the original pending ticket until the two outcomes agree.
@@ -386,7 +399,7 @@ function service(layout,remote,deps={}){
     if(row.stats?.stage)details.push("已确认作战 "+row.stats.count+" 次 · 用药 "+row.stats.medicine+" · 源石 "+row.stats.stones)
     if(row.detail)details.push(row.detail)
     const skip=beforePost()
-    if(skip)return skip
+    if(skip)return await skip
     try{
       await (deps.post||post)({device_key:key,title:"明日方舟 · "+row.status,body:details.join("\n"),group:"明日方舟",level:"passive",isArchive:"1"})
       entry.status="Bark 已接收"
@@ -403,20 +416,25 @@ function service(layout,remote,deps={}){
  const stateFile=path.join(home,"state.json")
  const readState=()=>parse(fs.readFileSync(stateFile)).root
  function capture(start){
-   if(start===undefined)return store.capture()
+   if(start===undefined)return withKeyStatus(store.capture())
    closing.add(roundId(start))
    // A receipt file lost after POST cannot start the same consent cycle.
    try{
      const s=load()
      if(s.auto&&!s.autoCycle)save({autoCycle:randomBytes(16).toString("hex")},s)
-     return store.capture()
+     return withKeyStatus(store.capture())
    }catch{return {unverified:true}}
  }
  function outcome(state){
-   const id=roundId(state.started)
-   const run=legacyRun(layout,id)
-   if(!run||run.state!==state.execution||!Number.isFinite(state.ended)||!state.reportTicket)return
-   return {id,ended:state.ended,status:run.state,ticket:state.reportTicket}
+   if(!Number.isFinite(state.started)||!Number.isFinite(state.ended)||!state.reportTicket||
+      !["已完成","有报错"].includes(state.execution))return
+   const id=roundId(state.started),ticket=withKeyStatus(state.reportTicket)
+   // An unconfigured ticket can only be retired, even if its log has rotated.
+   if(ticket.noKey!==true){
+     const run=legacyRun(layout,id)
+     if(!run||run.state!==state.execution)return
+   }
+   return {id,ended:state.ended,status:state.execution,ticket}
  }
  async function stage(start){
    if(!Number.isFinite(start))return false
@@ -453,12 +471,12 @@ function service(layout,remote,deps={}){
     try{return load().recruitScan===true&&deps.authorized?.()===true}catch{return false}
   },
   capture,stage,
-  restore:store.restore,
+  restore:(row,ticket)=>store.restore(row,withKeyStatus(ticket)),
   restoreReceipt:store.restoreReceipt,
   receipt,
   async round(row,authorized,ticket=store.capture(),onRegistered,canResume){
     if(onRegistered)handingOff.add(row.id)
-    const terminal=ticket?.auto===false?"未开启自动战报":await store.register(row,ticket)
+    const terminal=ticket?.auto===false?"未开启自动战报":await store.register(row,withKeyStatus(ticket))
     // Register first. Depot history still applies when notifications are off.
     const record=row.daily&&authorized&&permitted(generation)&&dailyRecord(row)
     if(terminal){handingOff.delete(row.id);return terminal}
@@ -500,10 +518,8 @@ function service(layout,remote,deps={}){
      pending=current.pending
      const ticket={auto:current.auto,cycle:current.autoCycle}
      for(const row of current.pendingRounds||[]){
-       if(row.id.startsWith("daily:")){
-         const record=legacyRecord(row)
-         if(record)await enqueueRound(row,record,row.ticket)
-       }else if(!handingOff.has(row.id))await enqueueRound(row,null,ticket)
+       if(row.id.startsWith("daily:"))await enqueueRound(row,null,row.ticket)
+       else if(!handingOff.has(row.id))await enqueueRound(row,null,ticket)
      }
     }catch{log("待发队列战报未送达")}
     if(!pending||busy)return

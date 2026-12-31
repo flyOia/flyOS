@@ -688,9 +688,9 @@ for(const mode of ["executing","retry","reboot"]){
   });
 }
 
-for(const mode of ["normal","off","switched","expired","missing","different","busy"]){
+for(const mode of ["normal","off","switched","expired","missing","different","busy","unconfigured"]){
   test("恢复独立核对仓库和投递，不重跑或关机 · "+mode,async t=>{
-    const h=setup(t),reports=h.open();
+    const h=setup(t),reports=h.open(mode==="unconfigured"?{key:undefined}:{});
     let executions=0,shutdowns=0;
     if(mode==="off")await reports.action({op:"auto",value:false});
     const queue=createQueue({layout:h.layout,remote:{},reports,allowed:h.allowed,runner:{
@@ -700,8 +700,12 @@ for(const mode of ["normal","off","switched","expired","missing","different","bu
         return {state:"success"};
       },async shutdown(){shutdowns++;return true}
     }});
-    await queue.submit({daily:true},{requestId:"original-request"});
+    const {id}=await queue.submit({daily:true},{requestId:"original-request"});
     await queue.stop("drain");
+    if(mode==="unconfigured"){
+      assert.equal(readState(h.history).history[0].report,"未配置 Bark");
+      assert.deepEqual(JSON.parse(fs.readFileSync(h.report)).roundResults,[[id,"未配置 Bark"]]);
+    }
     await reports.resume();
     assert.equal(h.posts.length,0);
     assert.equal(fs.existsSync(h.depot),false);
@@ -727,7 +731,8 @@ for(const mode of ["normal","off","switched","expired","missing","different","bu
       assert.equal(JSON.parse(fs.readFileSync(h.depot))[h.day].data["30012"],8);
       assert.match((await fresh.action({op:"summary"})).runs[0].depotStatus,/已入库/);
     }
-    assert.equal(h.posts.length,Number(!["off","switched","expired"].includes(mode)));
+    assert.equal(h.posts.length,Number(!["off","switched","expired","unconfigured"].includes(mode)));
+    if(mode==="unconfigured")assert.equal(fresh.receipt(id),"未配置 Bark");
     if(mode==="missing")assert.deepEqual(h.posts,[undefined]);
     else if(h.posts.length)assert.ok(h.posts[0]);
     assert.deepEqual([executions,shutdowns],[1,1]);
@@ -829,6 +834,213 @@ function olderDaily(h,total,legacy=false,padding=""){
   h.advance(65*60000);
   return target;
 }
+
+for(const expired of [false,true]){
+  test("最终读取发现失败时同时撤权，"+(expired?"到期后取消":"日志轮转后仍保留冲突"),async t=>{
+    const h=setup(t),row=olderDaily(h,1),open=fs.openSync;
+    const original=fs.readFileSync(h.daily,"utf8");
+    let prepared=false,withdrawn=false,closed=0;
+    const watch=t.mock.method(fs,"openSync",(file,...args)=>{
+      if(prepared&&file===h.daily&&args[0]==="r"){
+        withdrawn=true;
+        h.authorize(false);
+        if(expired)h.advance(row.ended+86400000-Date.now());
+      }
+      return open(file,...args);
+    });
+    const reports=h.open({publish:async()=>{
+      write(h.daily,original.replace("队列已结束","队列有报错"));
+      prepared=true;
+      return {url:"https://mock.invalid/first",close(){closed++}};
+    }});
+    await reports.resume();
+    watch.mock.restore();
+    assert.deepEqual([withdrawn,closed,h.posts.length],[true,1,0]);
+    const before=JSON.parse(fs.readFileSync(h.report));
+    fs.renameSync(h.daily,h.daily+".old");
+    h.authorize(true);
+    const next=h.open();
+    await next.resume();await h.open().resume();
+    assert.deepEqual(h.posts,[]);
+    if(expired){
+      assert.deepEqual(before.pendingRounds,[]);
+      assert.deepEqual(before.roundIds,[row.id]);
+      assert.equal(next.receipt(row.id),"未自动推送");
+      return;
+    }
+    assert.equal(before.pendingRounds[0].requireVerifiedRun,true);
+    assert.match(next.receipt(row.id),/不一致/);
+    const after=JSON.parse(fs.readFileSync(h.report));
+    assert.deepEqual(after.pendingRounds,before.pendingRounds);
+    assert.deepEqual(after.roundIds||[],[]);
+    write(h.daily,original);
+    await h.open().resume();await h.open().resume();
+    assert.deepEqual(h.posts,["https://mock.invalid/test"]);
+  });
+}
+
+for(const mode of ["pending","legacy","checkpoint","shutdown","authorized"]){
+  test("未配置 Bark 先结束原轮推送，后来只补仓库 · "+mode,async t=>{
+    const h=setup(t),legacy=mode==="legacy"||mode==="checkpoint";
+    const row=legacy?olderDaily(h,1,true):scanRound(h);
+    const reports=h.open({key:undefined});
+    if(legacy)fs.renameSync(h.daily,h.daily+".old");
+    if(mode==="checkpoint"){
+      write(h.report,{auto:true});
+      write(path.join(h.layout.data(),"state.json"),{started:h.start/1000,ended:row.ended,
+        execution:"已完成",reportTicket:{auto:true}});
+    }
+    h.authorize(legacy||mode==="authorized");
+    if(mode==="pending")await h.open().round(row,false);
+    if(legacy||mode==="pending")await reports.resume();
+    else if(mode==="shutdown")await h.open().round(row,false,reports.capture());
+    else await reports.round(row,h.allowed());
+    const before=JSON.parse(fs.readFileSync(h.report));
+    assert.equal(fs.existsSync(h.depot),mode==="authorized");
+    if(legacy)fs.renameSync(h.daily+".old",h.daily);
+    h.authorize(true);
+    const next=h.open();
+    await next.resume();await h.open().resume();
+    assert.deepEqual(h.posts,[]);
+    assert.deepEqual(before.roundIds,[row.id]);
+    assert.deepEqual(before.roundResults,[[row.id,"未配置 Bark"]]);
+    assert.deepEqual(before.pendingRounds,[]);
+    assert.equal(next.receipt(row.id),"未配置 Bark");
+    assert.equal(JSON.parse(fs.readFileSync(h.depot))[h.day].data["30012"],8);
+  });
+}
+
+for(const busy of [false,true]){
+  test("未授权登记时密钥文件存在或暂时不可读，恢复后只投递一次 · "+busy,async t=>{
+    const h=setup(t),row=scanRound(h),key=path.join(h.layout.data(),"bark.dpapi");
+    write(key,"mock");
+    const stat=fs.lstatSync;
+    const watch=t.mock.method(fs,"lstatSync",(file,...args)=>{
+      if(busy&&file===key)throw Object.assign(Error("mock lock"),{code:"EBUSY"});
+      return stat(file,...args);
+    });
+    h.authorize(false);
+    const reports=h.open({key:undefined});
+    assert.equal(await reports.round(row,false),"等待授权后发送");
+    await reports.resume();
+    assert.equal(JSON.parse(fs.readFileSync(h.report)).pendingRounds[0].id,row.id);
+    watch.mock.restore();
+    h.authorize(true);
+    await h.open().resume();await h.open().resume();
+    assert.deepEqual(h.posts,["https://mock.invalid/test"]);
+  });
+}
+
+for(const image of [true,false])for(const mode of ["expiry","withdrawal","timeout"]){
+  test("认领文件替换后的 HTTP 提交边界 · "+(image?"图片":"文字")+mode,async t=>{
+    const h=setup(t),row=scanRound(h),rename=fs.renameSync;
+    if(!image)row.daily=false;
+    const last={id:"prior",roundId:"prior",status:"Bark 已接收",at:h.start-1};
+    write(h.report,{auto:true,last,roundIds:[last.id],roundResults:[[last.id,last.status]]});
+    let replaced=false,closed=0;
+    const requests=[];
+    t.mock.method(require("node:https"),"request",options=>{
+      requests.push(options.method);
+      const req=new (require("node:events").EventEmitter)();
+      req.end=()=>req.emit("error",Error("mock timeout"));
+      return req;
+    });
+    const reports=h.open({post:undefined,publish:async()=>({url:"https://mock.invalid/first",close(){closed++}})});
+    const watch=t.mock.method(fs,"renameSync",(from,to)=>{
+      rename(from,to);
+      if(replaced||to!==h.report||JSON.parse(fs.readFileSync(to)).roundIds[0]!==row.id)return;
+      replaced=true;
+      if(mode==="expiry")h.advance(row.ended+86400000-Date.now());
+      if(mode==="withdrawal")h.authorize(false);
+    });
+    const result=await reports.round(row,true);
+    watch.mock.restore();
+    const saved=JSON.parse(fs.readFileSync(h.report)),defer=mode==="withdrawal";
+    assert.equal(replaced,true);
+    assert.deepEqual(requests,mode==="timeout"?["POST"]:[]);
+    assert.equal(closed,Number(image));
+    reports.revoke();
+    assert.equal(closed,Number(image));
+    assert.equal(result,defer?"等待授权后发送":mode==="expiry"?"未自动推送":"战报未确认送达");
+    assert.deepEqual(saved.pendingRounds.map(r=>r.id),defer?[row.id]:[]);
+    assert.deepEqual(saved.roundIds,defer?[last.id]:[row.id,last.id]);
+    assert.deepEqual(saved.roundResults,defer?[[last.id,last.status]]:[[row.id,result],[last.id,last.status]]);
+    if(mode!=="timeout")assert.deepEqual(saved.last,last);
+    if(defer)assert.equal(saved.depotWindows,undefined);
+    h.authorize(true);
+    const next=h.open();
+    await next.resume();await h.open().resume();
+    assert.deepEqual(h.posts,defer?[image?"https://mock.invalid/test":undefined]:[]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(h.report)).roundIds,[row.id,last.id]);
+    await next.round({...row,id:"new",daily:false,started:Date.now()-500,ended:Date.now()},true);
+    assert.equal(h.posts.length,Number(defer)+1);
+  });
+}
+
+test("认领后撤权同时关闭上轮链接，保留上轮回执与本轮待发",async t=>{
+  const h=setup(t),first=scanRound(h),rename=fs.renameSync;
+  const next={...first,id:"second",daily:false};
+  let lost=false,closed=0;
+  const reports=h.open({
+    authorized:()=>{
+      if(lost){lost=false;h.authorize(false);reports.revoke()}
+      return h.allowed();
+    },
+    publish:async()=>({url:"https://mock.invalid/prior",close(){closed++}})
+  });
+  await reports.round(first,true);
+  const watch=t.mock.method(fs,"renameSync",(from,to)=>{
+    rename(from,to);
+    if(h.allowed()&&to===h.report&&JSON.parse(fs.readFileSync(to)).roundIds[0]===next.id)lost=true;
+  });
+  const result=await reports.round(next,true);
+  watch.mock.restore();
+  const saved=JSON.parse(fs.readFileSync(h.report));
+  assert.equal(closed,1);
+  assert.deepEqual(h.posts,["https://mock.invalid/prior"]);
+  assert.equal(result,"等待授权后发送");
+  assert.deepEqual(saved.pendingRounds.map(r=>r.id),[next.id]);
+  assert.deepEqual(saved.roundIds,[first.id]);
+  assert.deepEqual(saved.roundResults,[[first.id,"Bark 已接收 · 取图链接已关闭"]]);
+  assert.equal(saved.last.status,saved.roundResults[0][1]);
+  h.authorize(true);
+  await reports.resume();await h.open().resume();
+  assert.deepEqual(h.posts,["https://mock.invalid/prior",undefined]);
+});
+
+for(const mode of ["busy","damaged","replaced"]){
+  test("撤权后只撤回尚未提交的本轮认领，保留外部原件 · "+mode,async t=>{
+    const h=setup(t),row=olderDaily(h,1),rename=fs.renameSync;
+    let claimed=false,faults=0,closed=0,external;
+    const reports=h.open({publish:async()=>({url:"https://mock.invalid/first",close(){closed++}})});
+    const watch=t.mock.method(fs,"renameSync",(from,to)=>{
+      if(to===h.report&&claimed&&mode==="busy"&&!faults++)
+        throw Object.assign(Error("mock lock"),{code:"EBUSY"});
+      rename(from,to);
+      if(to!==h.report||claimed)return;
+      const saved=JSON.parse(fs.readFileSync(to));
+      if(saved.roundIds?.[0]!==row.id)return;
+      claimed=true;
+      h.authorize(false);
+      if(mode==="damaged")external='{"auto":';
+      if(mode==="replaced")external=JSON.stringify({...saved,roundResults:[[row.id,"Bark 已接收"]]});
+      if(external)write(h.report,external);
+    });
+    await reports.resume();
+    watch.mock.restore();
+    assert.deepEqual([claimed,closed,h.posts.length],[true,1,0]);
+    if(external)assert.equal(fs.readFileSync(h.report,"utf8"),external);
+    else{
+      assert.equal(faults,2);
+      assert.equal(JSON.parse(fs.readFileSync(h.report)).pendingRounds[0].id,row.id);
+    }
+    h.authorize(true);
+    await h.open().resume();await h.open().resume();
+    if(external)assert.equal(fs.readFileSync(h.report,"utf8"),external);
+    assert.deepEqual(h.posts,external?[]:["https://mock.invalid/test"]);
+  });
+}
+
 for(const legacy of [true,false]){
   const changes=["append","end","step","expiry","withdrawal"];
   if(legacy)changes.push("missing","duplicate","state","busy","pid","closed");

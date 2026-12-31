@@ -10,6 +10,7 @@ const conflicting = "日常日志与队列结果不一致，等待复核";
 const logUnavailable = "日常日志暂时无法核对，战报未发送，等待复核";
 const unknown = "战报未确认送达";
 const cancelled = "未自动推送";
+const unconfigured = "未配置 Bark";
 const unregistered = "战报登记失败，等待重试";
 const waitingImage = "Bark 已接收 · 等待取图";
 const readImage = "图片已被读取";
@@ -80,7 +81,7 @@ function createReportStore(home) {
     }
   }
   function save(patch,current=load()) {
-    remember(file.save(patch,current));
+    return remember(file.save(patch,current));
   }
   // POSTs are serialized, but a manual link can finish during this write
   // or after a newer POST of the same image in the same millisecond.
@@ -162,7 +163,7 @@ function createReportStore(home) {
       roundResults:[...[...results].filter(([id])=>expired.has(id)),
         ...[...results].filter(([id])=>!expired.has(id))].slice(0,3000)},state);
   }
-  function close(s,id,status,depotWindow) {
+  function writeDecision(s,id,status,depotWindow) {
     const patch={roundIds:[id,...(s.roundIds||[])].slice(0,3000),
       pendingRounds:(s.pendingRounds||[]).filter(row=>row.id!==id),
       roundResults:outcomes(s,id,status)};
@@ -174,7 +175,10 @@ function createReportStore(home) {
         typeof row?.logId==="string" && Number.isFinite(row.started) && Number.isFinite(row.ended))]
         .sort((a,b)=>b.ended-a.ended).slice(0,30);
     }
-    save(patch,s);
+    return save(patch,s);
+  }
+  function close(s,id,status) {
+    writeDecision(s,id,status);
     return status;
   }
   function receipt(id) {
@@ -204,6 +208,7 @@ function createReportStore(home) {
       const s = load();
       if (s.roundIds?.includes(row.id)) return receipt(row.id) || "此轮已处理";
       if (!eligible(s,entry.ticket,entry.row)) return close(s,row.id,cancelled);
+      if (entry.ticket.noKey===true) return close(s,row.id,unconfigured);
       const pending = s.pendingRounds || [];
       if (!pending.some(r=>r.id===row.id)) {
         if (pending.length >= 100) throw Error("待发列表已满");
@@ -249,9 +254,34 @@ function createReportStore(home) {
     } catch { return conflicting; }
   }
   function claim(s,id,depotWindow) {
-    close(s,id,unknown,depotWindow);
-    held.delete(id);
+    const claimed=writeDecision(s,id,unknown,depotWindow);
+    const wasHeld=held.delete(id);
     sending.add(id);
+    // Only the caller that has not yet entered POST may undo this claim.
+    // Restore the bounded histories too, including any displaced last item.
+    return async function release() {
+      try {
+        await retryStorage(()=>{
+          const current=load();
+          // Revoking the grant can also settle earlier image links. Keep
+          // those receipts, but never roll back a replaced claim or policy.
+          const settled=pairs=>pairs?.map(([key,status])=>{
+            const now=results.get(key);
+            return [key,status===waitingImage && finalImage(now)?now:status];
+          });
+          const expected={...claimed,last:current.last,roundResults:settled(claimed.roundResults)};
+          if (current.last?.roundId===id || JSON.stringify(current)!==JSON.stringify(expected))
+            throw Error("战报认领记录已变化");
+          save({pendingRounds:s.pendingRounds,roundIds:s.roundIds,
+            roundResults:settled(s.roundResults),depotWindows:s.depotWindows},current);
+        });
+        if (wasHeld) held.add(id);
+        return "等待授权后发送";
+      } catch {
+        // A different or unreadable file cannot prove the claim is ours.
+        return unknown;
+      } finally { sending.delete(id); }
+    };
   }
   async function finish(id,status) {
     sending.delete(id);
@@ -281,5 +311,5 @@ function createReportStore(home) {
     flush,close,waitForLog,holdConflict,claim,finish,receipt};
 }
 
-module.exports={createReportStore,unknown,cancelled,unregistered,staged,registered,conflicting,logUnavailable,
+module.exports={createReportStore,unknown,cancelled,unconfigured,unregistered,staged,registered,conflicting,logUnavailable,
   waitingImage,readImage,closedImage,expiredImage,reportStatus};
