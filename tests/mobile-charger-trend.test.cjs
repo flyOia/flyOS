@@ -214,8 +214,14 @@ for (const clock of ["快照","系统"]) {
     assert.match(expired,/<strong>—<\/strong>/);
     assert.match(expired,/最近采样 0 个/);
     time=now;
-    for (const patch of [{ts:String(now)},{idle:1},{idle:null},{forecast:null}])
-      assert.doesNotMatch(render([{...full,...patch}]).html,/stationForecast/);
+    for (const patch of [
+      {ts:String(now)},{idle:1},{idle:null},{total:undefined},{total:null},
+      {ts:now+86400},{ts:Number.MAX_VALUE},{forecast:null},{forecast:{low:5,high:undefined,confidence:"中",days:8}},
+    ]) {
+      const html=render([{...full,...patch}]).html;
+      assert.doesNotMatch(html,/stationForecast/);
+      assert.doesNotMatch(html,/undefined|null/);
+    }
   });
 }
 

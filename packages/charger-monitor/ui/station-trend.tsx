@@ -120,18 +120,22 @@ type Station={
   label:string; device?:string|number; ts?:number; idle?:number; total?:number; trend?:Point[][];
   forecast?:{low:number;high:number;confidence:string;days:number};
 };
+const maxHostSec=4_102_444_800;
+const validSec=(v:unknown):v is number=>typeof v==="number"&&Number.isFinite(v)&&v>0&&v<=maxHostSec;
 function useStations(rows:Station[],now:number){
   const [order,saveOrder]=useDisplayOrder("flyos.stationOrder");
   const keys=new Set<string>(), byLabel=new Map<string,string|null>();
-  const refNow=Math.max(Number(now)||0,Date.now()/1000);
+  const refNow=Math.max(validSec(now)?now:0,Date.now()/1000);
   const stations=rows.map((item,i)=>{
     const device=String(item.device??"");
     let key=device?"device:"+device:"row:"+i+":"+item.label;
     if(keys.has(key))key="duplicate:"+i+":"+device;
     keys.add(key);
     byLabel.set(item.label,byLabel.has(item.label)?null:key);
-    const fresh=Number.isFinite(item.idle)&&Number.isFinite(item.ts)&&refNow-item.ts<=420;
-    return {...item,device,key,fresh};
+    const hasTs=validSec(item.ts);
+    const fresh=Number.isFinite(item.idle)&&Number.isFinite(item.total)&&hasTs&&
+      item.ts<=refNow+60&&refNow-item.ts<=420;
+    return {...item,device,key,hasTs,fresh};
   });
   // Migrate unambiguous names before a later rename can lose the saved order.
   // Drop ambiguous legacy labels, but keep absent station IDs in their slot.
@@ -171,18 +175,19 @@ export default function StationTrend({data:d}){
             aria-pressed={item===current} aria-expanded={item.device?opened&&item===current:undefined}
             onClick={()=>{select(item.key);expand(item.device&&!(opened&&item===current)?item.key:"")}}>
             <b>{item.label}</b>
-            <small>{item.fresh?stamp(item.ts)+" 采样":item.ts?"采样已过期":"等待采样"}</small>
+            <small>{item.fresh?stamp(item.ts)+" 采样":item.hasTs?"采样已过期":"等待采样"}</small>
             <strong>{item.fresh?item.idle+" / "+item.total+" 空闲":"—"}</strong>
             {item.device&&<ChevronDown size={15}/>}
           </button>
         )}
       </div>
       {d.revision && <StationQueue key={d.revision} data={d}/>}
-      {current.fresh && current.idle===0 && current.forecast && <small className="stationForecast">
-        同时段预计等候 {current.forecast.low}–{current.forecast.high} 分钟 · 可信度{current.forecast.confidence} · 样本 {current.forecast.days} 天
+      {current.fresh && current.idle===0 && current.forecast &&
+        Number.isFinite(current.forecast.low) && Number.isFinite(current.forecast.high) && <small className="stationForecast">
+        同时段预计等候 {current.forecast.low}–{current.forecast.high} 分钟 · 可信度{current.forecast.confidence??""} · 样本 {Number.isFinite(current.forecast.days)?current.forecast.days:0} 天
       </small>}
       {opened&&<Power key={current.key} device={current.device}/>}
-      <Plot key={current.key+":"+hours} groups={current.trend||[]} end={d.now||Math.floor(Date.now()/1000)} hours={hours}/>
+      <Plot key={current.key+":"+hours} groups={current.trend||[]} end={validSec(d.now)?d.now:Math.floor(Date.now()/1000)} hours={hours}/>
     </>}
   </div>
 }
