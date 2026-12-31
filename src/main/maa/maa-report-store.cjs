@@ -533,28 +533,49 @@ function reportStateAdvanced(before,next) {
   if (ids.length!==added+retained.length || retained.some((id,i)=>ids[added+i]!==id)) return false;
 
   const pending=new Map((next.pendingRounds||[]).map(row=>[row.id,row]));
-  const previous=new Map(before.roundResults),results=new Map(next.roundResults);
-  if (pending.size!==(next.pendingRounds?.length??0) || results.size!==(next.roundResults?.length??0)) return false;
+  const priorResults=before.roundResults||[],nextResults=next.roundResults||[];
+  const previous=new Map(priorResults),results=new Map(nextResults);
+  if (pending.size!==(next.pendingRounds?.length??0) || results.size!==nextResults.length || nextResults.length>historyLimit) return false;
+  const advanced=(from,to)=>from===waitingImage && finalImage(to) ||
+    from===unknown && (finalImage(to) || /^(Bark 已接收|已发纯文字)/.test(to) ||
+      to===cancelled || to===unconfigured);
   for (const id of pending.keys()) {
     if (old.has(id) || previous.has(id) || done.has(id) || results.has(id)) return false;
   }
+  const addedResults=nextResults.reduce((count,[id])=>count+Number(!previous.has(id)),0);
+  const retainedResults=new Set(priorResults.slice(0,historyLimit-addedResults).map(([id])=>id));
+  for (const [id,from] of previous) {
+    if (!retainedResults.has(id) && !done.has(id)) continue;
+    const to=results.get(id);
+    if (!to || (to!==from && !advanced(from,to))) return false;
+  }
+  let conflictAdded=false;
   for (const row of before.pendingRounds||[]) {
     const current=pending.get(row.id);
     if (!current && !done.has(row.id) && !results.has(row.id)) return false;
     if (current && row.requireVerifiedRun && !current.requireVerifiedRun) return false;
+    if (current && !row.requireVerifiedRun && current.requireVerifiedRun) conflictAdded=true;
   }
+  const nextClaims=new Map(next.roundClaims);
+  const priorConflicts=new Map(before.roundConflicts),nextConflicts=new Map(next.roundConflicts);
+  for (const [id,token] of priorConflicts) {
+    if (nextClaims.get(id)===token && nextConflicts.get(id)!==token) return false;
+  }
+  for (const [id,token] of nextConflicts) {
+    if (nextClaims.get(id)!==token) return false;
+    if (priorConflicts.get(id)!==token) conflictAdded=true;
+  }
+  const last=next.last,priorLast=before.last;
+  if (priorLast && (!last || last.at<priorLast.at)) return false;
+  if (priorLast && last.roundId===priorLast.roundId && last.id===priorLast.id &&
+      last.status!==priorLast.status && !advanced(priorLast.status,last.status)) return false;
 
-  if (added || (before.auto && !next.auto)) return true;
-  const advanced=(from,to)=>from===waitingImage && finalImage(to) ||
-    from===unknown && (finalImage(to) || /^(Bark 已接收|已发纯文字)/.test(to) ||
-      to===cancelled || to===unconfigured);
+  if (added || conflictAdded || (before.auto && !next.auto)) return true;
   for (const [id,status] of results) {
     if (id && status && (!previous.has(id) || advanced(previous.get(id),status))) return true;
   }
-  const last=next.last,priorLast=before.last;
   if (!last?.status || (!last.roundId && !last.id)) return false;
   if (!priorLast) return true;
-  if (last.at<priorLast.at) return false;
   return last.roundId!==priorLast.roundId || last.id!==priorLast.id ||
     (!last.roundId && last.at>priorLast.at) || advanced(priorLast.status,last.status);
 }

@@ -186,6 +186,44 @@ for(const mode of ["result","last","read","regress","unchanged"]){
   });
 }
 
+for(const interrupted of [false,true])for(const mode of ["pending-conflict","claim-conflict","result-downgrade","drop-claim-conflict"]){
+  test("签收 B4 托管回滚保留新增冲突并拒绝旧回执倒退 · "+mode+(interrupted?" 重启":" 即时"),async t=>{
+    const token="a".repeat(32);
+    const row={id:"r1",source:"定时",title:"模拟",status:"成功",daily:true,started:Date.now()-1000,ended:Date.now()};
+    const [before,candidate,keep]={
+      "pending-conflict":[
+        {auto:true,pendingRounds:[row]},
+        {auto:true,pendingRounds:[{...row,requireVerifiedRun:true}]},
+        true,
+      ],
+      "claim-conflict":[
+        {auto:true,roundIds:["r1"],roundClaims:[["r1",token]],roundResults:[["r1","战报未确认送达"]]},
+        {auto:true,roundIds:["r1"],roundClaims:[["r1",token]],roundConflicts:[["r1",token]],roundResults:[["r1","战报未确认送达"]]},
+        true,
+      ],
+      "result-downgrade":[
+        {auto:true,roundIds:["r1"],roundResults:[["r1","图片已被读取"]]},
+        {auto:true,roundIds:["r2","r1"],roundResults:[["r2","Bark 已接收"],["r1","战报未确认送达"]]},
+        false,
+      ],
+      "drop-claim-conflict":[
+        {auto:true,roundIds:["r1"],roundClaims:[["r1",token]],roundConflicts:[["r1",token]],roundResults:[["r1","战报未确认送达"]]},
+        {auto:true,roundIds:["r2","r1"],roundClaims:[["r1",token]],roundResults:[["r2","Bark 已接收"],["r1","战报未确认送达"]]},
+        false,
+      ],
+    }[mode];
+    const {layout,file}=await rollbackReports(t,before,candidate,interrupted);
+    const actual=JSON.parse(fs.readFileSync(file));
+    assert.deepEqual(actual,keep?candidate:before);
+    if(mode==="pending-conflict"){
+      let posts=0;
+      const reports=require("../src/main/maa/maa-bark.cjs").service(layout,null,{key:async()=>"mock",post:async()=>posts++});
+      await reports.resume();
+      assert.equal(posts,0);
+    }
+  });
+}
+
 for(const damaged of [false,true]){
   test("R7 旧托管备份含锁时先核验原摘要，恢复只带回数据 · "+(damaged?"受损":"完整"),t=>{
     const {initialize,paths}=require("../src/main/profile.cjs");
