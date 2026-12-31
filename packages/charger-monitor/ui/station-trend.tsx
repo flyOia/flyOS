@@ -156,7 +156,7 @@ export default function StationTrend({data:d}){
   const [selectedKey,select]=useState("");
   const [items,saveOrder]=useStations(d.items,d.now);
   const current=items.find(item=>item.key===selectedKey)||items[0];
-  const opened=current?.device && current.key===expanded;
+  const opened=Boolean(current?.device && current.key===expanded);
   return <div className={"stationSummary stationTrend"+(opened?" withPower":"")}>
     <div className="stationState"><Zap/>{d.label}
       {d.since>0&&<small>自 {stamp(d.since)} 起</small>}
@@ -167,9 +167,9 @@ export default function StationTrend({data:d}){
     {!current?<small>{d.note}</small>:<>
       <div className="stationChoices">
         {items.map(item=>
-          <button key={item.key} {...(items.length>1?holdSort(item.key,"y",ids=>{select(current.key);saveOrder(ids)}):{})}
-            aria-pressed={item===current} aria-expanded={item.device?expanded===item.key:undefined}
-            onClick={()=>{select(item.key);expand(item.device&&expanded!==item.key?item.key:"")}}>
+          <button key={item.key} {...(items.length>1?holdSort(item.key,"y",ids=>{select(current.key);if(expanded&&expanded!==current.key)expand("");saveOrder(ids)}):{})}
+            aria-pressed={item===current} aria-expanded={item.device?opened&&item===current:undefined}
+            onClick={()=>{select(item.key);expand(item.device&&!(opened&&item===current)?item.key:"")}}>
             <b>{item.label}</b>
             <small>{item.fresh?stamp(item.ts)+" 采样":item.ts?"采样已过期":"等待采样"}</small>
             <strong>{item.fresh?item.idle+" / "+item.total+" 空闲":"—"}</strong>

@@ -152,6 +152,50 @@ test("桌面只迁移唯一旧站名的顺序，改名、重排及重载保留�
     ["device:103","device:999","device:104","device:101","device:102"]);
 });
 
+test("桌面临时缺站后拖拽重排会清除旧展开态，恢复后首次点击即可展开功率",()=>{
+  const render=desktop();
+  const a=row("A 站","101",1), b=row("B 站","102",2), c=row("C 站","103",3);
+  const start=render([a,b,c]);
+  start.click(0);
+  const opened=render([a,b,c]);
+  assert.equal(opened.selected,0);
+  assert.equal(opened.expanded,0);
+  assert.equal(opened.device,"101");
+  assert.match(opened.html,/端口功率/);
+
+  // 仅暂时缺站后直接恢复（未拖动），保持原选中与展开态。
+  const briefMissing=render([b,c]);
+  assert.equal(briefMissing.selected,0);
+  assert.equal(briefMissing.expanded,-1);
+  assert.equal(briefMissing.device,undefined);
+  assert.ok(briefMissing.buttons.every(btn=>btn.props["aria-expanded"]===false));
+  const briefBack=render([a,b,c]);
+  assert.equal(briefBack.selected,0);
+  assert.equal(briefBack.expanded,0);
+  assert.equal(briefBack.device,"101");
+
+  // 缺站期间拖动其余站点后恢复：选中停留在 B，A 不再带有过期 aria-expanded，首次点击 A 立即展开。
+  const missing=render([b,c]);
+  missing.move(0,1);
+  const reordered=render([b,c]);
+  assert.equal(reordered.selected,1);
+  assert.equal(reordered.expanded,-1);
+  assert.equal(reordered.device,undefined);
+  const restored=render([a,b,c]);
+  assert.deepEqual(restored.ids,["device:103","device:102","device:101"]);
+  assert.equal(restored.selected,1);
+  assert.equal(restored.expanded,-1);
+  assert.equal(restored.device,undefined);
+  assert.doesNotMatch(restored.html,/端口功率/);
+  assert.ok(restored.buttons.every(btn=>btn.props["aria-expanded"]===false));
+  restored.click(2);
+  const reopened=render([a,b,c]);
+  assert.equal(reopened.selected,2);
+  assert.equal(reopened.expanded,2);
+  assert.equal(reopened.device,"101");
+  assert.match(reopened.html,/端口功率/);
+});
+
 for (const clock of ["快照","系统"]) {
   test("桌面满位预测和读数同时在"+clock+"时间超过七分钟时失效",t=>{
     let time=now;

@@ -39,6 +39,7 @@
 const { $, node } = fly;
 const maxAge = 420;
 let selected = [], revision, snapshot, currentState, hour, expiryTimer;
+const deadlines = new Map();
 $("open").onclick = fly.open;
 $("reserve").onclick = () => {
   if (!snapshot || $("reserve").disabled) return;
@@ -47,23 +48,71 @@ $("reserve").onclick = () => {
   fly.action("reserve", payload);
 };
 $("pick").onchange = () => { hour = undefined; plot(); };
-function staleDeadline(state) {
-  if (state?.status === "stale" && Number.isFinite(state.updatedAt)) return state.updatedAt + maxAge * 1000;
+function namesOf(d) {
+  return Array.isArray(d?.names) ? d.names : [];
 }
-function isCurrent(d, i, state) {
-  const deadline = staleDeadline(state);
-  if (deadline != null && Date.now() > deadline) return false;
-  return Boolean(d.measured[i] && d.now - d.measured[i] <= maxAge);
+function station(d, i) {
+  return d?.stationRefs?.[i] || i + ":" + (namesOf(d)[i] ?? "");
 }
-function plot() {
-  const d = snapshot, i = $("pick").selectedIndex, bars = $("bars");
+function rememberDeadline(key, ts, candidate) {
+  const slot = key + "\0" + ts;
+  const prev = deadlines.get(slot);
+  const deadline = prev == null ? candidate : Math.min(prev, candidate);
+  if (prev != null) deadlines.delete(slot);
+  deadlines.set(slot, deadline);
+  if (deadlines.size > 400) deadlines.delete(deadlines.keys().next().value);
+  return deadline;
+}
+function syncDeadlines(d, state, nowMs) {
+  const names = namesOf(d);
+  const sameEpoch = Number.isFinite(d.now) && Number.isFinite(state?.updatedAt) &&
+    state.updatedAt >= d.now * 1000 && state.updatedAt - d.now * 1000 <= 86400_000;
+  const hostNow = sameEpoch ? state.updatedAt / 1000 : d.now;
+  for (let i = 0; i < names.length; i++) {
+    const ts = d.measured?.[i];
+    if (!Number.isFinite(ts) || ts <= 0 || !Number.isFinite(hostNow)) continue;
+    const age = Math.max(0, hostNow - ts);
+    let candidate;
+    if (age > maxAge) candidate = -Infinity;
+    else {
+      const remaining = (maxAge - age) * 1000;
+      if (Number.isFinite(state?.now) && Number.isFinite(state?.updatedAt)) {
+        candidate = nowMs + remaining - Math.max(0, state.now - state.updatedAt);
+      } else {
+        const local = nowMs + remaining;
+        candidate = state?.status !== "ready" && Number.isFinite(state?.updatedAt)
+          ? Math.min(local, state.updatedAt + remaining) : local;
+      }
+    }
+    rememberDeadline(station(d, i), ts, candidate);
+  }
+}
+function isCurrent(d, i, nowMs = Date.now()) {
+  const ts = d?.measured?.[i];
+  if (!Number.isFinite(ts) || ts <= 0) return false;
+  const deadline = deadlines.get(station(d, i) + "\0" + ts);
+  return deadline != null && nowMs <= deadline;
+}
+function nextDeadline(d, nowMs) {
+  const names = namesOf(d);
+  let earliest;
+  for (let i = 0; i < names.length; i++) {
+    const ts = d.measured?.[i];
+    if (!Number.isFinite(d.idle?.[i]) || !Number.isFinite(ts) || ts <= 0) continue;
+    const deadline = deadlines.get(station(d, i) + "\0" + ts);
+    if (deadline != null && deadline >= nowMs && (earliest == null || deadline < earliest)) earliest = deadline;
+  }
+  return earliest;
+}
+function plot(nowMs = Date.now()) {
+  const d = snapshot, names = namesOf(d), i = $("pick").selectedIndex, bars = $("bars");
   const focused = bars.contains?.(document.activeElement);
   bars.replaceChildren();
   $("forecast").textContent = "";
   $("bucket").textContent = "尚无连续采样";
-  if (i < 0 || i >= d.names.length) { hour = undefined; return; }
+  if (i < 0 || i >= names.length) { hour = undefined; return; }
   if (hour && hour.station !== station(d,i)) hour = undefined;
-  const points = d.hourly.slice(i * 24, (i+1) * 24);
+  const points = Array.isArray(d.hourly) ? d.hourly.slice(i * 24, (i+1) * 24) : [];
   const top = Math.max(1, ...points);
   // Windows slide with the snapshot. Follow the midpoint the user selected.
   let chosen = hour ? 23 - Math.floor((d.now - hour.at) / 3600) : -1;
@@ -92,40 +141,42 @@ function plot() {
     };
   }
   if (focused) active?.focus({ preventScroll:true });
-  if (isCurrent(d, i, currentState) && d.idle[i] === 0 && d.waitLow[i] != null) {
-    $("forecast").textContent = "同一时段预计等候 " + d.waitLow[i] + "–" + d.waitHigh[i]
-      + " 分钟 · 可信度" + d.confidence[i] + " · " + d.days[i] + " 天样本";
+  const low = d.waitLow?.[i], high = d.waitHigh?.[i];
+  if (isCurrent(d, i, nowMs) && d.idle?.[i] === 0 && Number.isFinite(low) && Number.isFinite(high)) {
+    const confidence = d.confidence?.[i] ?? "", days = Number.isFinite(d.days?.[i]) ? d.days[i] : 0;
+    $("forecast").textContent = "同一时段预计等候 " + low + "–" + high
+      + " 分钟 · 可信度" + confidence + " · " + days + " 天样本";
   }
 }
-function station(d,i) {
-  return d.stationRefs?.[i] || i + ":" + d.names[i];
-}
 fly.mount((d, state) => {
+  const names = namesOf(d), prevNames = namesOf(snapshot);
   const pick = $("pick"), previous = pick.selectedIndex;
-  const changed = !snapshot || snapshot.names.length !== d.names.length ||
-    d.names.some((name,i) => name !== snapshot.names[i] || station(d,i) !== station(snapshot,i));
+  const changed = !snapshot || prevNames.length !== names.length ||
+    names.some((name,i) => name !== prevNames[i] || station(d,i) !== station(snapshot,i));
   if (changed) {
-    const ref = snapshot && previous >= 0 ? station(snapshot,previous) : null;
-    const index = d.names.findIndex((_,i) => station(d,i) === ref);
+    const ref = snapshot && previous >= 0 && previous < prevNames.length ? station(snapshot,previous) : null;
+    const index = names.findIndex((_,i) => station(d,i) === ref);
     pick.replaceChildren();
-    d.names.forEach((name,i) => { node(pick,"option",name).value = String(i); });
+    names.forEach((name,i) => { node(pick,"option",name).value = String(i); });
     pick.value = String(Math.max(index,0));
     if (index < 0) hour = undefined;
   }
+  const nowMs = Date.now();
   snapshot = d;
   currentState = state;
-  // A failed refresh can leave the same snapshot on screen without another push.
+  syncDeadlines(d, state, nowMs);
+  // Re-evaluate each station's 7-minute window even without another push.
   if (expiryTimer != null) clearTimeout(expiryTimer);
-  const deadline = staleDeadline(state);
+  expiryTimer = undefined;
+  const deadline = nextDeadline(d, nowMs);
   if (deadline != null) {
-    const remaining = deadline - Date.now();
-    if (remaining >= 0) {
-      expiryTimer = setTimeout(fly.draw, Math.min(remaining, maxAge * 1000) + 1);
-      expiryTimer?.unref?.();
-    }
+    const remaining = Math.max(0, deadline - nowMs);
+    expiryTimer = setTimeout(fly.draw, Math.min(remaining, maxAge * 1000) + 1);
+    expiryTimer?.unref?.();
   }
+  const selectedRows = Array.isArray(d.selected) ? d.selected : [];
   if (revision !== d.revision) {
-    selected = d.armed ? d.selected.slice() : d.names.map((_, i) => i);
+    selected = d.armed ? selectedRows.slice() : names.map((_, i) => i);
     revision = d.revision;
   }
   const permitted = fly.can("reserve");
@@ -133,16 +184,16 @@ fly.mount((d, state) => {
     d.loginRequired ? "站点授权失效，请在电脑更新令牌" :
     d.failed || state.status === "stale" ? "站点刷新失败，保留最近采样" : "";
   $("status").textContent = (d.sandbox ? "模拟 · " : "") + (d.armed ? "排队中" : "未排队");
-  $("stamp").textContent = d.armed && d.since ? fly.date(d.since * 1000) + " 开始" : "已关注 " + d.names.length + " 个站点";
+  $("stamp").textContent = d.armed && d.since ? fly.date(d.since * 1000) + " 开始" : "已关注 " + names.length + " 个站点";
   const list = $("stations");
   list.replaceChildren();
-  if (!d.names.length) node(list, "small", "请先在电脑上关注站点");
+  if (!names.length) node(list, "small", "请先在电脑上关注站点");
   const button = $("reserve");
   button.textContent = d.armed ? "结束排队" : "开始排队";
   button.disabled = !permitted || !d.revision || (!d.armed && (!selected.length || d.loginRequired || d.stateUnavailable));
   $("note").textContent = (state.online && !state.actions.includes("reserve") ? "此设备仅可查看。" : "")
     + (d.sandbox ? "模拟排队不会触发通知。" : "电脑按原设置提醒空位，排队不会锁定充电口。");
-  d.names.slice(0, state.detail ? 100 : 4).forEach((name, i) => {
+  names.slice(0, state.detail ? 100 : 4).forEach((name, i) => {
     const row = node(list, "div", null, "row");
     const label = node(row, "label");
     if (state.detail) {
@@ -155,11 +206,13 @@ fly.mount((d, state) => {
         button.disabled = !permitted || d.loginRequired || d.stateUnavailable || !selected.length;
       };
     }
-    node(label, "span", name + (d.armed && d.selected.includes(i) ? " · 排队中" : ""));
-    const current = isCurrent(d, i, currentState);
-    node(row, "strong", d.idle[i] == null || !current ? (d.measured[i] ? "已过期" : "待采样")
-      : d.idle[i] + " / " + d.total[i] + " 空闲", current && d.idle[i] === 0 ? "warn" : "");
+    node(label, "span", name + (d.armed && selectedRows.includes(i) ? " · 排队中" : ""));
+    const current = isCurrent(d, i, nowMs);
+    const idle = d.idle?.[i], total = d.total?.[i], measured = d.measured?.[i];
+    const hasReading = Number.isFinite(idle) && Number.isFinite(total);
+    node(row, "strong", !hasReading || !current ? (Number.isFinite(measured) && measured > 0 ? "已过期" : "待采样")
+      : idle + " / " + total + " 空闲", current && hasReading && idle === 0 ? "warn" : "");
   });
-  if (state.detail) plot();
+  if (state.detail) plot(nowMs);
 });
 </script></body></html>
