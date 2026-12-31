@@ -25,13 +25,13 @@ function retryPending(queue,name) {
     clearTimeout(job.timer);
     queue.delete(name);
   } catch {
-    // After bounded background retries the next foreground access can
-    // still finish the work. Never keep a process open just for cleanup.
+    // Keep the event loop alive for the five bounded delays (385 ms in
+    // total). After that, only a later foreground access retries the job.
     if (!job.timer && job.attempt<delays.length) {
       job.timer=setTimeout(()=>{
         job.timer=undefined;
         retryPending(queue,name);
-      },delays[job.attempt++]).unref();
+      },delays[job.attempt++]);
     }
   } finally { job.running=false; }
 }
@@ -108,8 +108,8 @@ function reportFile(home) {
     originals.set(state,bytes);
     return state;
   }
-  // The callback must be synchronous. Writers and final pre-POST readers
-  // use the same exclusion boundary. Never hold it across network I/O.
+  // Only synchronous operations run under the lock. A submission can
+  // start a request here, but must wait for its response after unlocking.
   function withLock(operation) {
     retryPending(pendingCleanup,lock);
     let owner;
@@ -127,10 +127,11 @@ function reportFile(home) {
       cleanup(lock,owner.identity);
     }
   }
-  function verify(check) {
+  function verify(check,startPost) {
     return withLock(assertOwner=>{
       const result=check();
       assertOwner();
+      if(!result)startPost?.();
       return result;
     });
   }

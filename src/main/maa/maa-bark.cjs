@@ -230,6 +230,11 @@ function service(layout,remote,deps={}){
    }
    return cache.bytes
  }
+ // Invoke the transport synchronously. Even a synchronous failure after
+ // entering POST must follow the uncertain-receipt path outside the lock.
+ function startRequest(message){
+   try{return (deps.post||post)(message)}catch(error){return Promise.reject(error)}
+ }
  async function send(arg){
   if(busy)throw Error('正在推送，请稍候')
   const ticket=generation
@@ -295,14 +300,22 @@ function service(layout,remote,deps={}){
      throw Object.assign(Error("授权已变化或截图已过期，请重新操作"),{cancelled:true})
    }
    if(arg.automatic)message.level='passive'
-   const skip=arg.beforePost?.(digest)
-   if(skip){
-    discard(link)
-    return await skip
+   let postPromise
+   const startPost=()=>{
+     submitted=true
+     postPromise=startRequest(message)
    }
-   if(!arg.roundId&&!keyConfigured(digest))throw Object.assign(Error("Bark 密钥已变化或暂不可读"),{cancelled:true})
-   submitted=true
-   await (deps.post||post)(message)
+   if(arg.beforePost){
+     const skip=arg.beforePost(digest,startPost)
+     if(skip){
+       discard(link)
+       return await skip
+     }
+   }else{
+     if(!keyConfigured(digest))throw Object.assign(Error("Bark 密钥已变化或暂不可读"),{cancelled:true})
+     startPost()
+   }
+   await postPromise
    if(link&&entry.roundId)entry.accepted=true
    if(!link)entry.status="已发纯文字 · "+fallback
    await saveLast(entry)
@@ -367,7 +380,7 @@ function service(layout,remote,deps={}){
      if(deps.authorized?.()===false)return "等待授权后发送"
      if(!configured)return "战报准备失败，等待重试"
    }
-   function beforePost(prepared,digest){
+   function beforePost(prepared,digest,startPost){
      let current=load()
      const skip=check(current,false,!prepared)
      if(skip)return skip
@@ -389,7 +402,7 @@ function service(layout,remote,deps={}){
      const claim=store.claim(current,row.id,bounds&&{logId:prepared.id,started:bounds.started,ended:bounds.ended})
      // Let any re-entrant work finish before the single locked decision.
      const allowed=permitted(preparing),configured=keyConfigured(digest)
-     const stop=claim.verify((latest,conflict)=>{
+     return claim.verify((latest,conflict)=>{
        if(!store.eligible(latest,ticket,row))return cancelled
        const granted=allowed&&permitted(preparing)
        // Credentials and independent markers do not share the policy lock.
@@ -401,10 +414,10 @@ function service(layout,remote,deps={}){
        if(conflict)return conflicting
        if(!granted||preparing!==generation)return "等待授权后发送"
        if(!available)return "战报准备失败，等待重试"
+     },()=>{
+       submitted=true
+       startPost()
      })
-     if(stop)return stop
-     // The claim lock is released. Neither path yields before invoking POST.
-     submitted=true
    }
    let result
    try{
@@ -415,8 +428,11 @@ function service(layout,remote,deps={}){
      if(!record&&(legacy||row.daily)){
        // A slow preparation read can cross the deadline even on a conflict
        // or a missing legacy log, where delivery will never reach beforePost.
+       // holdConflict records the observation before its first retryable
+       // load and resolves expiry before marking a pending row.
+       if(!legacy&&prepared===conflicting)return store.holdConflict(row.id,ticket)
        current=load()
-       const stop=check(current,prepared===conflicting)
+       const stop=check(current)
        if(stop)return stop
      }
      if(legacy&&!prepared)return
@@ -444,7 +460,7 @@ function service(layout,remote,deps={}){
    return submitted?store.finish(row.id,result.status,undefined,result):result
  }
  async function deliver(row,r,beforePost){
-   if(r)return send({op:"report",id:r.id,roundId:row.id,record:r,automatic:true,beforePost:digest=>beforePost(r,digest)})
+   if(r)return send({op:"report",id:r.id,roundId:row.id,record:r,automatic:true,beforePost:(digest,startPost)=>beforePost(r,digest,startPost)})
    busy=true
    const entry={id:row.id,roundId:row.id,kind:"队列战报",at:Date.now()}
    try{
@@ -453,10 +469,12 @@ function service(layout,remote,deps={}){
     if(row.daily)details.push("本轮数据未确认，无法核对作战次数、消耗和掉落")
     if(row.stats?.stage)details.push("已确认作战 "+row.stats.count+" 次 · 用药 "+row.stats.medicine+" · 源石 "+row.stats.stones)
     if(row.detail)details.push(row.detail)
-    const skip=beforePost(null,digest)
+    const message={device_key:key,title:"明日方舟 · "+row.status,body:details.join("\n"),group:"明日方舟",level:"passive",isArchive:"1"}
+    let postPromise
+    const skip=beforePost(null,digest,()=>{postPromise=startRequest(message)})
     if(skip)return await skip
     try{
-      await (deps.post||post)({device_key:key,title:"明日方舟 · "+row.status,body:details.join("\n"),group:"明日方舟",level:"passive",isArchive:"1"})
+      await postPromise
       entry.status="Bark 已接收"
     }catch{entry.status=unknown}
     await saveLast(entry)
@@ -615,7 +633,10 @@ function service(layout,remote,deps={}){
     pending=null
     save({autoStart:start,pending:null})
     await send({op:'report',id:r.id,automatic:true,
-      beforePost:()=>{const current=load();return current.auto&&current.autoCycle===s.autoCycle&&deps.authorized?.()!==false?undefined:cancelled}})
+      beforePost:(digest,startPost)=>store.verifyAndStart(()=>{
+        const current=load()
+        if(!current.auto||current.autoCycle!==s.autoCycle||deps.authorized?.()===false||!keyConfigured(digest))return cancelled
+      },startPost)})
    }catch{log('自动战报未送达，可手动重发')}
   },
   revoke,

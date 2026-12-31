@@ -5,6 +5,7 @@ const {randomBytes} = require("node:crypto");
 const {setTimeout:delay} = require("node:timers/promises");
 const {AsyncLocalStorage}=require("node:async_hooks");
 const scanBudget=new AsyncLocalStorage();
+const historyLimit=3000;
 const backoff=[80,240,600,1200];
 const transient = new Set(["EBUSY","EPERM","EACCES","EINTR","EAGAIN","EMFILE","ENFILE","ETXTBSY"]);
 const staged = "等待登记战报";
@@ -20,7 +21,8 @@ const readImage = "图片已被读取";
 const closedImage = "Bark 已接收 · 取图链接已关闭";
 const expiredImage = "取图链接已过期 · 未检测到下载";
 const finalImage = status => status === readImage || status === closedImage || status === expiredImage;
-const sameLink=(a,b)=>!!a?.claimToken && a.claimToken===b?.claimToken && !!a.linkId && a.linkId===b.linkId;
+const sameLink=(a,b)=>!!a?.claimToken && a.claimToken===b?.claimToken && !!a.linkId && a.linkId===b.linkId &&
+  Number.isInteger(a.publisherPid) && a.publisherPid===b.publisherPid;
 function linkOwner({claimToken,linkId,publisherPid,linkExpiresAt}) {
   return {claimToken,linkId,publisherPid,linkExpiresAt};
 }
@@ -67,7 +69,7 @@ function validate(s) {
   if (s.roundClaims) {
     // Keep only unique, bounded owners. Conflicting tokens for one ID
     // cannot be resolved by choosing whichever happened to be read first.
-    const valid=new Set(s.roundIds?.slice(0,3000)),claims=new Map();
+    const valid=new Set(s.roundIds?.slice(0,historyLimit)),claims=new Map();
     for (const [id,token] of s.roundClaims) {
       if (!id || !valid.has(id) || !/^[a-f0-9]{32}$/.test(token)) continue;
       if (claims.has(id) && claims.get(id)!==token) throw Error("战报认领冲突");
@@ -77,7 +79,7 @@ function validate(s) {
   }
   if (s.roundConflicts) {
     const claims=new Map(s.roundClaims),seen=new Set();
-    if (s.roundConflicts.length>3000) throw Error("战报冲突记录过多");
+    if (s.roundConflicts.length>historyLimit) throw Error("战报冲突记录过多");
     const conflicts=s.roundConflicts.filter(([id,token])=>{
       if (seen.has(id)||!/^[a-f0-9]{32}$/.test(token)) throw Error("战报冲突记录无效");
       seen.add(id);
@@ -86,7 +88,7 @@ function validate(s) {
     s.roundConflicts=conflicts.length?conflicts:undefined;
   }
   if (s.roundLinks!==undefined) {
-    if (!Array.isArray(s.roundLinks)||s.roundLinks.length>3000) throw Error("取图记录无效");
+    if (!Array.isArray(s.roundLinks)||s.roundLinks.length>historyLimit) throw Error("取图记录无效");
     const results=new Map(s.roundResults),seen=new Set();
     s.roundLinks=s.roundLinks.filter(pair=>{
       if (!Array.isArray(pair)||pair.length!==2) throw Error("取图记录无效");
@@ -192,7 +194,7 @@ function createReportStore(home) {
       Number.isFinite(row.ended) && row.ended<=now && now-row.ended < 86400000;
   }
   function outcomes(s,id,status) {
-    return [[id,status],...(s.roundResults||[]).filter(pair=>pair[0]!==id)].slice(0,3000);
+    return [[id,status],...(s.roundResults||[]).filter(pair=>pair[0]!==id)].slice(0,historyLimit);
   }
   function setAutomatic(auto) {
     const s = load(), next = {auto};
@@ -204,9 +206,9 @@ function createReportStore(home) {
       // reached registration yet. Publish the switch and decisions together.
       const ids = new Set((s.pendingRounds||[]).map(row=>row.id));
       if (ids.size) {
-        next.roundIds = [...new Set([...ids,...(s.roundIds||[])])].slice(0,3000);
+        next.roundIds = [...new Set([...ids,...(s.roundIds||[])])].slice(0,historyLimit);
         next.roundResults = [...Array.from(ids,id=>[id,cancelled]),
-          ...(s.roundResults||[]).filter(([id])=>!ids.has(id))].slice(0,3000);
+          ...(s.roundResults||[]).filter(([id])=>!ids.has(id))].slice(0,historyLimit);
         next.pendingRounds = [];
       }
       if (s.pending) next.pending = null;
@@ -229,14 +231,14 @@ function createReportStore(home) {
     for (const [id,status] of retired)
       if (!results.has(id) || status===unknown) results.set(id,status);
     const patch={pendingRounds:pending.filter(row=>!retired.has(row.id)),
-      roundIds:[...new Set([...retired.keys(),...(state.roundIds||[])])].slice(0,3000),
+      roundIds:[...new Set([...retired.keys(),...(state.roundIds||[])])].slice(0,historyLimit),
       roundResults:[...[...results].filter(([id])=>retired.has(id)),
-        ...[...results].filter(([id])=>!retired.has(id))].slice(0,3000)};
+        ...[...results].filter(([id])=>!retired.has(id))].slice(0,historyLimit)};
     if (admitting) return patch;
     save(patch,state);
   }
   function writeDecision(s,id,status,depotWindow) {
-    const patch={roundIds:[id,...(s.roundIds||[])].slice(0,3000),
+    const patch={roundIds:[id,...(s.roundIds||[])].slice(0,historyLimit),
       pendingRounds:(s.pendingRounds||[]).filter(row=>row.id!==id),
       roundResults:outcomes(s,id,status)};
     if (status===unknown) {
@@ -395,7 +397,7 @@ function createReportStore(home) {
     const token=claimed.roundClaims[0][1];
     sending.set(id,token);
     const conflict=current=>held.has(id)||current.roundConflicts?.some(([key,value])=>key===id&&value===token);
-    function verify(check) {
+    function verify(check,startPost) {
       let current,reason;
       try {
         reason=file.verify(()=>{
@@ -403,7 +405,7 @@ function createReportStore(home) {
           if (!owns(current,id,token)) return unknown;
           const decision=check(current,conflict(current));
           return decision || (conflict(current)?conflicting:undefined);
-        });
+        },startPost);
       } catch (error) {
         // A live writer can finish first. Only the original owner can
         // restore this unsent row. An unreadable snapshot stays fenced.
@@ -484,7 +486,7 @@ function createReportStore(home) {
           const source=link??s.last;
           if (source?.linkId && source.claimToken===token) {
             const earlier=(s.roundLinks||[]).filter(([key])=>key!==id);
-            patch.roundLinks=[[id,linkOwner(source)],...earlier].slice(0,3000);
+            patch.roundLinks=[[id,linkOwner(source)],...earlier].slice(0,historyLimit);
           }
         }
         if (finalImage(status) && s.last?.roundId===id && s.last.status===waitingImage)
@@ -514,7 +516,47 @@ function createReportStore(home) {
     finally { budget.remaining=Infinity; } // Later image reads have their own retries.
   }
   return {load,save,saveLast,settleLast,capture,eligible,retireInactive,setAutomatic,register,restore,restoreReceipt,
-    scan,flush,close,waitForLog,holdConflict,holdConflicts,claim,finish,receipt,blocked,imageOwner:id=>links.get(id)};
+    scan,flush,close,waitForLog,holdConflict,holdConflicts,claim,finish,receipt,blocked,
+    verifyAndStart:file.verify,imageOwner:id=>links.get(id)};
+}
+
+// A rollback may retain a newer delivery decision, never a reset that
+// revives processed IDs, loses pending work or opts the user back in.
+function reportStateAdvanced(before,next) {
+  if (!before.auto && next.auto) return false;
+  const prior=before.roundIds||[],ids=next.roundIds||[];
+  const old=new Set(prior),done=new Set(ids);
+  if (done.size!==ids.length || ids.length>historyLimit) return false;
+  // Claims prepend IDs. Only the oldest suffix can fall out of a full list.
+  const added=ids.reduce((count,id)=>count+Number(!old.has(id)),0);
+  const retained=prior.slice(0,historyLimit-added);
+  if (ids.length!==added+retained.length || retained.some((id,i)=>ids[added+i]!==id)) return false;
+
+  const pending=new Map((next.pendingRounds||[]).map(row=>[row.id,row]));
+  const previous=new Map(before.roundResults),results=new Map(next.roundResults);
+  if (pending.size!==(next.pendingRounds?.length??0) || results.size!==(next.roundResults?.length??0)) return false;
+  for (const id of pending.keys()) {
+    if (old.has(id) || previous.has(id) || done.has(id) || results.has(id)) return false;
+  }
+  for (const row of before.pendingRounds||[]) {
+    const current=pending.get(row.id);
+    if (!current && !done.has(row.id) && !results.has(row.id)) return false;
+    if (current && row.requireVerifiedRun && !current.requireVerifiedRun) return false;
+  }
+
+  if (added || (before.auto && !next.auto)) return true;
+  const advanced=(from,to)=>from===waitingImage && finalImage(to) ||
+    from===unknown && (finalImage(to) || /^(Bark 已接收|已发纯文字)/.test(to) ||
+      to===cancelled || to===unconfigured);
+  for (const [id,status] of results) {
+    if (id && status && (!previous.has(id) || advanced(previous.get(id),status))) return true;
+  }
+  const last=next.last,priorLast=before.last;
+  if (!last?.status || (!last.roundId && !last.id)) return false;
+  if (!priorLast) return true;
+  if (last.at<priorLast.at) return false;
+  return last.roundId!==priorLast.roundId || last.id!==priorLast.id ||
+    (!last.roundId && last.at>priorLast.at) || advanced(priorLast.status,last.status);
 }
 
 // Rollback must apply the same structural checks as a running report service.
@@ -522,5 +564,5 @@ function readReportSnapshot(home) {
   return validate(reportFile(home).load());
 }
 
-module.exports={createReportStore,readReportSnapshot,unknown,cancelled,unconfigured,unregistered,staged,registered,conflicting,logUnavailable,
+module.exports={createReportStore,readReportSnapshot,reportStateAdvanced,unknown,cancelled,unconfigured,unregistered,staged,registered,conflicting,logUnavailable,
   waitingImage,readImage,closedImage,expiredImage,reportStatus};

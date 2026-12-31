@@ -7,7 +7,7 @@ const {read} = require("../plugins.cjs");
 const {localFile,releaseSeal,checkRelease,runtimeSeal,checkRuntime,fileSeal,pendingUpdate,verifyRestoredMaa}=require("../plugin-update.cjs");
 const {updateData} = require("../profile.cjs");
 const {verifyState:verifyQueue} = require("../maa/queue-state.cjs");
-const {readReportSnapshot} = require("../maa/maa-report-store.cjs");
+const {readReportSnapshot,reportStateAdvanced} = require("../maa/maa-report-store.cjs");
 const {readMobile} = require("../../../packages/flyos-mobile/services/manifest.cjs");
 const {copyCode, safePackage, sources} = require("./fixtures.cjs");
 
@@ -71,18 +71,11 @@ const lockFile=name=>/\.lock$/i.test(name);
 const reportMarker=name=>/^reports\.json\.[a-f0-9]{64}\.unconfirmed$/i.test(name);
 const reportSeal=dir=>fileSeal(p.join(dir,"reports.json"),true);
 
-// A real report writer transfers each pending ID to a decision, including
-// when turning automatic delivery off. A migration that reset the entire
-// file to defaults has no such evidence and must still be rolled back.
 function keepReports(dir,saved,baseline,current){
   if(current===null)return false;
   if(current===baseline)return true;
-  const next=readReportSnapshot(dir);
-  if(baseline===null)return true;
-  const before=readReportSnapshot(saved);
-  const pending=new Set(next.pendingRounds?.map(row=>row.id));
-  return !!next.roundIds?.length || !!next.last || (next.autoCycle && next.autoCycle!==before.autoCycle) ||
-    (before.pendingRounds||[]).every(row=>pending.has(row.id));
+  const before=baseline===null?{auto:true}:readReportSnapshot(saved);
+  return reportStateAdvanced(before,readReportSnapshot(dir));
 }
 
 // Back up only the paths owned by this service. A null seal records an

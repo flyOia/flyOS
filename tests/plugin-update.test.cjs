@@ -105,6 +105,87 @@ for(const interrupted of [false,true])for(const mode of ["marker","lock","active
   });
 }
 
+// A failed candidate may write valid JSON that is older than the backup.
+// Exercise the actual journal and both recovery paths, not just a comparator.
+async function rollbackReports(t,before,candidate,interrupted){
+  const {initialize,paths}=require("../src/main/profile.cjs");
+  const {createVersions}=require("../src/main/devkit/versions.cjs");
+  const {home,live,src}=setup(t);
+  const settings={bin:home,profile:home,appData:home,userData:path.join(home,"user")};
+  const layout=initialize(paths(settings)),lab=initialize(paths({...settings,sandbox:true}));
+  const file=path.join(layout.data("maa"),"reports.json");
+  write(file,before);
+  fs.appendFileSync(path.join(src,"worker.py"),"\n# candidate\n");
+  const meta=createVersions({layout:lab,root:lab.plugins}).publish("maa",src,plugins.read(src).digest,[],"测试");
+  const old=plugins.read(live).digest;
+  let digest=old,changed=false;
+  const hooks={layout,root:layout.plugins,busy:()=>false,enabled:a=>a.digest===digest,
+    activate:(_,a)=>{digest=a.digest},resume:async()=>{},confirm:async()=>true,
+    pause:async()=>{if(changed&&interrupted)throw Error("模拟中断")},
+    verify:async(_,a)=>{
+      if(a.digest===old)return {maa:{checked:[]}};
+      changed=true;
+      write(file,candidate);
+      throw Error("模拟验证失败");
+    }};
+  await assert.rejects(createVersions(hooks).change(meta),interrupted?/保留备份/:/模拟验证失败/);
+  if(interrupted)await createVersions({...hooks,pause:async()=>{}}).recover();
+  assert.ok(changed);
+  assert.equal(digest,old);
+  return {layout,file};
+}
+
+for(const interrupted of [false,true])for(const mode of ["stale","requeue","reset","lost","cycle"]){
+  test("签收 B4 托管回滚拒绝战报倒退 · "+mode+(interrupted?" 重启":" 即时"),async t=>{
+    const row={id:"sent",source:"电脑",title:"模拟",status:"成功",started:Date.now()-1000,ended:Date.now()};
+    const prior={auto:true,roundIds:[row.id],roundResults:[[row.id,"Bark 已接收"]]};
+    const pending={auto:true,pendingRounds:[row]};
+    const [before,candidate]={
+      stale:[prior,pending],
+      requeue:[prior,{...prior,roundIds:["new",row.id],pendingRounds:[row]}],
+      reset:[{...prior,auto:false,autoCycle:"closed"},{...prior,autoCycle:"reset",roundIds:["new",row.id]}],
+      lost:[{...pending,pendingRounds:[row,{...row,id:"lost"}]},{...prior,auto:false,autoCycle:"changed"}],
+      cycle:[pending,{...pending,autoCycle:"reset"}]
+    }[mode];
+    const {layout,file}=await rollbackReports(t,before,candidate,interrupted);
+    const restored=JSON.parse(fs.readFileSync(file));
+    if(["stale","requeue","reset"].includes(mode)){
+      let posts=0;
+      const open=()=>require("../src/main/maa/maa-bark.cjs").service(layout,null,{key:async()=>"mock",post:async()=>posts++});
+      await open().resume();await open().resume();
+      assert.equal(posts,0);
+    }
+    assert.deepEqual(restored,before);
+  });
+}
+
+for(const mode of ["tail","head","reordered","revived"]){
+  test("签收 B4 三千条防重历史仅允许新编号挤出末尾 · "+mode,async t=>{
+    const ids=Array.from({length:3000},(_,i)=>"old-"+i);
+    const before={auto:true,roundIds:ids},candidate={auto:true,roundIds:["new",...ids.slice(0,-1)]};
+    if(mode==="head")candidate.roundIds=["new",...ids.slice(1)];
+    if(mode==="reordered")candidate.roundIds.splice(1,2,ids[1],ids[0]);
+    if(mode==="revived")candidate.pendingRounds=[{id:ids.at(-1),ended:Date.now()}];
+    const {file}=await rollbackReports(t,before,candidate,false);
+    assert.ok(fs.readFileSync(file,"utf8")===JSON.stringify(mode==="tail"?candidate:before));
+  });
+}
+
+for(const mode of ["result","last","read","regress","unchanged"]){
+  test("签收 B4 只保留新增或推进的回执 · "+mode,async t=>{
+    const last={id:"image",roundId:"a",at:1,status:"Bark 已接收 · 等待取图"};
+    const before={auto:true,roundIds:["a"]};
+    if(mode==="result")before.pendingRounds=[{id:"b",ended:Date.now()}];
+    if(mode==="read"||mode==="regress")before.last={...last,status:mode==="read"?last.status:"图片已被读取"};
+    const candidate={...before};
+    if(mode==="result"){candidate.pendingRounds=[];candidate.roundResults=[["b","Bark 已接收"]]}
+    else if(mode==="unchanged")candidate.recruitScan=true;
+    else candidate.last={...last,status:mode==="read"?"图片已被读取":last.status};
+    const {file}=await rollbackReports(t,before,candidate,false);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)),["regress","unchanged"].includes(mode)?before:candidate);
+  });
+}
+
 for(const damaged of [false,true]){
   test("R7 旧托管备份含锁时先核验原摘要，恢复只带回数据 · "+(damaged?"受损":"完整"),t=>{
     const {initialize,paths}=require("../src/main/profile.cjs");

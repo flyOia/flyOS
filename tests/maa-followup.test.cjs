@@ -939,11 +939,15 @@ for(const image of [true,false])for(const mode of ["expiry","withdrawal","timeou
     const last={id:"prior",roundId:"prior",status:"Bark 已接收",at:h.start-1};
     write(h.report,{auto:true,last,roundIds:[last.id],roundResults:[[last.id,last.status]]});
     let replaced=false,closed=0;
-    const requests=[];
+    const requests=[],locked=[];
     t.mock.method(require("node:https"),"request",options=>{
       requests.push(options.method);
+      locked.push(fs.existsSync(h.report+".lock"));
       const req=new (require("node:events").EventEmitter)();
-      req.end=()=>req.emit("error",Error("mock timeout"));
+      req.end=()=>{
+        locked.push(fs.existsSync(h.report+".lock"));
+        req.emit("error",Error("mock timeout"));
+      };
       return req;
     });
     const reports=h.open({post:undefined,publish:async()=>({url:"https://mock.invalid/first",close(){closed++}})});
@@ -959,6 +963,8 @@ for(const image of [true,false])for(const mode of ["expiry","withdrawal","timeou
     const saved=JSON.parse(fs.readFileSync(h.report)),defer=mode==="withdrawal";
     assert.equal(replaced,true);
     assert.deepEqual(requests,mode==="timeout"?["POST"]:[]);
+    assert.deepEqual(locked,mode==="timeout"?[true,true]:[]);
+    assert.equal(fs.existsSync(h.report+".lock"),false);
     assert.equal(closed,Number(image));
     reports.revoke();
     assert.equal(closed,Number(image));
@@ -1246,23 +1252,126 @@ for(const image of [true,false])for(const op of ["off","cycle","delete","replace
   });
 }
 
-test("B1 最终认领与授权核验共用排他锁，进入 POST 前已释放",async t=>{
-  const h=setup(t),row=scanRound(h),lock=h.report+".lock";
-  let claimed=false,contender,request;
-  const check=interceptClaim(t,h,row,()=>{claimed=true});
-  const reports=h.open({
-    authorized:()=>{
-      if(claimed&&!contender&&fs.existsSync(lock))contender=secondProcess(h,"off");
-      return true;
-    },
-    post:async()=>{request=fs.existsSync(lock)}
+for(const image of [true,false]){
+  test("签收 B1 最终核验与 POST 启动共用锁，等待回执时解锁 · "+(image?"图片":"文字"),{timeout:10000},async t=>{
+    const h=setup(t),row=scanRound(h),lock=h.report+".lock";
+    if(!image)row.daily=false;
+    const entered=Promise.withResolvers(),release=Promise.withResolvers();
+    let claimed=false,contender,atPost;
+    const check=interceptClaim(t,h,row,()=>{claimed=true});
+    const reports=h.open({
+      authorized:()=>{
+        if(claimed&&!contender&&fs.existsSync(lock))contender=secondProcess(h,"off");
+        return true;
+      },
+      post:()=>{
+        atPost=secondProcess(h,"cycle");
+        entered.resolve();
+        return release.promise;
+      }
+    });
+    t.after(()=>reports.revoke());
+    const sending=reports.round(row,true);
+    await entered.promise;
+    try{
+      check();
+      assert.equal(contender,"busy");
+      assert.equal(atPost,"busy");
+      assert.equal(fs.existsSync(lock),false);
+      assert.equal(secondProcess(h,"off"),"done");
+    }finally{release.resolve();await sending}
+    assert.match(reports.receipt(row.id),/^Bark 已接收/);
+    assert.equal(JSON.parse(fs.readFileSync(h.report)).auto,false);
   });
-  await reports.round(row,true);
-  check();
-  assert.equal(contender,"busy");
-  assert.equal(request,false);
-  reports.revoke();
-});
+
+  test("签收 B3 POST 同步入口遇并发冲突，锁外超时不重投 · "+(image?"图片":"文字"),async t=>{
+    const h=setup(t),row=scanRound(h),other=createReportStore(h.layout.data());
+    if(!image)row.daily=false;
+    let pending,inside,afterUnlock;
+    const reports=h.open({post:()=>{
+      h.posts.push("sent");
+      pending=other.holdConflicts([row.id]);
+      inside=JSON.parse(fs.readFileSync(h.report)).roundConflicts;
+      return pending.then(()=>{
+        afterUnlock=JSON.parse(fs.readFileSync(h.report)).roundConflicts;
+        throw Error("mock timeout");
+      });
+    }});
+    const result=await reports.round(row,true);
+    await pending;
+    assert.equal(inside,undefined);
+    assert.deepEqual(afterUnlock.map(([id])=>id),[row.id]);
+    assert.equal(result,unknown);
+    assert.equal(fs.existsSync(h.report+".lock"),false);
+    await h.open().resume();
+    assert.deepEqual(h.posts,["sent"]);
+    const saved=JSON.parse(fs.readFileSync(h.report));
+    assert.deepEqual(saved.pendingRounds,[]);
+    assert.equal(saved.roundConflicts,undefined);
+    assert.deepEqual(saved.roundResults,[[row.id,unknown]]);
+  });
+
+  test("签收 B1 同步启动异常属于已提交，解锁后只保存未确认 · "+(image?"图片":"文字"),async t=>{
+    const h=setup(t),row=scanRound(h);
+    if(!image)row.daily=false;
+    const reports=h.open({post:()=>{
+      h.posts.push(fs.existsSync(h.report+".lock"));
+      throw Error("synchronous transport error");
+    }});
+    assert.equal(await reports.round(row,true),unknown);
+    assert.equal(fs.existsSync(h.report+".lock"),false);
+    await h.open().resume();
+    assert.deepEqual(h.posts,[true]);
+    const state=JSON.parse(fs.readFileSync(h.report));
+    assert.equal(state.last.status,unknown);
+    assert.deepEqual(state.roundResults,[[row.id,unknown]]);
+  });
+}
+
+for(const mode of ["busy","expired","held"]){
+  test("签收 B2 准备阶段冲突先于撤权和战报重读 · "+mode,async t=>{
+    const h=setup(t),row=scanRound(h),reports=h.open();
+    await reports.round(row,false);
+    write(h.daily,"");
+    const stat=fs.lstatSync,read=fs.readFileSync;
+    let probes=0,failures=0;
+    const switchLog=t.mock.method(fs,"lstatSync",(file,opts)=>{
+      if(file===h.daily&&opts?.throwIfNoEntry===false&&++probes===2){
+        h.lines[h.lines.length-1]="队列有报错";h.save();
+        h.authorize(false);
+        if(mode==="expired")h.advance(row.ended+86400000-Date.now());
+      }
+      return stat(file,opts);
+    });
+    const fault=t.mock.method(fs,"readFileSync",(file,...args)=>{
+      if(file===h.report&&!h.allowed()&&(mode==="held"||failures<2)){
+        failures++;
+        throw Object.assign(Error("mock busy"),{code:mode==="held"?"EIO":"EBUSY"});
+      }
+      return read(file,...args);
+    });
+    await reports.resume();
+    switchLog.mock.restore();fault.mock.restore();
+    assert.equal(probes,2);
+    if(mode==="held")assert.match(reports.receipt(row.id),/不一致/);
+    else assert.equal(failures,2);
+    fs.renameSync(h.daily,h.daily+".old");
+    if(mode==="held")await reports.resume();
+    const saved=JSON.parse(fs.readFileSync(h.report));
+    h.authorize(true);
+    const fresh=h.open();
+    await fresh.resume();await h.open().resume();
+    assert.deepEqual(h.posts,[]);
+    if(mode==="expired"){
+      assert.equal(reports.receipt(row.id),"未自动推送");
+      assert.deepEqual(saved.pendingRounds,[]);
+      assert.deepEqual(saved.roundResults,[[row.id,"未自动推送"]]);
+    }else{
+      assert.equal(saved.pendingRounds[0].requireVerifiedRun,true);
+      assert.match(fresh.receipt(row.id),/不一致/);
+    }
+  });
+}
 
 for(const op of ["delete","marker"]){
   test("B1 最后授权回调内变化仍中止投递 · "+op,async t=>{
@@ -1353,6 +1462,64 @@ for(const image of [true,false])for(const revoke of [true,false]){
   });
 }
 
+for(const mode of ["lock","marker","persistent"]){
+  test("签收 B5 自然退出前完成有限清理或防重补写 · "+mode,{timeout:10000},async t=>{
+    const h=setup(t),row=scanRound(h);
+    row.daily=false;
+    write(h.report,{auto:true,pendingRounds:[row]});
+    const script=`
+      const [base,home,mode,now]=process.argv.slice(1);
+      const fs=require("node:fs"),path=require("node:path");
+      const file=path.join(home,"reports.json"),prior=fs.readFileSync(file);
+      const layout={data:()=>home,logs:home,plugins:home};
+      Date.now=()=>Number(now);
+      let until,attempts=0,posts=0;
+      const method=mode==="marker"?"writeFileSync":"unlinkSync",original=fs[method];
+      fs[method]=(name,...args)=>{
+        if(mode==="marker"?String(name).endsWith(".unconfirmed"):name===file+".lock"){
+          until??=performance.now()+25;
+          attempts++;
+          if(mode==="persistent"||performance.now()<until)
+            throw Object.assign(Error("mock lock"),{code:"EBUSY"});
+        }
+        return original(name,...args);
+      };
+      process.on("exit",()=>fs.writeFileSync(1,JSON.stringify({attempts,posts})));
+      if(mode==="marker"){
+        const rename=fs.renameSync;
+        fs.renameSync=(from,to)=>{
+          rename(from,to);
+          if(to===file&&JSON.parse(fs.readFileSync(file)).last)original(file,prior);
+        };
+        const reports=require(path.join(base,"maa-bark.cjs")).service(layout,null,{
+          key:async()=>"mock",post:async()=>{posts++;throw Error("mock timeout")}
+        });
+        void reports.resume();
+      }else require(path.join(base,"maa-report-store.cjs")).createReportStore(home).setAutomatic(false);
+    `;
+    const raw=require("node:child_process").execFileSync(process.execPath,["-e",script,
+      path.dirname(require.resolve("../src/main/maa/maa-bark.cjs")),h.layout.data(),mode,String(Date.now())],
+      {encoding:"utf8",env:{PATH:process.env.PATH},timeout:5000,windowsHide:true});
+    const {attempts,posts}=JSON.parse(raw);
+    if(mode==="persistent"){
+      assert.equal(attempts,24); // Initial four attempts, then five groups of four.
+      return;
+    }
+    assert.ok(attempts>4);
+    await new Promise(resolve=>setTimeout(resolve,500));
+    if(mode==="lock"){
+      assert.equal(fs.existsSync(h.report+".lock"),false);
+      assert.equal(secondProcess(h,"cycle"),"done");
+    }else{
+      assert.equal(posts,1);
+      assert.ok(require("../src/main/maa/maa-report-file.cjs").reportFile(h.layout.data()).blocked(row.id));
+      assert.equal(secondProcess(h,"scan"),"done");
+      await h.open().resume();
+      assert.deepEqual(h.posts,[]);
+    }
+  });
+}
+
 for(const mode of ["timer","next-write","replaced"]){
   test("B5 解锁占用 25 毫秒后自动恢复，绝不删除替换锁 · "+mode,async t=>{
     const h=setup(t),store=createReportStore(h.layout.data()),lock=h.report+".lock";
@@ -1440,8 +1607,8 @@ for(const mode of ["timer","resume","save","blocked"]){
   });
 }
 
-for(const missing of [false,true])for(const action of ["read","revoke"]){
-  test("B6 迟到取图回调不能改写同编号的其他接收回执 · "+action+(missing?" 无标识":" 异标识"),async t=>{
+for(const change of ["异标识","无标识","仅发布进程","两处发布进程"])for(const action of ["read","revoke"]){
+  test((change.endsWith("进程")?"签收 ":"")+"B6 迟到取图回调不能改写同编号的其他接收回执 · "+action+" "+change,async t=>{
     const h=setup(t),row=scanRound(h);
     let read;
     const reports=h.open({publish:async(_net,_buf,_ttl,onRead)=>{
@@ -1450,7 +1617,10 @@ for(const missing of [false,true])for(const action of ["read","revoke"]){
     t.after(()=>reports.revoke());
     await reports.round(row,true);
     const saved=JSON.parse(fs.readFileSync(h.report));
-    saved.last={...saved.last,kind:"other",claimToken:missing?undefined:"a".repeat(32)};
+    if(change.endsWith("进程")){
+      saved.last.publisherPid++;
+      if(change==="两处发布进程")saved.roundLinks[0][1].publisherPid++;
+    }else saved.last={...saved.last,kind:"other",claimToken:change==="无标识"?undefined:"a".repeat(32)};
     const external=JSON.stringify(saved);
     write(h.report,external);
     if(action==="read")read();else reports.revoke();
@@ -1502,6 +1672,17 @@ test("B6 另一进程扫描后本机 HTTP 取图仍更新原回执",{timeout:500
   assert.equal(JSON.parse(fs.readFileSync(h.report)).last.status,readImage);
   const {bark}=await reports.action({op:"summary"});
   for(const field of ["claimToken","linkId","publisherPid","linkExpiresAt"])assert.ok(!(field in bark.last));
+});
+
+test("签收 B6 旧版无发布进程的等待取图记录仍可重启收尾",async t=>{
+  const h=setup(t),id="old-image";
+  write(h.report,{auto:true,roundIds:[id],roundResults:[[id,waitingImage]],
+    last:{id:"image",roundId:id,at:h.start,accepted:true,status:waitingImage}});
+  const reports=h.open();
+  await reports.resume();
+  assert.match(reports.receipt(id),/取图链接已关闭/);
+  assert.equal(JSON.parse(fs.readFileSync(h.report)).last.status,reports.receipt(id));
+  assert.deepEqual(h.posts,[]);
 });
 
 test("B6 发布进程已退出，恢复时只关闭孤立链接",async t=>{
