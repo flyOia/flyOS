@@ -37,109 +37,274 @@
 </main>
 <script>
 const { $, node } = fly;
-let selected = [], revision, snapshot, hour;
+const maxAge = 420;
+const maxHostSec = 4_102_444_800;
+const futureSlackMs = 60_000;
+let selected = [], revision, revisionStations = null, revisionInvalid = false;
+let snapshot, currentState, hour, expiryTimer;
+let hostAnchor = null, epochKind = null, fallbackSnapMs = null;
+function monoNow() {
+  return typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
+}
+function currentHostNowMs(mono = monoNow()) {
+  return hostAnchor ? hostAnchor.hostMs + Math.max(0, mono - hostAnchor.monoMs) : null;
+}
 $("open").onclick = fly.open;
 $("reserve").onclick = () => {
   if (!snapshot || $("reserve").disabled) return;
   const payload = { armed: !snapshot.armed, revision: snapshot.revision };
-  if (payload.armed) payload.stations = selected.slice();
+  if (payload.armed) {
+    const names = namesOf(snapshot);
+    if (revisionInvalid || !validNames(snapshot)) return;
+    const targets = selected.filter(i => Number.isInteger(i) && i >= 0 && i < names.length);
+    if (!targets.length) return;
+    payload.stations = targets;
+  }
   fly.action("reserve", payload);
 };
 $("pick").onchange = () => { hour = undefined; plot(); };
-function plot() {
-  const d = snapshot, i = $("pick").selectedIndex, bars = $("bars");
+function namesOf(d) {
+  return Array.isArray(d?.names) ? d.names : [];
+}
+function validName(name) {
+  return typeof name === "string" && name.trim().length > 0;
+}
+function validNames(d) {
+  return Array.isArray(d?.names) && d.names.length > 0 && d.names.every(validName);
+}
+function station(d, i) {
+  return d?.stationRefs?.[i] || i + ":" + (namesOf(d)[i] ?? "");
+}
+function hasReading(d, i) {
+  return Number.isFinite(d?.idle?.[i]) && Number.isFinite(d?.total?.[i]);
+}
+function isValidHostSec(sec) {
+  return Number.isFinite(sec) && sec > 0 && sec <= maxHostSec;
+}
+function isValidHostMs(ms) {
+  return Number.isFinite(ms) && ms > 0 && ms <= maxHostSec * 1000;
+}
+function isRealSec(sec) {
+  return isValidHostSec(sec) && sec >= 1e9;
+}
+function isRealMs(ms) {
+  return isValidHostMs(ms) && ms >= 1e12;
+}
+function sameEpochMs(ms, kind, sec) {
+  if (!isValidHostMs(ms)) return false;
+  if (kind === "real") return isRealMs(ms);
+  return !isRealMs(ms) && (sec == null || ms >= sec * 1000 - 5000);
+}
+function syncClock(d, state, nowMs, mono) {
+  const sec = isValidHostSec(d?.now) ? d.now : null;
+  const realSignal = isRealMs(state?.now) || isRealMs(state?.updatedAt) || (sec != null && isRealSec(sec));
+  // Once real Unix epoch is active, ignore synthetic/zero/out-of-range timestamps.
+  if (epochKind == null) {
+    if (realSignal) epochKind = "real";
+    else if (sec != null) epochKind = "synthetic";
+  } else if (epochKind === "synthetic" && realSignal) {
+    epochKind = "real";
+    hostAnchor = null;
+    fallbackSnapMs = null;
+  }
+  if (!epochKind) return;
+
+  const validSec = sec != null && ((epochKind === "real") === isRealSec(sec)) ? sec : null;
+  const updMs = sameEpochMs(state?.updatedAt, epochKind, validSec) ? state.updatedAt : null;
+  const stateNowMs = sameEpochMs(state?.now, epochKind, validSec) ? state.now : null;
+
+  let snapMs = null;
+  if (validSec != null && updMs != null) {
+    // Reject a bogus d.now far ahead of the host's own catalog updatedAt.
+    snapMs = validSec * 1000 > updMs + futureSlackMs ? updMs : Math.max(validSec * 1000, updMs);
+  } else {
+    snapMs = updMs ?? (validSec != null ? validSec * 1000 : null);
+  }
+
+  if (stateNowMs != null) {
+    // Authoritative live host clock from flyos-mobile >= 1.1.5: anchor against
+    // monotonic time so wall-clock jumps cannot rewind local redraws, while
+    // every fresh push recalibrates directly and ignores far-future d.now.
+    const observed = snapMs != null && snapMs <= stateNowMs + futureSlackMs
+      ? Math.max(stateNowMs, snapMs) : stateNowMs;
+    hostAnchor = { hostMs: observed, monoMs: mono };
+    fallbackSnapMs = null;
+    return;
+  }
+
+  if (!hostAnchor && state?.status !== "ready" && epochKind === "real" && updMs != null && isRealMs(nowMs)) {
+    // Fallback for older flyos-mobile shells (< 1.1.5) that do not forward state.now.
+    const observed = snapMs != null ? Math.max(snapMs, nowMs) : nowMs;
+    hostAnchor = { hostMs: observed, monoMs: mono };
+    fallbackSnapMs = snapMs;
+    return;
+  }
+
+  if (snapMs != null) {
+    const current = currentHostNowMs(mono);
+    if (fallbackSnapMs != null && state?.status === "ready" && snapMs > fallbackSnapMs) {
+      // A newer ready snapshot clears any earlier legacy-stale local fallback.
+      hostAnchor = { hostMs: snapMs, monoMs: mono };
+      fallbackSnapMs = null;
+    } else if (current == null) {
+      hostAnchor = { hostMs: snapMs, monoMs: mono };
+    } else if (snapMs > current && (updMs != null || snapMs <= current + futureSlackMs)) {
+      hostAnchor = { hostMs: snapMs, monoMs: mono };
+    }
+  }
+}
+function remainingMs(d, i, mono = monoNow()) {
+  const ts = d?.measured?.[i];
+  const hostNowMs = currentHostNowMs(mono);
+  if (!isValidHostSec(ts) || hostNowMs == null || !epochKind) return null;
+  if ((epochKind === "real") !== isRealSec(ts)) return null;
+  const sec = isValidHostSec(d?.now) && ((epochKind === "real") === isRealSec(d.now)) ? d.now : null;
+  if (sec != null && sec - ts > maxAge) return null;
+  const tsMs = ts * 1000;
+  if (tsMs > hostNowMs + futureSlackMs) return null;
+  const remaining = tsMs + maxAge * 1000 - hostNowMs;
+  return Number.isFinite(remaining) ? remaining : null;
+}
+function isCurrent(d, i, mono = monoNow()) {
+  const remaining = remainingMs(d, i, mono);
+  return remaining != null && remaining >= 0;
+}
+function nextRemainingMs(d, mono) {
+  const names = namesOf(d);
+  let earliest;
+  for (let i = 0; i < names.length; i++) {
+    if (!hasReading(d, i)) continue;
+    const remaining = remainingMs(d, i, mono);
+    if (remaining != null && remaining >= 0 && (earliest == null || remaining < earliest)) earliest = remaining;
+  }
+  return earliest;
+}
+function plot(mono = monoNow()) {
+  const d = snapshot, names = namesOf(d), i = $("pick").selectedIndex, bars = $("bars");
   const focused = bars.contains?.(document.activeElement);
   bars.replaceChildren();
   $("forecast").textContent = "";
   $("bucket").textContent = "尚无连续采样";
-  if (i < 0 || i >= d.names.length) { hour = undefined; return; }
+  if (i < 0 || i >= names.length) { hour = undefined; return; }
   if (hour && hour.station !== station(d,i)) hour = undefined;
-  const points = d.hourly.slice(i * 24, (i+1) * 24);
-  const top = Math.max(1, ...points);
-  // Windows slide with the snapshot. Follow the midpoint the user selected.
-  let chosen = hour ? 23 - Math.floor((d.now - hour.at) / 3600) : -1;
-  if (points[chosen] == null) {
-    hour = undefined;
-    chosen = points.findLastIndex(value => value != null);
+  const points = Array.isArray(d.hourly) ? d.hourly.slice(i * 24, (i+1) * 24).map(v => Number.isFinite(v) ? v : null) : [];
+  if (isValidHostSec(d.now)) {
+    const top = Math.max(1, ...points);
+    // Windows slide with the snapshot. Follow the midpoint the user selected.
+    let chosen = hour ? 23 - Math.floor((d.now - hour.at) / 3600) : -1;
+    if (points[chosen] == null) {
+      hour = undefined;
+      chosen = points.findLastIndex(value => value != null);
+    }
+    let active;
+    for (const [j, value] of points.entries()) {
+      const button = node(bars, "button");
+      const t = d.now - (24 - j) * 3600;
+      const time = ts => new Date(ts*1000).toLocaleTimeString("zh-CN", { hour:"2-digit", minute:"2-digit", hour12:false });
+      const line = time(t) + " – " + time(t + 3600) + (value == null ? " · 缺少采样" : " · 平均 " + value + " 个空位");
+      button.style.height = value == null ? "2px" : Math.max(3, 100 * value / top) + "%";
+      button.disabled = value == null;
+      button.setAttribute("aria-label", line);
+      button.setAttribute("aria-pressed", String(j === chosen));
+      if (j === chosen) { active = button; $("bucket").textContent = line; }
+      button.onclick = () => {
+        if (button.disabled) return;
+        hour = { station:station(d,i), at:t + 1800 };
+        active?.setAttribute("aria-pressed", "false");
+        active = button;
+        button.setAttribute("aria-pressed", "true");
+        $("bucket").textContent = line;
+      };
+    }
+    if (focused) active?.focus({ preventScroll:true });
   }
-  let active;
-  for (const [j, value] of points.entries()) {
-    const button = node(bars, "button");
-    const t = d.now - (24 - j) * 3600;
-    const time = ts => new Date(ts*1000).toLocaleTimeString("zh-CN", { hour:"2-digit", minute:"2-digit", hour12:false });
-    const line = time(t) + " – " + time(t + 3600) + (value == null ? " · 缺少采样" : " · 平均 " + value + " 个空位");
-    button.style.height = value == null ? "2px" : Math.max(3, 100 * value / top) + "%";
-    button.disabled = value == null;
-    button.setAttribute("aria-label", line);
-    button.setAttribute("aria-pressed", String(j === chosen));
-    if (j === chosen) { active = button; $("bucket").textContent = line; }
-    button.onclick = () => {
-      if (button.disabled) return;
-      hour = { station:station(d,i), at:t + 1800 };
-      active?.setAttribute("aria-pressed", "false");
-      active = button;
-      button.setAttribute("aria-pressed", "true");
-      $("bucket").textContent = line;
-    };
+  const low = d.waitLow?.[i], high = d.waitHigh?.[i];
+  if (isCurrent(d, i, mono) && hasReading(d, i) && d.idle[i] === 0 && Number.isFinite(low) && Number.isFinite(high)) {
+    const confidence = d.confidence?.[i] ?? "", days = Number.isFinite(d.days?.[i]) ? d.days[i] : 0;
+    $("forecast").textContent = "同一时段预计等候 " + low + "–" + high
+      + " 分钟 · 可信度" + confidence + " · " + days + " 天样本";
   }
-  if (focused) active?.focus({ preventScroll:true });
-  if (d.idle[i] === 0 && d.waitLow[i] != null) {
-    $("forecast").textContent = "同一时段预计等候 " + d.waitLow[i] + "–" + d.waitHigh[i]
-      + " 分钟 · 可信度" + d.confidence[i] + " · " + d.days[i] + " 天样本";
-  }
-}
-function station(d,i) {
-  return d.stationRefs?.[i] || i + ":" + d.names[i];
 }
 fly.mount((d, state) => {
+  const names = namesOf(d), prevNames = namesOf(snapshot);
   const pick = $("pick"), previous = pick.selectedIndex;
-  const changed = !snapshot || snapshot.names.length !== d.names.length ||
-    d.names.some((name,i) => name !== snapshot.names[i] || station(d,i) !== station(snapshot,i));
+  const changed = !snapshot || prevNames.length !== names.length ||
+    names.some((name,i) => name !== prevNames[i] || station(d,i) !== station(snapshot,i));
   if (changed) {
-    const ref = snapshot && previous >= 0 ? station(snapshot,previous) : null;
-    const index = d.names.findIndex((_,i) => station(d,i) === ref);
+    const ref = snapshot && previous >= 0 && previous < prevNames.length ? station(snapshot,previous) : null;
+    const index = names.findIndex((_,i) => station(d,i) === ref);
     pick.replaceChildren();
-    d.names.forEach((name,i) => { node(pick,"option",name).value = String(i); });
+    names.forEach((name,i) => { node(pick,"option",validName(name) ? name : "").value = String(i); });
     pick.value = String(Math.max(index,0));
     if (index < 0) hour = undefined;
   }
+  const nowMs = Date.now(), mono = monoNow();
+  const freshPush = state !== currentState || d !== snapshot;
   snapshot = d;
+  currentState = state;
+  if (freshPush) syncClock(d, state, nowMs, mono);
+  // Re-evaluate each station's 7-minute window even without another push.
+  if (expiryTimer != null) clearTimeout(expiryTimer);
+  expiryTimer = undefined;
+  const remaining = nextRemainingMs(d, mono);
+  if (remaining != null) {
+    expiryTimer = setTimeout(fly.draw, Math.min(remaining, maxAge * 1000) + 1);
+    expiryTimer?.unref?.();
+  }
+  const namesValid = validNames(d);
+  const keys = names.map((_, i) => station(d, i));
+  const selectedRows = (Array.isArray(d.selected) ? d.selected : [])
+    .filter(i => Number.isInteger(i) && i >= 0 && i < names.length);
   if (revision !== d.revision) {
-    selected = d.armed ? d.selected.slice() : d.names.map((_, i) => i);
     revision = d.revision;
+    revisionInvalid = !namesValid;
+    revisionStations = namesValid ? keys : null;
+    selected = namesValid ? (d.armed ? selectedRows.slice() : names.map((_, i) => i)) : [];
+  } else {
+    const mutated = !namesValid || !revisionStations || keys.length !== revisionStations.length ||
+      keys.some((key, i) => key !== revisionStations[i]);
+    if (mutated) {
+      revisionInvalid = true;
+      selected = [];
+    } else {
+      selected = selected.filter(i => Number.isInteger(i) && i >= 0 && i < names.length);
+    }
   }
   const permitted = fly.can("reserve");
   $("warning").textContent = d.stateUnavailable ? "电脑暂时无法读取排队状态，已暂停新排队和提醒" :
     d.loginRequired ? "站点授权失效，请在电脑更新令牌" :
-    d.failed ? "站点刷新失败，保留最近采样" : "";
+    d.failed || state.status === "stale" ? "站点刷新失败，保留最近采样" : "";
   $("status").textContent = (d.sandbox ? "模拟 · " : "") + (d.armed ? "排队中" : "未排队");
-  $("stamp").textContent = d.armed && d.since ? fly.date(d.since * 1000) + " 开始" : "已关注 " + d.names.length + " 个站点";
+  $("stamp").textContent = d.armed && d.since ? fly.date(d.since * 1000) + " 开始" : "已关注 " + names.length + " 个站点";
   const list = $("stations");
   list.replaceChildren();
-  if (!d.names.length) node(list, "small", "请先在电脑上关注站点");
+  if (!names.length) node(list, "small", "请先在电脑上关注站点");
   const button = $("reserve");
   button.textContent = d.armed ? "结束排队" : "开始排队";
-  button.disabled = !permitted || !d.revision || (!d.armed && (!selected.length || d.loginRequired || d.stateUnavailable));
+  button.disabled = !permitted || !d.revision ||
+    (!d.armed && (revisionInvalid || !namesValid || !selected.length || d.loginRequired || d.stateUnavailable));
   $("note").textContent = (state.online && !state.actions.includes("reserve") ? "此设备仅可查看。" : "")
     + (d.sandbox ? "模拟排队不会触发通知。" : "电脑按原设置提醒空位，排队不会锁定充电口。");
-  d.names.slice(0, state.detail ? 100 : 4).forEach((name, i) => {
+  names.slice(0, state.detail ? 100 : 4).forEach((name, i) => {
     const row = node(list, "div", null, "row");
     const label = node(row, "label");
     if (state.detail) {
       const check = node(label, "input");
       check.type = "checkbox";
       check.checked = selected.includes(i);
-      check.disabled = !permitted || d.armed;
+      check.disabled = !permitted || d.armed || revisionInvalid || !namesValid;
       check.onchange = () => {
         selected = check.checked ? [...selected, i] : selected.filter(j => j !== i);
-        button.disabled = !permitted || d.loginRequired || d.stateUnavailable || !selected.length;
+        button.disabled = !permitted || !d.revision || revisionInvalid || !namesValid || !selected.length || d.loginRequired || d.stateUnavailable;
       };
     }
-    node(label, "span", name + (d.armed && d.selected.includes(i) ? " · 排队中" : ""));
-    const current = d.measured[i] && d.now - d.measured[i] <= 420;
-    node(row, "strong", d.idle[i] == null || !current ? (d.measured[i] ? "已过期" : "待采样")
-      : d.idle[i] + " / " + d.total[i] + " 空闲", d.idle[i] === 0 ? "warn" : "");
+    node(label, "span", (validName(name) ? name : "") + (d.armed && selectedRows.includes(i) ? " · 排队中" : ""));
+    const current = isCurrent(d, i, mono);
+    const valid = hasReading(d, i);
+    const measured = d.measured?.[i];
+    node(row, "strong", !valid || !current ? (isValidHostSec(measured) ? "已过期" : "待采样")
+      : d.idle[i] + " / " + d.total[i] + " 空闲", current && valid && d.idle[i] === 0 ? "warn" : "");
   });
-  if (state.detail) plot();
+  if (state.detail) plot(mono);
 });
 </script></body></html>

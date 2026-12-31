@@ -210,7 +210,7 @@ test("仅沙盒允许复核手机服务后重载，日常服务维持固定授�
   assert.equal(lab.command({op:"status"}).port,27880);
 });
 
-function card(id) {
+function card(id, globals = {}) {
   const mobile = readMobile(plugin(id)), html = mobile.files.get(mobile.widget).toString();
   const elements = {}, sent = [];
   const parent = {postMessage:msg=>sent.push(msg)};
@@ -231,8 +231,8 @@ function card(id) {
   for (const [,tag,id] of html.matchAll(/<(\w+) [^>]*?id="(\w+)"/g)) elements[id]=node(tag);
   const document={body:node("body"), createElement:node, getElementById:id=>elements[id]};
   const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(([,code])=>code).join("\n");
-  vm.runInNewContext(script,{document,parent,window,ResizeObserver:class{observe(){}},
-    crypto:{randomUUID:()=>"request-example"}});
+  vm.runInNewContext(script,{document,parent,window,Date,setTimeout,clearTimeout,ResizeObserver:class{observe(){}},
+    crypto:{randomUUID:()=>"request-example"},...globals});
   const send = (data, detail = false, options = {})=>window.message({source:parent,data:{
     type:"fly:data",data,detail,actions:mobile.actions,online:true,status:"ready",...options,
   }});
@@ -845,6 +845,463 @@ test("混合额度只沿用成功时间，手动来源不随重发或其他来�
   assert.equal(read().time,first-20);
   business.quota([{id:"deepseek",unit:"¥",failed:true}]);
   assert.equal(read().time,null);
+});
+
+test("充电站逐站核对采样时间，过期后清除等候预测和满位标记，保留历史",()=>{
+  const {send,elements:e,sent}=card("charger-monitor");
+  const row={idle:0,total:8,forecast:{low:5,high:10,confidence:"中",days:8}};
+  const data=projection("charger-monitor",{now:10000,items:[
+    {...row,label:"东侧",ts:9580,trend:[[[9580,0]]]},
+    {...row,label:"西侧",ts:10000,trend:[[[10000,0]]]},
+  ]});
+  const reading=i=>e.stations.children[i].children.at(-1);
+  send(data,true);
+  assert.equal(reading(0).textContent,"0 / 8 空闲");
+  assert.equal(reading(0).className,"warn");
+  assert.match(e.forecast.textContent,/预计等候 5–10 分钟/);
+  send({...data,now:10001},true);
+  assert.equal(reading(0).textContent,"已过期");
+  assert.equal(e.forecast.textContent,"");
+  assert.notEqual(reading(0).className,"warn");
+  assert.match(e.bucket.textContent,/平均 0 个空位/);
+  e.pick.value="1";e.pick.onchange();
+  assert.equal(reading(1).textContent,"0 / 8 空闲");
+  assert.match(e.forecast.textContent,/预计等候 5–10 分钟/);
+  e.pick.value="0";e.pick.onchange();
+  assert.equal(e.forecast.textContent,"");
+  assert.deepEqual(sent,[]);
+});
+
+test("充电站刷新失败时提示历史回退，七分钟后冻结的快照不再显示空位或预测",t=>{
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:1800000000000});
+  const {send,elements:e,sent}=card("charger-monitor");
+  const data=projection("charger-monitor",demoStations());
+  const stale={status:"stale",updatedAt:Date.now()};
+  const reading=()=>e.stations.children[0].children.at(-1);
+  send(data,true,stale);
+  assert.equal(e.warning.textContent,"站点刷新失败，保留最近采样");
+  t.mock.timers.tick(420000);
+  assert.equal(reading().textContent,"0 / 10 空闲");
+  assert.match(e.forecast.textContent,/预计等候 8–18 分钟/);
+  assert.equal(e.reserve.disabled,true);
+  t.mock.timers.tick(1);
+  assert.equal(reading().textContent,"已过期");
+  assert.notEqual(reading().className,"warn");
+  assert.equal(e.forecast.textContent,"");
+  send(data,true,stale);
+  assert.equal(reading().textContent,"已过期");
+  e.pick.value="1";e.pick.onchange();
+  e.pick.value="0";e.pick.onchange();
+  assert.equal(e.forecast.textContent,"");
+  send({...data,loginRequired:true},true,stale);
+  assert.match(e.warning.textContent,/授权失效/);
+  send({...data,stateUnavailable:true,loginRequired:true},true,stale);
+  assert.match(e.warning.textContent,/暂时无法读取/);
+  send({...data,failed:true},true,{updatedAt:stale.updatedAt});
+  assert.match(e.warning.textContent,/刷新失败/);
+  assert.equal(reading().textContent,"已过期");
+  const freshData=projection("charger-monitor",demoStations());
+  send(freshData,true,{updatedAt:Date.now()});
+  assert.equal(e.warning.textContent,"");
+  assert.equal(reading().textContent,"0 / 10 空闲");
+  assert.match(e.forecast.textContent,/预计等候 8–18 分钟/);
+  assert.deepEqual(sent,[]);
+});
+
+test("充电站按单站初始采样年龄计时，过期后进入刷新中或就绪断线均不恢复预测",t=>{
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:1800000000000});
+  const charger=plugin("charger-monitor");
+  const baseNow=Math.floor(Date.now()/1000);
+  const makeSample=(nowSec,ts0,ts1)=>({
+    now:nowSec,
+    items:[
+      {label:"东侧",idle:0,total:8,ts:ts0,trend:[[[ts0,0]]],forecast:{low:5,high:10,confidence:"中",days:8}},
+      {label:"西侧",idle:0,total:10,ts:ts1,trend:[[[ts1,0]]],forecast:{low:6,high:12,confidence:"高",days:9}},
+    ],
+  });
+  let currentSample={digest:charger.digest,time:Date.now(),data:projection("charger-monitor",makeSample(baseNow,baseNow-360,baseNow))};
+  const catalog=createCatalog(()=>currentSample,new Map());
+  catalog.sync([charger]);
+  const device={id:"dev-1",name:"手机",grants:[{id:charger.id,digest:charger.digest,actions:[]}]};
+  const {send,elements:e,sent}=card("charger-monitor");
+  const reading=i=>e.stations.children[i].children.at(-1);
+  const push=(online=true)=>{
+    catalog.update(charger.id);
+    const snap=catalog.snapshot(device).plugins[0];
+    send(snap.data,true,{status:snap.status,updatedAt:snap.updatedAt,error:snap.error,online});
+    return snap;
+  };
+
+  // 快照时东侧已过去 360 秒，西侧刚采样；60 秒时仍有效，61 秒刷新失败进入 stale 时东侧应立即过期。
+  push();
+  assert.equal(reading(0).textContent,"0 / 8 空闲");
+  assert.match(e.forecast.textContent,/预计等候 5–10 分钟/);
+  t.mock.timers.tick(60000);
+  assert.equal(reading(0).textContent,"0 / 8 空闲");
+  assert.match(e.forecast.textContent,/预计等候 5–10 分钟/);
+  t.mock.timers.tick(1000);
+  currentSample={digest:charger.digest,time:Date.now(),refreshFailed:true,data:{error:"timeout"}};
+  assert.equal(push().status,"stale");
+  assert.equal(e.warning.textContent,"站点刷新失败，保留最近采样");
+  assert.equal(reading(0).textContent,"已过期");
+  assert.notEqual(reading(0).className,"warn");
+  assert.equal(e.forecast.textContent,"");
+  assert.match(e.bucket.textContent,/平均 0 个空位/);
+  assert.equal(reading(1).textContent,"0 / 10 空闲");
+
+  // 东侧已过期后进入 refreshing，不得重新露出过期空位与等候预测；历史柱状图继续保留。
+  currentSample={digest:charger.digest,time:Date.now(),refreshing:true,data:{error:"timeout"}};
+  assert.equal(push().status,"refreshing");
+  assert.equal(reading(0).textContent,"已过期");
+  assert.equal(e.forecast.textContent,"");
+  assert.match(e.bucket.textContent,/平均 0 个空位/);
+  assert.equal(reading(1).textContent,"0 / 10 空闲");
+
+  // 西侧在 420 秒整点后由链式定时器自动过期，刷新中同样不恢复。
+  t.mock.timers.tick(359001);
+  assert.equal(reading(1).textContent,"已过期");
+  e.pick.value="1";e.pick.onchange();
+  assert.equal(e.forecast.textContent,"");
+  assert.match(e.bucket.textContent,/平均 0 个空位/);
+
+  // 刷新成功后恢复有效读数与预测；随后在 ready 状态断线且无新推送 900 秒，同样必须自动过期。
+  const nextNow=Math.floor(Date.now()/1000);
+  currentSample={digest:charger.digest,time:Date.now(),data:projection("charger-monitor",makeSample(nextNow,nextNow,nextNow))};
+  assert.equal(push(true).status,"ready");
+  assert.equal(reading(1).textContent,"0 / 10 空闲");
+  assert.match(e.forecast.textContent,/预计等候 6–12 分钟/);
+  assert.equal(push(false).status,"ready");
+  t.mock.timers.tick(900000);
+  assert.equal(reading(0).textContent,"已过期");
+  assert.equal(reading(1).textContent,"已过期");
+  assert.notEqual(reading(1).className,"warn");
+  assert.equal(e.forecast.textContent,"");
+  assert.match(e.bucket.textContent,/平均 0 个空位/);
+  assert.deepEqual(sent,[]);
+});
+
+test("充电站手机端兼容双端时钟偏差、慢快照同采样不续命及缺 measured 异常输入",t=>{
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:1800000000000});
+  const charger=plugin("charger-monitor");
+  const make=(nowSec,ts)=>projection("charger-monitor",{
+    now:nowSec,
+    items:[{label:"北门",idle:0,total:10,ts,trend:[[[ts,0]]],forecast:{low:5,high:10,confidence:"中",days:8}}],
+  });
+
+  // 1a. 电脑时钟比手机快 600 秒：刚采样进入 ready 后断线 900 秒，按手机本地时钟在 420 秒后失效。
+  {
+    const {send,elements:e}=card("charger-monitor");
+    const hostSec=Math.floor(Date.now()/1000)+600;
+    const d=make(hostSec,hostSec);
+    send(d,true,{status:"ready",online:true,updatedAt:hostSec*1000});
+    assert.equal(e.stations.children[0].children.at(-1).textContent,"0 / 10 空闲");
+    assert.match(e.forecast.textContent,/预计等候 5–10 分钟/);
+    send(d,true,{status:"ready",online:false,updatedAt:hostSec*1000});
+    t.mock.timers.tick(420000);
+    assert.equal(e.stations.children[0].children.at(-1).textContent,"0 / 10 空闲");
+    t.mock.timers.tick(1);
+    assert.equal(e.stations.children[0].children.at(-1).textContent,"已过期");
+    assert.equal(e.forecast.textContent,"");
+    t.mock.timers.tick(479999);
+    assert.equal(e.stations.children[0].children.at(-1).textContent,"已过期");
+    assert.equal(e.forecast.textContent,"");
+  }
+
+  // 1b. 电脑时钟比手机慢 600 秒：新采样不会立即误判过期，420 秒后仍正常失效。
+  {
+    const {send,elements:e}=card("charger-monitor");
+    const hostSec=Math.floor(Date.now()/1000)-600;
+    const d=make(hostSec,hostSec);
+    send(d,true,{status:"ready",online:true,updatedAt:hostSec*1000});
+    assert.equal(e.stations.children[0].children.at(-1).textContent,"0 / 10 空闲");
+    assert.match(e.forecast.textContent,/预计等候 5–10 分钟/);
+    t.mock.timers.tick(420001);
+    assert.equal(e.stations.children[0].children.at(-1).textContent,"已过期");
+    assert.equal(e.forecast.textContent,"");
+  }
+
+  // 2. 初始采样年龄 360 秒：第 59 秒开始生成、第 61 秒完成的同 measured 快照，及无 updatedAt 重发均不得续命。
+  {
+    const startSec=Math.floor(Date.now()/1000);
+    const ts=startSec-360;
+    let currentSample={digest:charger.digest,time:Date.now(),data:make(startSec,ts)};
+    const catalog=createCatalog(()=>currentSample,new Map());
+    catalog.sync([charger]);
+    const device={id:"dev-skew",name:"手机",grants:[{id:charger.id,digest:charger.digest,actions:[]}]};
+    const {send,elements:e}=card("charger-monitor");
+    const push=()=>{
+      catalog.update(charger.id);
+      const snap=catalog.snapshot(device).plugins[0];
+      send(snap.data,true,{status:snap.status,updatedAt:snap.updatedAt,error:snap.error,online:true});
+      return snap;
+    };
+    push();
+    assert.equal(e.stations.children[0].children.at(-1).textContent,"0 / 10 空闲");
+    t.mock.timers.tick(61000);
+    assert.equal(e.stations.children[0].children.at(-1).textContent,"已过期");
+    assert.equal(e.forecast.textContent,"");
+    currentSample={digest:charger.digest,time:Date.now(),data:make(startSec+59,ts)};
+    push();
+    assert.equal(e.stations.children[0].children.at(-1).textContent,"已过期");
+    assert.equal(e.forecast.textContent,"");
+    send(make(startSec,ts),true,{status:"ready",online:true});
+    assert.equal(e.stations.children[0].children.at(-1).textContent,"已过期");
+    assert.equal(e.forecast.textContent,"");
+  }
+
+  // 3. 缺少 measured 字段的异常快照不会抛错，且立即清除旧预测；重发原快照或 A->B->A 均不得续命。
+  {
+    const {send,elements:e}=card("charger-monitor");
+    const nowSec=Math.floor(Date.now()/1000);
+    const tsA=nowSec-360, dA=make(nowSec,tsA);
+    send(dA,true,{status:"ready",online:true,updatedAt:Date.now()});
+    assert.match(e.forecast.textContent,/预计等候 5–10 分钟/);
+    t.mock.timers.tick(61000);
+    assert.equal(e.stations.children[0].children.at(-1).textContent,"已过期");
+    assert.equal(e.forecast.textContent,"");
+    const broken={...dA};
+    delete broken.measured;
+    assert.doesNotThrow(()=>send(broken,true,{status:"ready",online:true,updatedAt:Date.now()}));
+    assert.equal(e.stations.children[0].children.at(-1).textContent,"待采样");
+    assert.equal(e.forecast.textContent,"");
+    send(dA,true,{status:"ready",online:true,updatedAt:Date.now()});
+    assert.equal(e.stations.children[0].children.at(-1).textContent,"已过期");
+    assert.equal(e.forecast.textContent,"");
+    const nowB=Math.floor(Date.now()/1000);
+    send(make(nowB,nowB),true,{status:"ready",online:true,updatedAt:Date.now()});
+    assert.equal(e.stations.children[0].children.at(-1).textContent,"0 / 10 空闲");
+    send(dA,true,{status:"ready",online:true,updatedAt:Date.now()});
+    assert.equal(e.stations.children[0].children.at(-1).textContent,"已过期");
+    assert.equal(e.forecast.textContent,"");
+  }
+
+  // 4. 切换详情 / 重连重建 iframe 或 900 秒后首次打开（含 ready/stale/refreshing 及双端 ±600s 偏差）均准确判断过期。
+  {
+    const startMs=Date.now(), startSec=Math.floor(startMs/1000);
+    const d360=make(startSec,startSec-360);
+    t.mock.timers.tick(61000);
+    const detail=card("charger-monitor");
+    detail.send(d360,true,{status:"stale",online:true,updatedAt:startMs});
+    assert.equal(detail.elements.stations.children[0].children.at(-1).textContent,"已过期");
+    assert.equal(detail.elements.forecast.textContent,"");
+    detail.send(d360,true,{status:"refreshing",online:true,updatedAt:startMs});
+    assert.equal(detail.elements.stations.children[0].children.at(-1).textContent,"已过期");
+    assert.equal(detail.elements.forecast.textContent,"");
+
+    // 同步时钟下 ready 快照在 61 秒及 900 秒后重建 iframe，配合外壳 state.now 不得复活。
+    const readyRebuilt=card("charger-monitor");
+    readyRebuilt.send(d360,true,{status:"ready",online:true,updatedAt:startMs,now:Date.now()});
+    assert.equal(readyRebuilt.elements.stations.children[0].children.at(-1).textContent,"已过期");
+    assert.equal(readyRebuilt.elements.forecast.textContent,"");
+
+    const d0=make(startSec,startSec);
+    t.mock.timers.tick(839000);
+    for(const status of ["ready","stale","refreshing"]){
+      const freshOpen=card("charger-monitor");
+      freshOpen.send(d0,true,{status,online:true,updatedAt:startMs,now:Date.now()});
+      assert.equal(freshOpen.elements.stations.children[0].children.at(-1).textContent,"已过期");
+      assert.equal(freshOpen.elements.forecast.textContent,"");
+    }
+
+    // 手机比电脑慢 600 秒：61 秒及 900 秒后重建 iframe（stale/refreshing/ready）须立即过期。
+    const fastHostStart=Date.now()+600000, fastHostSec=Math.floor(fastHostStart/1000);
+    const fast360=make(fastHostSec,fastHostSec-360);
+    for(const status of ["stale","refreshing","ready"]){
+      const skewBehind=card("charger-monitor");
+      skewBehind.send(fast360,true,{status,online:true,updatedAt:fastHostStart,now:fastHostStart+61000});
+      assert.equal(skewBehind.elements.stations.children[0].children.at(-1).textContent,"已过期");
+      assert.equal(skewBehind.elements.forecast.textContent,"");
+    }
+
+    // 手机比电脑快 600 秒：新采样仅过 1 秒进入 stale，配合 state.now 仍有效并在剩余 419 秒后过期。
+    const slowHostStart=Date.now()-600000, slowHostSec=Math.floor(slowHostStart/1000);
+    const slowFresh=make(slowHostSec,slowHostSec);
+    const skewAhead=card("charger-monitor");
+    skewAhead.send(slowFresh,true,{status:"stale",online:true,updatedAt:slowHostStart,now:slowHostStart+1000});
+    assert.equal(skewAhead.elements.stations.children[0].children.at(-1).textContent,"0 / 10 空闲");
+    assert.match(skewAhead.elements.forecast.textContent,/预计等候 5–10 分钟/);
+    t.mock.timers.tick(419001);
+    assert.equal(skewAhead.elements.stations.children[0].children.at(-1).textContent,"已过期");
+    assert.equal(skewAhead.elements.forecast.textContent,"");
+
+    // 手机慢 600 秒后系统时间恢复同步（保持同一 iframe）：即使校时前插有高估时间的 refreshing 推送，新校时后新采样仍立即有效、旧采样仍过期。
+    {
+      const phoneSynced=card("charger-monitor");
+      const pcStart=Date.now()+600000, pcSec=Math.floor(pcStart/1000);
+      const oldExpired=make(pcSec,pcSec-360);
+      phoneSynced.send(make(pcSec,pcSec),true,{status:"ready",online:true,updatedAt:pcStart,now:pcStart});
+      assert.equal(phoneSynced.elements.stations.children[0].children.at(-1).textContent,"0 / 10 空闲");
+      // 模拟手机时间向前跳 600 秒追平电脑（+61 秒后），且校时前先收到一条按旧偏差高估 +600s 的 refreshing 推送。
+      t.mock.timers.tick(661000);
+      const syncedNow=Date.now(), syncedSec=Math.floor(syncedNow/1000);
+      phoneSynced.send(make(pcSec,pcSec),true,{status:"refreshing",online:true,updatedAt:pcStart,now:syncedNow+600000});
+      // 外壳经响应头/心跳重新校时后传入真实 state.now=syncedNow，新采样立即恢复有效而旧采样仍过期。
+      phoneSynced.send(make(syncedSec,syncedSec),true,{status:"ready",online:true,updatedAt:syncedNow,now:syncedNow});
+      assert.equal(phoneSynced.elements.stations.children[0].children.at(-1).textContent,"0 / 10 空闲");
+      assert.match(phoneSynced.elements.forecast.textContent,/预计等候 5–10 分钟/);
+      phoneSynced.send(oldExpired,true,{status:"ready",online:true,updatedAt:pcStart,now:syncedNow});
+      assert.equal(phoneSynced.elements.stations.children[0].children.at(-1).textContent,"已过期");
+      assert.equal(phoneSynced.elements.forecast.textContent,"");
+    }
+
+    // 手机快 600 秒打开 stale 后将系统时间向后回拨 600 秒，且无新业务推送：跨站到期定时重绘与切换趋势站点均不得复活过期预测。
+    {
+      let wall=Date.now()+600000, mono=1000;
+      const FakeDate=class extends Date{
+        constructor(...args){ super(...(args.length?args:[wall])); }
+        static now(){ return wall; }
+      };
+      const rolled=card("charger-monitor",{Date:FakeDate,performance:{now:()=>mono}});
+      const hostMs=wall-600000, hostSec=Math.floor(hostMs/1000);
+      // 快照在 400 秒前冻结（当时两站分别仅过去 400s 与 16s），打开时宿主当前时钟 state.now 已过 400s（总龄 800s 与 416s）。
+      const snapSec=hostSec-400, snapMs=hostMs-400000;
+      const twoStations=projection("charger-monitor",{
+        now:snapSec,
+        items:[
+          {label:"老站",idle:0,total:10,ts:snapSec-400,trend:[[[snapSec-400,0]]],forecast:{low:8,high:18,confidence:"中",days:8}},
+          {label:"临期站",idle:0,total:10,ts:snapSec-16,trend:[[[snapSec-16,0]]],forecast:{low:5,high:10,confidence:"中",days:8}},
+        ],
+      });
+      rolled.send(twoStations,true,{status:"stale",online:true,updatedAt:snapMs,now:hostMs});
+      assert.equal(rolled.elements.stations.children[0].children.at(-1).textContent,"已过期");
+      assert.equal(rolled.elements.stations.children[1].children.at(-1).textContent,"0 / 10 空闲");
+      assert.equal(rolled.elements.forecast.textContent,"");
+      // 模拟手机壁钟向后回拨 600 秒，单调时钟稳定推进 4001ms 触发第二站到期定时器（无新 state 推送）。
+      wall-=600000;
+      mono+=4001;
+      t.mock.timers.tick(4001);
+      assert.equal(rolled.elements.stations.children[0].children.at(-1).textContent,"已过期");
+      assert.equal(rolled.elements.stations.children[1].children.at(-1).textContent,"已过期");
+      assert.equal(rolled.elements.forecast.textContent,"");
+      // 切换趋势站点同样基于单调时钟判断，绝不复活 800 秒过期站点的预测。
+      rolled.elements.pick.value="1"; rolled.elements.pick.onchange();
+      assert.equal(rolled.elements.forecast.textContent,"");
+      rolled.elements.pick.value="0"; rolled.elements.pick.onchange();
+      assert.equal(rolled.elements.forecast.textContent,"");
+    }
+
+    // 旧外壳（无 state.now）下手机快 600 秒首次打开 stale，随后收到较新 ready 采样时应恢复有效，不被首条 stale 污染。
+    {
+      const legacy=card("charger-monitor");
+      const host0=Date.now()-600000, sec0=Math.floor(host0/1000);
+      legacy.send(make(sec0,sec0),true,{status:"stale",online:true,updatedAt:host0});
+      t.mock.timers.tick(2000);
+      const host2=host0+2000, sec2=Math.floor(host2/1000);
+      legacy.send(make(sec2,sec2),true,{status:"ready",online:true,updatedAt:host2});
+      assert.equal(legacy.elements.stations.children[0].children.at(-1).textContent,"0 / 10 空闲");
+      assert.match(legacy.elements.forecast.textContent,/预计等候 5–10 分钟/);
+    }
+  }
+
+  // 5. 同 revision 下站点列表为空/无效/缩短/替换均禁用并拦截新排队（保留结束排队）；缺少 total/waitHigh 清空预测。
+  {
+    const {send,elements:e,sent}=card("charger-monitor");
+    const nowSec=Math.floor(Date.now()/1000);
+    const two=projection("charger-monitor",{
+      now:nowSec,
+      revision:"rev-1",
+      armed:false,
+      items:[
+        {label:"东门",idle:0,total:10,ts:nowSec,trend:[[[nowSec,0]]],forecast:{low:5,high:10,confidence:"中",days:8}},
+        {label:"西门",idle:2,total:10,ts:nowSec,trend:[[[nowSec,2]]]},
+      ],
+    });
+    for(const mutated of [
+      {...two,names:null},
+      {...two,names:[]},
+      {...two,names:["东门"]},
+      {...two,names:["新站"]},
+      {...two,names:[null,"西门"]},
+      {...two,names:["","西门"]},
+      {...two,names:[" ","西门"]},
+      {...two,names:[false,"西门"]},
+    ]){
+      const c=card("charger-monitor");
+      c.send(two,true,{status:"ready",online:true,updatedAt:Date.now(),actions:["reserve"]});
+      assert.equal(c.elements.reserve.disabled,false);
+      assert.doesNotThrow(()=>c.send(mutated,true,{status:"ready",online:true,updatedAt:Date.now(),actions:["reserve"]}));
+      assert.equal(c.elements.reserve.disabled,true);
+      c.elements.reserve.onclick();
+      assert.deepEqual(c.sent,[]);
+      // 已排队状态下仍允许结束排队。
+      c.send({...mutated,armed:true},true,{status:"ready",online:true,updatedAt:Date.now(),actions:["reserve"]});
+      assert.equal(c.elements.reserve.disabled,false);
+      c.elements.reserve.onclick();
+      assert.equal(c.sent.length,1);
+      assert.equal(c.sent[0].payload.armed,false);
+    }
+
+    // 仅删除 total 或传入 total:[null] 而保留 waitLow/waitHigh 时，列表显示已过期且预测立即清空。
+    const d={...make(nowSec,nowSec),revision:"rev-2",armed:false};
+    send(d,true,{status:"ready",online:true,updatedAt:Date.now(),actions:["reserve"]});
+    assert.match(e.forecast.textContent,/预计等候 5–10 分钟/);
+    const noTotal={...d};
+    delete noTotal.total;
+    send(noTotal,true,{status:"ready",online:true,updatedAt:Date.now()});
+    assert.equal(e.stations.children[0].children.at(-1).textContent,"已过期");
+    assert.equal(e.forecast.textContent,"");
+    send(d,true,{status:"ready",online:true,updatedAt:Date.now()});
+    assert.match(e.forecast.textContent,/预计等候 5–10 分钟/);
+    send({...d,total:[null]},true,{status:"ready",online:true,updatedAt:Date.now()});
+    assert.equal(e.stations.children[0].children.at(-1).textContent,"已过期");
+    assert.equal(e.forecast.textContent,"");
+    const noWaitHigh={...d};
+    delete noWaitHigh.waitHigh;
+    send(noWaitHigh,true,{status:"ready",online:true,updatedAt:Date.now()});
+    assert.doesNotMatch(e.stations.children[0].children.at(-1).textContent,/undefined/);
+    assert.equal(e.forecast.textContent,"");
+    assert.deepEqual(sent,[]);
+  }
+
+  // 6. 同一 iframe 内历经 400+ 新站点采样，以及异常时间戳（0/-1/合成纪元/远未来/溢出/单次超前）均不得复活预测或污染后续采样。
+  {
+    const {send,elements:e}=card("charger-monitor");
+    const startMs=Date.now(), startSec=Math.floor(startMs/1000);
+    const dA=make(startSec,startSec-360);
+    send(dA,true,{status:"ready",online:true,updatedAt:startMs,now:startMs});
+    assert.match(e.forecast.textContent,/预计等候 5–10 分钟/);
+    t.mock.timers.tick(61000);
+    assert.equal(e.stations.children[0].children.at(-1).textContent,"已过期");
+    assert.equal(e.forecast.textContent,"");
+    for(const badNow of [0,-1,10000,Number.MAX_VALUE]){
+      send({...dA,now:badNow},true,{status:"ready",online:true,updatedAt:startMs});
+      assert.equal(e.stations.children[0].children.at(-1).textContent,"已过期");
+      assert.equal(e.forecast.textContent,"");
+      assert.doesNotMatch(e.bucket.textContent,/Invalid Date/);
+    }
+    const curSec=Math.floor(Date.now()/1000);
+    for(const badMeasured of [curSec+86400,Number.MAX_VALUE,-1,0]){
+      send({...make(curSec,curSec),measured:[badMeasured]},true,{status:"ready",online:true,updatedAt:Date.now(),now:Date.now()});
+      assert.equal(e.forecast.textContent,"");
+    }
+    // 单次超前 3600 秒或 MAX_VALUE 的 d.now 不污染已校准时钟，后续正常采样立即有效。
+    send({...make(curSec+3600,curSec)},true,{status:"ready",online:true,updatedAt:Date.now(),now:Date.now()});
+    assert.equal(e.forecast.textContent,"");
+    send({...make(curSec+3600,curSec)},true,{status:"ready",online:true});
+    send({...make(Number.MAX_VALUE,curSec)},true,{status:"ready",online:true});
+    assert.doesNotMatch(e.bucket.textContent,/Invalid Date/);
+    send(make(curSec,curSec),true,{status:"ready",online:true,updatedAt:Date.now(),now:Date.now()});
+    assert.equal(e.stations.children[0].children.at(-1).textContent,"0 / 10 空闲");
+    assert.match(e.forecast.textContent,/预计等候 5–10 分钟/);
+
+    for(let round=0;round<4;round++){
+      const sec=Math.floor(Date.now()/1000)+round;
+      const items=Array.from({length:100},(_,idx)=>({
+        label:"站-"+round+"-"+idx,idle:0,total:10,ts:sec,
+        trend:[[[sec,0]]],forecast:{low:5,high:10,confidence:"中",days:8},
+      }));
+      send(projection("charger-monitor",{now:sec,items}),true,{status:"ready",online:true,updatedAt:sec*1000,now:sec*1000});
+    }
+    send(dA,true,{status:"ready",online:true,updatedAt:startMs,now:Date.now()});
+    assert.equal(e.stations.children[0].children.at(-1).textContent,"已过期");
+    assert.equal(e.forecast.textContent,"");
+
+    // 合成纪元相隔超过 86400 秒（3 天）同样准确过期。
+    const syn=card("charger-monitor");
+    syn.send(make(10000,10000),true,{status:"stale",online:true,updatedAt:10000*1000,now:(10000+3*86400)*1000});
+    assert.equal(syn.elements.stations.children[0].children.at(-1).textContent,"已过期");
+    assert.equal(syn.elements.forecast.textContent,"");
+  }
 });
 
 test("充电站同步保留选中时段，换站或数据失效时回到最近可用时段",()=>{
