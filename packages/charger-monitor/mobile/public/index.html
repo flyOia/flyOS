@@ -39,12 +39,16 @@
 const { $, node } = fly;
 const maxAge = 420;
 let selected = [], revision, snapshot, currentState, hour, expiryTimer;
-const deadlines = new Map();
+let hostOffset = null, epochKind = null;
 $("open").onclick = fly.open;
 $("reserve").onclick = () => {
   if (!snapshot || $("reserve").disabled) return;
   const payload = { armed: !snapshot.armed, revision: snapshot.revision };
-  if (payload.armed) payload.stations = selected.slice();
+  if (payload.armed) {
+    const targets = selected.filter(i => Number.isInteger(i) && i >= 0 && i < namesOf(snapshot).length);
+    if (!targets.length) return;
+    payload.stations = targets;
+  }
   fly.action("reserve", payload);
 };
 $("pick").onchange = () => { hour = undefined; plot(); };
@@ -54,52 +58,52 @@ function namesOf(d) {
 function station(d, i) {
   return d?.stationRefs?.[i] || i + ":" + (namesOf(d)[i] ?? "");
 }
-function rememberDeadline(key, ts, candidate) {
-  const slot = key + "\0" + ts;
-  const prev = deadlines.get(slot);
-  const deadline = prev == null ? candidate : Math.min(prev, candidate);
-  if (prev != null) deadlines.delete(slot);
-  deadlines.set(slot, deadline);
-  if (deadlines.size > 400) deadlines.delete(deadlines.keys().next().value);
-  return deadline;
+function hasReading(d, i) {
+  return Number.isFinite(d?.idle?.[i]) && Number.isFinite(d?.total?.[i]);
 }
-function syncDeadlines(d, state, nowMs) {
-  const names = namesOf(d);
-  const sameEpoch = Number.isFinite(d.now) && Number.isFinite(state?.updatedAt) &&
-    state.updatedAt >= d.now * 1000 && state.updatedAt - d.now * 1000 <= 86400_000;
-  const hostNow = sameEpoch ? state.updatedAt / 1000 : d.now;
-  for (let i = 0; i < names.length; i++) {
-    const ts = d.measured?.[i];
-    if (!Number.isFinite(ts) || ts <= 0 || !Number.isFinite(hostNow)) continue;
-    const age = Math.max(0, hostNow - ts);
-    let candidate;
-    if (age > maxAge) candidate = -Infinity;
-    else {
-      const remaining = (maxAge - age) * 1000;
-      if (Number.isFinite(state?.now) && Number.isFinite(state?.updatedAt)) {
-        candidate = nowMs + remaining - Math.max(0, state.now - state.updatedAt);
-      } else {
-        const local = nowMs + remaining;
-        candidate = state?.status !== "ready" && Number.isFinite(state?.updatedAt)
-          ? Math.min(local, state.updatedAt + remaining) : local;
-      }
-    }
-    rememberDeadline(station(d, i), ts, candidate);
+function sameEpoch(ms, sec) {
+  return Number.isFinite(ms) && Number.isFinite(sec) &&
+    ((ms >= 1e12 && sec >= 1e9) || (ms >= sec * 1000 - 5000 && ms - sec * 1000 <= 86400_000));
+}
+function syncClock(d, state, nowMs) {
+  const sec = Number.isFinite(d?.now) ? d.now : null;
+  const nextKind = sec != null ? (sec >= 1e9 ? "real" : "synthetic") :
+    (Number.isFinite(state?.now) && state.now >= 1e12 ? "real" : epochKind);
+  if (nextKind && epochKind && nextKind !== epochKind) hostOffset = null;
+  if (nextKind) epochKind = nextKind;
+
+  const snapMs = sec != null
+    ? (sameEpoch(state?.updatedAt, sec) ? Math.max(sec * 1000, state.updatedAt) : sec * 1000)
+    : (Number.isFinite(state?.updatedAt) && epochKind !== "synthetic" ? state.updatedAt : null);
+
+  let observed = snapMs;
+  const hasStateNow = Number.isFinite(state?.now) && (sec == null ? epochKind !== "synthetic" : sameEpoch(state.now, sec));
+  if (hasStateNow) {
+    observed = observed == null ? state.now : Math.max(observed, state.now);
+  } else if (hostOffset == null && state?.status !== "ready" && sec != null && sameEpoch(nowMs, sec) && sameEpoch(state?.updatedAt, sec)) {
+    // Fallback for older flyos-mobile shells (< 1.1.5) that do not forward state.now.
+    observed = observed == null ? nowMs : Math.max(observed, nowMs);
+  }
+  if (observed != null) {
+    const candidate = observed - nowMs;
+    hostOffset = hostOffset == null ? candidate : Math.max(hostOffset, candidate);
   }
 }
-function isCurrent(d, i, nowMs = Date.now()) {
+function deadlineOf(d, i) {
   const ts = d?.measured?.[i];
-  if (!Number.isFinite(ts) || ts <= 0) return false;
-  const deadline = deadlines.get(station(d, i) + "\0" + ts);
+  if (!Number.isFinite(ts) || ts <= 0 || hostOffset == null) return null;
+  return (ts + maxAge) * 1000 - hostOffset;
+}
+function isCurrent(d, i, nowMs = Date.now()) {
+  const deadline = deadlineOf(d, i);
   return deadline != null && nowMs <= deadline;
 }
 function nextDeadline(d, nowMs) {
   const names = namesOf(d);
   let earliest;
   for (let i = 0; i < names.length; i++) {
-    const ts = d.measured?.[i];
-    if (!Number.isFinite(d.idle?.[i]) || !Number.isFinite(ts) || ts <= 0) continue;
-    const deadline = deadlines.get(station(d, i) + "\0" + ts);
+    if (!hasReading(d, i)) continue;
+    const deadline = deadlineOf(d, i);
     if (deadline != null && deadline >= nowMs && (earliest == null || deadline < earliest)) earliest = deadline;
   }
   return earliest;
@@ -112,37 +116,39 @@ function plot(nowMs = Date.now()) {
   $("bucket").textContent = "尚无连续采样";
   if (i < 0 || i >= names.length) { hour = undefined; return; }
   if (hour && hour.station !== station(d,i)) hour = undefined;
-  const points = Array.isArray(d.hourly) ? d.hourly.slice(i * 24, (i+1) * 24) : [];
-  const top = Math.max(1, ...points);
-  // Windows slide with the snapshot. Follow the midpoint the user selected.
-  let chosen = hour ? 23 - Math.floor((d.now - hour.at) / 3600) : -1;
-  if (points[chosen] == null) {
-    hour = undefined;
-    chosen = points.findLastIndex(value => value != null);
+  const points = Array.isArray(d.hourly) ? d.hourly.slice(i * 24, (i+1) * 24).map(v => Number.isFinite(v) ? v : null) : [];
+  if (Number.isFinite(d.now)) {
+    const top = Math.max(1, ...points);
+    // Windows slide with the snapshot. Follow the midpoint the user selected.
+    let chosen = hour ? 23 - Math.floor((d.now - hour.at) / 3600) : -1;
+    if (points[chosen] == null) {
+      hour = undefined;
+      chosen = points.findLastIndex(value => value != null);
+    }
+    let active;
+    for (const [j, value] of points.entries()) {
+      const button = node(bars, "button");
+      const t = d.now - (24 - j) * 3600;
+      const time = ts => new Date(ts*1000).toLocaleTimeString("zh-CN", { hour:"2-digit", minute:"2-digit", hour12:false });
+      const line = time(t) + " – " + time(t + 3600) + (value == null ? " · 缺少采样" : " · 平均 " + value + " 个空位");
+      button.style.height = value == null ? "2px" : Math.max(3, 100 * value / top) + "%";
+      button.disabled = value == null;
+      button.setAttribute("aria-label", line);
+      button.setAttribute("aria-pressed", String(j === chosen));
+      if (j === chosen) { active = button; $("bucket").textContent = line; }
+      button.onclick = () => {
+        if (button.disabled) return;
+        hour = { station:station(d,i), at:t + 1800 };
+        active?.setAttribute("aria-pressed", "false");
+        active = button;
+        button.setAttribute("aria-pressed", "true");
+        $("bucket").textContent = line;
+      };
+    }
+    if (focused) active?.focus({ preventScroll:true });
   }
-  let active;
-  for (const [j, value] of points.entries()) {
-    const button = node(bars, "button");
-    const t = d.now - (24 - j) * 3600;
-    const time = ts => new Date(ts*1000).toLocaleTimeString("zh-CN", { hour:"2-digit", minute:"2-digit", hour12:false });
-    const line = time(t) + " – " + time(t + 3600) + (value == null ? " · 缺少采样" : " · 平均 " + value + " 个空位");
-    button.style.height = value == null ? "2px" : Math.max(3, 100 * value / top) + "%";
-    button.disabled = value == null;
-    button.setAttribute("aria-label", line);
-    button.setAttribute("aria-pressed", String(j === chosen));
-    if (j === chosen) { active = button; $("bucket").textContent = line; }
-    button.onclick = () => {
-      if (button.disabled) return;
-      hour = { station:station(d,i), at:t + 1800 };
-      active?.setAttribute("aria-pressed", "false");
-      active = button;
-      button.setAttribute("aria-pressed", "true");
-      $("bucket").textContent = line;
-    };
-  }
-  if (focused) active?.focus({ preventScroll:true });
   const low = d.waitLow?.[i], high = d.waitHigh?.[i];
-  if (isCurrent(d, i, nowMs) && d.idle?.[i] === 0 && Number.isFinite(low) && Number.isFinite(high)) {
+  if (isCurrent(d, i, nowMs) && hasReading(d, i) && d.idle[i] === 0 && Number.isFinite(low) && Number.isFinite(high)) {
     const confidence = d.confidence?.[i] ?? "", days = Number.isFinite(d.days?.[i]) ? d.days[i] : 0;
     $("forecast").textContent = "同一时段预计等候 " + low + "–" + high
       + " 分钟 · 可信度" + confidence + " · " + days + " 天样本";
@@ -164,7 +170,7 @@ fly.mount((d, state) => {
   const nowMs = Date.now();
   snapshot = d;
   currentState = state;
-  syncDeadlines(d, state, nowMs);
+  syncClock(d, state, nowMs);
   // Re-evaluate each station's 7-minute window even without another push.
   if (expiryTimer != null) clearTimeout(expiryTimer);
   expiryTimer = undefined;
@@ -174,10 +180,13 @@ fly.mount((d, state) => {
     expiryTimer = setTimeout(fly.draw, Math.min(remaining, maxAge * 1000) + 1);
     expiryTimer?.unref?.();
   }
-  const selectedRows = Array.isArray(d.selected) ? d.selected : [];
+  const selectedRows = (Array.isArray(d.selected) ? d.selected : [])
+    .filter(i => Number.isInteger(i) && i >= 0 && i < names.length);
   if (revision !== d.revision) {
     selected = d.armed ? selectedRows.slice() : names.map((_, i) => i);
     revision = d.revision;
+  } else {
+    selected = selected.filter(i => Number.isInteger(i) && i >= 0 && i < names.length);
   }
   const permitted = fly.can("reserve");
   $("warning").textContent = d.stateUnavailable ? "电脑暂时无法读取排队状态，已暂停新排队和提醒" :
@@ -190,7 +199,8 @@ fly.mount((d, state) => {
   if (!names.length) node(list, "small", "请先在电脑上关注站点");
   const button = $("reserve");
   button.textContent = d.armed ? "结束排队" : "开始排队";
-  button.disabled = !permitted || !d.revision || (!d.armed && (!selected.length || d.loginRequired || d.stateUnavailable));
+  button.disabled = !permitted || !d.revision ||
+    (!d.armed && (!names.length || !selected.length || d.loginRequired || d.stateUnavailable));
   $("note").textContent = (state.online && !state.actions.includes("reserve") ? "此设备仅可查看。" : "")
     + (d.sandbox ? "模拟排队不会触发通知。" : "电脑按原设置提醒空位，排队不会锁定充电口。");
   names.slice(0, state.detail ? 100 : 4).forEach((name, i) => {
@@ -203,15 +213,15 @@ fly.mount((d, state) => {
       check.disabled = !permitted || d.armed;
       check.onchange = () => {
         selected = check.checked ? [...selected, i] : selected.filter(j => j !== i);
-        button.disabled = !permitted || d.loginRequired || d.stateUnavailable || !selected.length;
+        button.disabled = !permitted || !d.revision || !names.length || !selected.length || d.loginRequired || d.stateUnavailable;
       };
     }
     node(label, "span", name + (d.armed && selectedRows.includes(i) ? " · 排队中" : ""));
     const current = isCurrent(d, i, nowMs);
-    const idle = d.idle?.[i], total = d.total?.[i], measured = d.measured?.[i];
-    const hasReading = Number.isFinite(idle) && Number.isFinite(total);
-    node(row, "strong", !hasReading || !current ? (Number.isFinite(measured) && measured > 0 ? "已过期" : "待采样")
-      : idle + " / " + total + " 空闲", current && hasReading && idle === 0 ? "warn" : "");
+    const valid = hasReading(d, i);
+    const measured = d.measured?.[i];
+    node(row, "strong", !valid || !current ? (Number.isFinite(measured) && measured > 0 ? "已过期" : "待采样")
+      : d.idle[i] + " / " + d.total[i] + " 空闲", current && valid && d.idle[i] === 0 ? "warn" : "");
   });
   if (state.detail) plot(nowMs);
 });

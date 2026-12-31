@@ -1075,7 +1075,7 @@ test("充电站手机端兼容双端时钟偏差、慢快照同采样不续命�
     assert.equal(e.forecast.textContent,"");
   }
 
-  // 4. 切换详情 / 重连重建 iframe 或 900 秒后首次打开 stale 快照，已过期采样不得重新生效。
+  // 4. 切换详情 / 重连重建 iframe 或 900 秒后首次打开（含 ready/stale/refreshing 及双端 ±600s 偏差）均准确判断过期。
   {
     const startMs=Date.now(), startSec=Math.floor(startMs/1000);
     const d360=make(startSec,startSec-360);
@@ -1088,29 +1088,98 @@ test("充电站手机端兼容双端时钟偏差、慢快照同采样不续命�
     assert.equal(detail.elements.stations.children[0].children.at(-1).textContent,"已过期");
     assert.equal(detail.elements.forecast.textContent,"");
 
+    // 同步时钟下 ready 快照在 61 秒及 900 秒后重建 iframe，配合外壳 state.now 不得复活。
+    const readyRebuilt=card("charger-monitor");
+    readyRebuilt.send(d360,true,{status:"ready",online:true,updatedAt:startMs,now:Date.now()});
+    assert.equal(readyRebuilt.elements.stations.children[0].children.at(-1).textContent,"已过期");
+    assert.equal(readyRebuilt.elements.forecast.textContent,"");
+
     const d0=make(startSec,startSec);
     t.mock.timers.tick(839000);
-    const freshOpen=card("charger-monitor");
-    freshOpen.send(d0,true,{status:"stale",online:true,updatedAt:startMs});
-    assert.equal(freshOpen.elements.stations.children[0].children.at(-1).textContent,"已过期");
-    assert.equal(freshOpen.elements.forecast.textContent,"");
+    for(const status of ["ready","stale","refreshing"]){
+      const freshOpen=card("charger-monitor");
+      freshOpen.send(d0,true,{status,online:true,updatedAt:startMs,now:Date.now()});
+      assert.equal(freshOpen.elements.stations.children[0].children.at(-1).textContent,"已过期");
+      assert.equal(freshOpen.elements.forecast.textContent,"");
+    }
+
+    // 手机比电脑慢 600 秒：61 秒及 900 秒后重建 iframe（stale/refreshing/ready）须立即过期。
+    const fastHostStart=Date.now()+600000, fastHostSec=Math.floor(fastHostStart/1000);
+    const fast360=make(fastHostSec,fastHostSec-360);
+    for(const status of ["stale","refreshing","ready"]){
+      const skewBehind=card("charger-monitor");
+      skewBehind.send(fast360,true,{status,online:true,updatedAt:fastHostStart,now:fastHostStart+61000});
+      assert.equal(skewBehind.elements.stations.children[0].children.at(-1).textContent,"已过期");
+      assert.equal(skewBehind.elements.forecast.textContent,"");
+    }
+
+    // 手机比电脑快 600 秒：新采样仅过 1 秒进入 stale，配合 state.now 仍有效并在剩余 419 秒后过期。
+    const slowHostStart=Date.now()-600000, slowHostSec=Math.floor(slowHostStart/1000);
+    const slowFresh=make(slowHostSec,slowHostSec);
+    const skewAhead=card("charger-monitor");
+    skewAhead.send(slowFresh,true,{status:"stale",online:true,updatedAt:slowHostStart,now:slowHostStart+1000});
+    assert.equal(skewAhead.elements.stations.children[0].children.at(-1).textContent,"0 / 10 空闲");
+    assert.match(skewAhead.elements.forecast.textContent,/预计等候 5–10 分钟/);
+    t.mock.timers.tick(419001);
+    assert.equal(skewAhead.elements.stations.children[0].children.at(-1).textContent,"已过期");
+    assert.equal(skewAhead.elements.forecast.textContent,"");
   }
 
-  // 5. names 为 null 不抛错并清除旧预测；缺少 total 或 waitHigh 不显示 undefined。
+  // 5. names 为 null 不抛错、清除旧预测且禁止沿用旧选站提交排队；缺少 total 或 total:[null] 时清除预测且不显示 undefined。
   {
-    const {send,elements:e}=card("charger-monitor");
+    const {send,elements:e,sent}=card("charger-monitor");
     const nowSec=Math.floor(Date.now()/1000);
-    const d=make(nowSec,nowSec);
-    send(d,true,{status:"ready",online:true,updatedAt:Date.now()});
+    const d={...make(nowSec,nowSec),revision:"rev-1",armed:false};
+    send(d,true,{status:"ready",online:true,updatedAt:Date.now(),actions:["reserve"]});
     assert.match(e.forecast.textContent,/预计等候 5–10 分钟/);
-    assert.doesNotThrow(()=>send({...d,names:null},true,{status:"ready",online:true,updatedAt:Date.now()}));
+    assert.equal(e.reserve.disabled,false);
+    assert.doesNotThrow(()=>send({...d,names:null},true,{status:"ready",online:true,updatedAt:Date.now(),actions:["reserve"]}));
     assert.equal(e.forecast.textContent,"");
     assert.equal(e.bucket.textContent,"尚无连续采样");
-    const partial={...d};
-    delete partial.total;
-    delete partial.waitHigh;
-    send(partial,true,{status:"ready",online:true,updatedAt:Date.now()});
+    assert.equal(e.reserve.disabled,true);
+    e.reserve.onclick();
+    assert.deepEqual(sent,[]);
+
+    // 仅删除 total 或传入 total:[null] 而保留 waitLow/waitHigh 时，列表显示已过期且预测立即清空。
+    send(d,true,{status:"ready",online:true,updatedAt:Date.now(),actions:["reserve"]});
+    assert.match(e.forecast.textContent,/预计等候 5–10 分钟/);
+    const noTotal={...d};
+    delete noTotal.total;
+    send(noTotal,true,{status:"ready",online:true,updatedAt:Date.now()});
+    assert.equal(e.stations.children[0].children.at(-1).textContent,"已过期");
+    assert.equal(e.forecast.textContent,"");
+    send(d,true,{status:"ready",online:true,updatedAt:Date.now()});
+    assert.match(e.forecast.textContent,/预计等候 5–10 分钟/);
+    send({...d,total:[null]},true,{status:"ready",online:true,updatedAt:Date.now()});
+    assert.equal(e.stations.children[0].children.at(-1).textContent,"已过期");
+    assert.equal(e.forecast.textContent,"");
+    const noWaitHigh={...d};
+    delete noWaitHigh.waitHigh;
+    send(noWaitHigh,true,{status:"ready",online:true,updatedAt:Date.now()});
     assert.doesNotMatch(e.stations.children[0].children.at(-1).textContent,/undefined/);
+    assert.equal(e.forecast.textContent,"");
+  }
+
+  // 6. 同一 iframe 内历经 400+ 新站点采样后重发已过期采样 A，仍不得续命。
+  {
+    const {send,elements:e}=card("charger-monitor");
+    const startSec=Math.floor(Date.now()/1000);
+    const dA=make(startSec,startSec-360);
+    send(dA,true,{status:"ready",online:true,updatedAt:Date.now()});
+    assert.match(e.forecast.textContent,/预计等候 5–10 分钟/);
+    t.mock.timers.tick(61000);
+    assert.equal(e.stations.children[0].children.at(-1).textContent,"已过期");
+    assert.equal(e.forecast.textContent,"");
+    for(let round=0;round<4;round++){
+      const sec=Math.floor(Date.now()/1000)+round;
+      const items=Array.from({length:100},(_,idx)=>({
+        label:"站-"+round+"-"+idx,idle:0,total:10,ts:sec,
+        trend:[[[sec,0]]],forecast:{low:5,high:10,confidence:"中",days:8},
+      }));
+      send(projection("charger-monitor",{now:sec,items}),true,{status:"ready",online:true,updatedAt:sec*1000});
+    }
+    send(dA,true,{status:"ready",online:true,updatedAt:Date.now()});
+    assert.equal(e.stations.children[0].children.at(-1).textContent,"已过期");
     assert.equal(e.forecast.textContent,"");
   }
 });
