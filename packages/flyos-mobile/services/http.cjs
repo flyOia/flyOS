@@ -7,7 +7,7 @@ const media = {
   ".js": "text/javascript; charset=utf-8", ".png": "image/png",
   ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
 };
-const shellPolicy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
+const shellPolicy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; " +
   "frame-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 const framePolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' data:; " +
   "style-src 'unsafe-inline' data:; img-src data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'";

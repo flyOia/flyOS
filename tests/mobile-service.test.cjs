@@ -563,6 +563,7 @@ test("嵌套作业数据只向获授权的手机提供数量和截止时间摘�
 
 test("仅配对设备可读取共享插画，取消共享和撤权立即终止访问", async t => {
   const { bridge, request, pair } = await setup(t);
+  assert.match((await request("/")).headers["content-security-policy"], /img-src [^;]*\bblob:/);
   const { cookie, json } = await pair();
   assert.equal(json.cover, undefined);
   assert.throws(() => bridge.cover("file:///unknown"));
@@ -572,7 +573,10 @@ test("仅配对设备可读取共享插画，取消共享和撤权立即终止�
   const first = (await request("/api/state", null, cookie)).json.cover;
   assert.match(first, /^\/api\/cover\/.+\.webp$/);
   assert.equal((await request(first)).status, 401);
-  assert.equal((await request(first, null, cookie)).headers["content-type"], "image/webp");
+  const { headers } = await request(first, null, cookie);
+  assert.equal(headers["content-type"], "image/webp");
+  assert.match(headers["cache-control"], /no-store/);
+  assert.match(headers["content-security-policy"], /default-src 'none'/);
   bridge.cover(null);
   assert.equal((await request(first, null, cookie)).status, 404);
   bridge.cover(webp);

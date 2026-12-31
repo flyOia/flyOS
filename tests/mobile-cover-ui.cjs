@@ -164,7 +164,7 @@ app.whenReady().then(async()=>{
   await win.loadURL(address);
   const page=code=>win.webContents.executeJavaScript(code);
   const wait=condition=>until(()=>page(condition),condition);
-  await wait('!!window.stream&&document.querySelector("#cover").hasAttribute("src")&&document.querySelector("#cover").complete');
+  await wait('!!window.stream&&performance.getEntriesByType("resource").some(e=>e.name.includes("/api/cover/"))');
   const publish=()=>page("window.stream.dispatchEvent(new MessageEvent('state',{data:"+JSON.stringify(JSON.stringify(state))+"}))");
   await publish();
   assert.ok(await page('document.querySelector("#cover").hidden&&!document.querySelector("#landscape").hasAttribute("hidden")'));
@@ -190,7 +190,33 @@ app.whenReady().then(async()=>{
 
   const metrics=win.webContents.debugger;
   metrics.attach("1.3");
-  const gaps=[];
+  const gaps=[],clearances=[];
+  async function checkLayout(width,height,ratio,offline){
+    const r=await page(`(async()=>{
+      window.scrollTo(0,0);
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      const img=document.querySelector("#cover"),board=document.querySelector("#board").getBoundingClientRect();
+      const box=img.getBoundingClientRect(),gap=document.querySelector("#cards article").getBoundingClientRect().top-box.bottom;
+      const maxWidth=Math.min(img.naturalWidth,board.width,innerHeight*.46*img.naturalWidth/img.naturalHeight);
+      // Check all four markers on the rendered page as well as in the WebP.
+      const visible=[[.03,.03],[.97,.03],[.03,.97],[.97,.97]].every(([x,y])=>
+        document.elementFromPoint(box.left+x*box.width,box.top+y*box.height)===img);
+      const clearance=document.querySelector("nav").getBoundingClientRect().top-box.bottom;
+      const controls=[...document.querySelectorAll("nav a,#offline:not([hidden]) button")].every(el=>{
+        const rect=el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2));
+      });
+      return {visible,clearance,controls,offline:!document.querySelector("#offline").hidden,
+        w:innerWidth,h:innerHeight,ratio:box.width/box.height,center:Math.abs(box.left+box.right-board.left-board.right),
+        gap,fit:getComputedStyle(img).objectFit,width:box.width,maxWidth,overflow:document.documentElement.scrollWidth-innerWidth};
+    })()`);
+    assert.deepEqual([r.w,r.h,r.offline],[width,height,offline]);
+    assert.ok(Math.abs(r.ratio-ratio)<.01&&r.center<1,JSON.stringify(r));
+    assert.ok(offline?r.width<=r.maxWidth+1:Math.abs(r.width-r.maxWidth)<1,JSON.stringify(r));
+    assert.ok(r.fit==="contain"&&r.gap>=10&&r.gap<=20&&r.overflow<=1,JSON.stringify(r));
+    assert.ok(r.visible&&r.controls&&r.clearance>=6,JSON.stringify(r));
+    return r;
+  }
   try{
     for(const {ratio,bytes} of covers){
       if(image!==bytes){
@@ -220,24 +246,20 @@ app.whenReady().then(async()=>{
       for(const [w,h] of [[320,568],[360,780],[390,844],[430,932],[480,800],[768,1024]]){
         for(const [width,height] of [[w,h],[h,w]]){
           await metrics.sendCommand("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:2,mobile:true});
-          const r=await win.webContents.executeJavaScript(`(async()=>{
-            window.scrollTo(0,0);
-            await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
-            const img=document.querySelector("#cover"),board=document.querySelector("#board").getBoundingClientRect();
-            const box=img.getBoundingClientRect(),gap=document.querySelector("#cards article").getBoundingClientRect().top-box.bottom;
-            const maxWidth=Math.min(img.naturalWidth,board.width,innerHeight*.46*img.naturalWidth/img.naturalHeight);
-            // Check all four markers on the rendered page as well as in the WebP.
-            const visible=[[.03,.03],[.97,.03],[.03,.97],[.97,.97]].every(([x,y])=>
-              document.elementFromPoint(box.left+x*box.width,box.top+y*box.height)===img);
-            const clearance=document.querySelector("nav").getBoundingClientRect().top-box.bottom;
-            return {visible,clearance,w:innerWidth,h:innerHeight,ratio:box.width/box.height,center:Math.abs(box.left+box.right-board.left-board.right),
-              gap,fit:getComputedStyle(img).objectFit,width:box.width,maxWidth,overflow:document.documentElement.scrollWidth-innerWidth};
-          })()`);
-          assert.deepEqual([r.w,r.h],[width,height]);
-          assert.ok(Math.abs(r.ratio-ratio)<.01&&Math.abs(r.width-r.maxWidth)<1&&r.center<1,JSON.stringify(r));
-          assert.ok(r.fit==="contain"&&r.gap>=10&&r.gap<=20&&r.overflow<=1,JSON.stringify(r));
-          assert.ok(r.visible&&r.clearance>=6,JSON.stringify(r));
-          gaps.push(r.gap);
+          const check=offline=>checkLayout(width,height,ratio,offline);
+          gaps.push((await check(false)).gap);
+          if(height<=500){
+            const count=calls.length;
+            await page("window.previous=window.stream;window.dispatchEvent(new Event('offline'))");
+            clearances.push((await check(true)).clearance);
+            await page("window.dispatchEvent(new Event('online'))");
+            await wait("window.stream!==window.previous");
+            // The banner stays until the new stream delivers its first state.
+            clearances.push((await check(true)).clearance);
+            await publish();
+            clearances.push((await check(false)).clearance);
+            assert.equal(calls.length,count);
+          }
         }
       }
     }
@@ -246,6 +268,7 @@ app.whenReady().then(async()=>{
     metrics.detach();
   }
   console.log("Mobile cover orientation checks passed",gaps.length,"card gap",Math.min(...gaps),Math.max(...gaps));
+  console.log("Offline, reconnecting and online checks passed",clearances.length,"minimum clearance",Math.min(...clearances));
   await page("location.hash='device'");
   await wait('document.querySelector("#cover").hidden&&document.querySelector("#landscape").hasAttribute("hidden")');
   await page("location.hash='home'");

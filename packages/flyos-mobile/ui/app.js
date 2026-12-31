@@ -1,6 +1,8 @@
 "use strict";
 
 const offlineHint = "连接已中断，请在电脑上核对是否执行。不会自动重试。";
+const expiredHint = "登录已失效，请重新配对。";
+const denied = status => status === 401 || status === 403;
 const actionLabels = { setStage: "提交明日方舟任务", reserve: "更改空位排队", launch: "启动 MAA 或 MuMu 12" };
 const outcomes = { queued:"已提交到电脑队列，请在历史中核对结果", applied:"电脑已更新排队状态",
   launch:"已发送启动请求，请在电脑上核对" };
@@ -56,6 +58,8 @@ async function api(endpoint, body) {
       body: JSON.stringify(body),
     }),
   });
+  if (endpoint === "state" && denied(response.status))
+    throw Object.assign(Error(expiredHint), { status: response.status });
   const result = await response.json().catch(() => null);
   if (!response.ok || result?.ok === false) {
     const error = new Error(result?.error || (endpoint === "action" ? offlineHint : "请求失败，请稍后再试"));
@@ -97,6 +101,11 @@ function createClient(view, request = api, listen = () => new EventSource("/api/
     delay = Math.min(20_000, delay * 2);
   }
 
+  function stateFailed(error) {
+    if (denied(error.status)) end(expiredHint);
+    else offline();
+  }
+
   async function connect(pair) {
     const wasOnline = online;
     reset();
@@ -126,7 +135,7 @@ function createClient(view, request = api, listen = () => new EventSource("/api/
           if (revision !== next.device?.revision) {
             revision = next.device?.revision;
             // Renew the browser credential after a desktop extension, without replaying any action.
-            void request("state").catch(() => { if (generation === current) offline(); });
+            void request("state").catch(error => { if (generation === current) stateFailed(error); });
           }
         } catch {
           offline();
@@ -151,8 +160,7 @@ function createClient(view, request = api, listen = () => new EventSource("/api/
     } catch (error) {
       if (generation !== current) return;
       if (pair && error.status) end(error.message + "。");
-      else if (error.status === 401) end("登录已失效，请重新配对。");
-      else offline();
+      else stateFailed(error);
     }
   }
 
@@ -171,7 +179,7 @@ function createClient(view, request = api, listen = () => new EventSource("/api/
       return result;
     } catch (error) {
       if (generation !== current) throw Error(offlineHint);
-      if (error.status === 401) end("登录已失效，请重新配对。");
+      if (error.status === 401) end(expiredHint);
       if (error.status) throw error;
       offline();
       throw Error(offlineHint);
@@ -220,37 +228,88 @@ function sampleLabel(plugin) {
 // A reconnect can precede the image error. Coalesce reconnects into one
 // retry for this request only, and ignore callbacks once it is superseded.
 const pendingCovers = new WeakMap();
+const shownCovers = new WeakMap();
 
-function loadCover(cover, landscape, artwork) {
-  const request = { retry: false };
-  pendingCovers.set(cover, request);
-  cover.hidden = true;
-  function finish(loaded) {
-    if (pendingCovers.get(cover) !== request) return;
-    pendingCovers.delete(cover);
-    if (!loaded && request.retry) return loadCover(cover, landscape, artwork);
-    cover.hidden = !loaded;
-    landscape.toggleAttribute("hidden", loaded);
-  }
-  cover.onload = () => finish(true);
-  cover.onerror = () => finish(false);
-  cover.src = artwork;
+function revokeShownCover(cover) {
+  const src = shownCovers.get(cover);
+  if (!src) return;
+  shownCovers.delete(cover);
+  URL.revokeObjectURL(src);
 }
 
-function renderCover(cover, landscape, tab, shared, connected = false) {
+function clearPendingCover(cover) {
+  const request = pendingCovers.get(cover);
+  if (!request) return;
+  pendingCovers.delete(cover);
+  clearTimeout(request.timer);
+  request.controller.abort();
+  if (request.src) {
+    URL.revokeObjectURL(request.src);
+    request.src = null;
+  }
+}
+
+async function loadCover(cover, landscape, artwork, end) {
+  const request = { retry: false, controller: new AbortController() };
+  pendingCovers.set(cover, request);
+  request.timer = setTimeout(() => request.controller.abort(), 20_000);
+  request.timer?.unref?.();
+  let loaded = false;
+  let loadedSrc = null;
+  try {
+    // An <img> error alone cannot distinguish a refusal from a temporary outage.
+    const response = await fetch(artwork, {
+      credentials: "same-origin", referrerPolicy: "no-referrer", cache: "no-store",
+      redirect: "error", signal: request.controller.signal,
+    });
+    if (pendingCovers.get(cover) !== request) return;
+    if (denied(response.status)) {
+      clearPendingCover(cover);
+      return end?.(expiredHint);
+    }
+    if (response.ok) {
+      const blob = await response.blob();
+      if (pendingCovers.get(cover) !== request) return;
+      request.src = URL.createObjectURL(blob);
+      cover.src = request.src;
+      await cover.decode();
+      if (pendingCovers.get(cover) !== request) return;
+      loaded = true;
+      loadedSrc = request.src;
+      request.src = null;
+    }
+  } catch {
+    // Network and decode failures use the same single reconnect opportunity.
+  }
+  if (pendingCovers.get(cover) !== request) return;
+  clearPendingCover(cover);
+  if (!loaded) cover.removeAttribute("src");
+  if (!loaded && request.retry) return loadCover(cover, landscape, artwork, end);
+  if (loaded) {
+    revokeShownCover(cover);
+    shownCovers.set(cover, loadedSrc);
+  }
+  cover.hidden = !loaded;
+  landscape.toggleAttribute("hidden", loaded);
+}
+
+function renderCover(cover, landscape, tab, shared, connected = false, end) {
   const artwork = tab === "home" && typeof shared === "string" &&
     /^\/api\/cover\/[a-f0-9-]{36}\.webp$/.test(shared) && shared;
-  if (!artwork) {
-    pendingCovers.delete(cover);
-    cover.onload = cover.onerror = null;
+  // The image src is a short-lived blob URL. Compare the shared version instead.
+  if (!artwork || cover.dataset.artwork !== artwork) {
+    clearPendingCover(cover);
+    revokeShownCover(cover);
     cover.hidden = true;
     cover.removeAttribute("src");
-  } else if (cover.getAttribute("src") !== artwork ||
-             (connected && cover.complete && !cover.naturalWidth)) {
-    loadCover(cover, landscape, artwork);
-  } else if (connected && !cover.complete) {
+    if (artwork) {
+      cover.dataset.artwork = artwork;
+      loadCover(cover, landscape, artwork, end);
+    } else delete cover.dataset.artwork;
+  } else if (connected) {
     const pending = pendingCovers.get(cover);
     if (pending) pending.retry = true;
+    else if (cover.hidden) loadCover(cover, landscape, artwork, end);
   }
   landscape.toggleAttribute("hidden", tab !== "home" || !cover.hidden);
 }
@@ -474,7 +533,7 @@ function mount() {
     }
     $("back").hidden = !detail;
     if (!detail) $("back").href = "#" + tab;
-    renderCover(cover, $("landscape"), tab, state.cover, connected);
+    renderCover(cover, $("landscape"), tab, state.cover, connected, client.end);
     $("unavailable").hidden = !state.unavailable || !!detail;
     $("unavailable").textContent = state.unavailable
       ? state.unavailable + " 个已授权插件暂停共享。请在电脑上检查插件状态和设备权限。" : "";

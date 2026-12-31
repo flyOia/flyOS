@@ -87,6 +87,8 @@ header { min-height: 36px }
   padding: 2px 4px 2px 14px;
 }
 #offline button { flex: none; background: transparent; font-weight: 600 }
+/* 14px top margin, 4px padding and a 46px retry button. */
+#offline:not([hidden]) ~ main { --cover-banner: 64px }
 .heading { margin: 28px 0 22px }
 #subtitle { color: var(--muted); font-size: 14px; margin-bottom: 4px }
 #landscape { flex: none; width: min(42%, 152px); height:auto; aspect-ratio:152/74 }
@@ -94,7 +96,8 @@ header { min-height: 36px }
   /* Leave room for the heading, fixed bottom bar and a 10px gap. */
   --cover-header: 164px;
   display: block; width: auto; max-width: 100%; height: auto; max-height: 46vh;
-  max-height: clamp(72px, 100svh - var(--cover-header) - 80px - env(safe-area-inset-top) - env(safe-area-inset-bottom), 46svh);
+  max-height: clamp(0px, 100svh - var(--cover-header) - var(--cover-banner, 0px)
+                    - 80px - env(safe-area-inset-top) - env(safe-area-inset-bottom), 46svh);
   object-fit: contain; margin: 0 auto clamp(12px, 4vw, 19px);
   border-radius: min(6%, 4vw, 21px);
 }
@@ -106,6 +109,14 @@ header { min-height: 36px }
   .heading:has(+ #cover:not([hidden])) #title { font-size:24px; order:-1 }
   .heading:has(+ #cover:not([hidden])) #subtitle { margin:0 }
   #cover { --cover-header: 92px }
+}
+@media (min-width: 540px) and (max-height: 360px) {
+  /* On very short screens share a row: the 50px banner replaces 36px of header space. */
+  body:has(#offline:not([hidden])):has(#cover:not([hidden])) {
+    display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 8px;
+  }
+  body:has(#cover:not([hidden])) #offline { margin-top: 0 }
+  #offline:not([hidden]) ~ main { grid-column: 1 / -1; --cover-banner: 14px }
 }
 #unavailable { margin:0 0 14px; padding:10px 13px; background:#fff0e0; color:var(--rust); font-size:14px; border-radius:13px }
 #back { display: inline-flex; align-items: center; font-size: 15px; color: var(--green); min-height: 44px; margin-top: 12px }

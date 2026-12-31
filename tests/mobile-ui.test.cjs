@@ -208,130 +208,280 @@ test("send credentials only to the same origin and require a matching action rec
   await assert.rejects(api("action", payload), /未确认成功/);
 });
 
-function coverView(t){
-  const {renderCover}=require("../packages/flyos-mobile/ui/app.js");
-  const requests=[],streams=[];
-  const a="/api/cover/11111111-1111-1111-1111-111111111111.webp";
-  const b=a.replaceAll("1","2");
-  let url=null;
-  const image={
-    hidden:true,complete:true,naturalWidth:0,
-    getAttribute:()=>url,
-    removeAttribute(){url=null;this.complete=true;this.naturalWidth=0},
-    set src(value){requests.push(value);url=value;this.complete=false;this.naturalWidth=0},
-    finish(ok){this.complete=true;this.naturalWidth=ok?640:0;this[ok?"onload":"onerror"]?.()}
+const settled = () => new Promise(resolve => setImmediate(resolve));
+
+function coverView(t) {
+  const { renderCover } = require("../packages/flyos-mobile/ui/app.js");
+  const a = "/api/cover/11111111-1111-1111-1111-111111111111.webp";
+  const b = a.replaceAll("1", "2");
+  const requests = [], responses = [], streams = [], reasons = [], reads = [], posts = [];
+  const snapshot = { cover: a, device: { revision: 1 }, plugins: [] };
+  let stateStatus = 200;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url === "/api/state") {
+      reads.push(stateStatus);
+      return stateStatus === 200 ? Response.json(snapshot) : new Response(null, { status: stateStatus });
+    }
+    if (url === "/api/action" || url === "/api/refresh") {
+      posts.push(url);
+      return Response.json({ error: "未授权此操作" }, { status: 403 });
+    }
+    requests.push(url);
+    const response = Promise.withResolvers();
+    responses.push({ ...response, options });
+    // Even cancelled fetches may settle later in this mock.
+    return response.promise;
+  });
+  const created = t.mock.method(URL, "createObjectURL");
+  const revoked = t.mock.method(URL, "revokeObjectURL");
+  const image = {
+    hidden: true, dataset: {}, src: null,
+    removeAttribute(name) { assert.equal(name, "src"); this.src = null; },
+    decode() { this.decoding = Promise.withResolvers(); return this.decoding.promise; },
   };
-  const fallback={hidden:false,toggleAttribute(key,hidden){assert.equal(key,"hidden");this.hidden=hidden}};
-  let snapshot={cover:a};
-  const client=createClient({
-    render(next,{connected}={}){renderCover(image,fallback,"home",next.cover,connected)},
-    status(){},signedOut(){renderCover(image,fallback,"out")}
-  },async endpoint=>{assert.equal(endpoint,"state");return snapshot},()=>{
-    const stream=new EventEmitter();
-    stream.addEventListener=stream.on;
-    stream.close=()=>{};
+  const fallback = { hidden: false, toggleAttribute(key, hidden) { assert.equal(key, "hidden"); this.hidden = hidden; } };
+  const client = createClient({
+    render(next, { connected } = {}) { renderCover(image, fallback, "home", next.cover, connected, client.end); },
+    status() {},
+    signedOut(reason) { reasons.push(reason); renderCover(image, fallback, "out"); },
+  }, api, () => {
+    const stream = new EventEmitter();
+    stream.addEventListener = stream.on;
+    stream.close = () => { stream.closed = true; };
     streams.push(stream);
     return stream;
   });
-  t.after(()=>client.end());
-  return {a,b,client,image,fallback,requests,
-    update(cover){snapshot={cover};streams.at(-1).emit("state",{data:JSON.stringify(snapshot)})},
-    revoke:()=>streams.at(-1).emit("revoked"),
-    navigate:tab=>renderCover(image,fallback,tab,snapshot.cover)};
-}
-test("手机头图首次失败后重连补载同一版本，连续状态推送和已加载图片不重复取图",async t=>{
-  const {client,a,image,fallback,requests,update}=coverView(t);
-  await client.connect();
-  update(a);
-  image.finish(false);
-  assert.ok(image.hidden&&!fallback.hidden);
-  for(let n=0;n<10;n++)update(a);
-  assert.deepEqual(requests,[a]);
-  client.offline();await client.resume();
-  assert.deepEqual(requests,[a,a]);
-  update(a);image.finish(true);
-  assert.ok(!image.hidden&&fallback.hidden);
-  await client.resume();update(a);
-  assert.deepEqual(requests,[a,a]);
-});
-test("手机头图重连快照先到，原请求随后失败才补载，迟到回调不影响补载",async t=>{
-  const {client,a,image,fallback,requests,update}=coverView(t);
-  await client.connect();
-  const {onload,onerror}=image;
-  client.offline();await client.resume();
-  update(a);
-  assert.deepEqual(requests,[a]);
-  image.finish(false);
-  assert.deepEqual(requests,[a,a]);
-  onerror();onload();
-  assert.ok(image.hidden&&!fallback.hidden);
-  image.finish(true);
-  assert.ok(!image.hidden&&fallback.hidden);
-  assert.deepEqual(requests,[a,a]);
-});
-test("手机头图加载期间多次重连只补载一次，再失败须等下一次重连",async t=>{
-  const {client,a,image,fallback,requests,update}=coverView(t);
-  await client.connect();
-  await client.resume();await client.resume();
-  assert.deepEqual(requests,[a]);
-  image.finish(false);
-  assert.deepEqual(requests,[a,a]);
-  image.finish(false);
-  for(let n=0;n<10;n++)update(a);
-  assert.ok(image.hidden&&!fallback.hidden);
-  assert.deepEqual(requests,[a,a]);
-  await client.resume();
-  assert.deepEqual(requests,[a,a,a]);
-});
-test("手机头图跨重连加载成功时沿用原请求",async t=>{
-  const {client,a,image,fallback,requests,update}=coverView(t);
-  await client.connect();
-  await client.resume();
-  const lateError=image.onerror;
-  image.finish(true);
-  lateError();update(a);
-  await client.resume();
-  assert.ok(!image.hidden&&fallback.hidden);
-  assert.deepEqual(requests,[a]);
-});
-test("等待补载时换图、离开首页、关闭共享或撤权，旧回调不能重试或恢复头图",async t=>{
-  const {client,a,b,image,fallback,requests,update,navigate,revoke}=coverView(t);
-  await client.connect();
-  async function invalidate(change,src,hideFallback){
-    await client.resume();
-    const {onload,onerror}=image;
-    change();
-    onerror();onload();
-    assert.equal(image.getAttribute("src"),src);
-    assert.ok(image.hidden);
-    assert.equal(fallback.hidden,hideFallback);
+  t.after(() => {
+    client.end();
+    assert.deepEqual(revoked.mock.calls.map(call => call.arguments[0]), created.mock.calls.map(call => call.result));
+  });
+  async function respond(status) {
+    const response = responses.shift();
+    if (status === "network") response.reject(Error("网络中断"));
+    else response.resolve(new Response(null, { status }));
+    await settled();
   }
-  await invalidate(()=>update(b),b,false);
-  await invalidate(()=>navigate("device"),null,true);
-  navigate("home");
-  await invalidate(()=>update(null),null,false);
-  update(a);
-  await invalidate(revoke,null,true);
-  assert.deepEqual(requests,[a,b,b,a]);
-});
-test("手机头图换版、离开首页和撤权后，旧图片回调不能恢复显示",async t=>{
-  const {a,b,client,image,fallback,requests,update,navigate}=coverView(t);
+  async function load() {
+    await respond(200);
+    assert.match(image.src, /^blob:/);
+    image.decoding.resolve();
+    await settled();
+  }
+  return { a, b, client, image, fallback, requests, responses, streams, reasons, reads, posts, respond, load,
+    stateStatus(status) { stateStatus = status; },
+    update(cover, revision = 1) {
+      snapshot.cover = cover;
+      snapshot.device.revision = revision;
+      streams.at(-1).emit("state", { data: JSON.stringify(snapshot) });
+    },
+    revoke: () => streams.at(-1).emit("revoked"),
+    navigate: tab => renderCover(image, fallback, tab, snapshot.cover, false, client.end),
+  };
+}
+
+test("手机头图首次失败后重连补载同一版本，连续状态推送和已加载图片不重复取图", async t => {
+  const { client, a, image, fallback, requests, update, respond, load } = coverView(t);
   await client.connect();
-  const old=image.onload;
-  update(b);image.finish(false);old();
-  assert.ok(image.hidden&&!fallback.hidden);
-  await client.resume();image.finish(true);
-  const completed=image.onload;
-  navigate("device");completed();
-  assert.ok(image.hidden&&fallback.hidden);
-  navigate("home");image.finish(true);
-  update(null);completed();
-  assert.ok(image.hidden&&!fallback.hidden);
-  update("https://example.invalid/private.webp");
-  assert.deepEqual(requests,[a,b,b,b]);
   update(a);
-  const pending=image.onload;
-  client.end();pending();
-  assert.equal(image.getAttribute("src"),null);
+  await respond(503);
+  assert.ok(image.hidden && !fallback.hidden);
+  for (let n = 0; n < 10; n++) update(a);
+  assert.deepEqual(requests, [a]);
+  client.offline();
+  await client.resume();
+  assert.deepEqual(requests, [a, a]);
+  update(a);
+  await load();
+  assert.ok(!image.hidden && fallback.hidden);
+  await client.resume();
+  update(a);
+  assert.deepEqual(requests, [a, a]);
+});
+
+test("手机头图重连快照先到，原请求随后解码失败才补载", async t => {
+  const { client, a, image, fallback, requests, update, respond, load } = coverView(t);
+  await client.connect();
+  await respond(200);
+  const original = image.decoding;
+  client.offline();
+  await client.resume();
+  update(a);
+  assert.deepEqual(requests, [a]);
+  original.reject(Error("解码失败"));
+  await settled();
+  assert.deepEqual(requests, [a, a]);
+  assert.ok(image.hidden && !fallback.hidden);
+  await load();
+  assert.ok(!image.hidden && fallback.hidden);
+  assert.deepEqual(requests, [a, a]);
+});
+
+test("手机头图加载期间多次重连只补载一次，再失败须等下一次重连", async t => {
+  const { client, a, image, fallback, requests, update, respond } = coverView(t);
+  await client.connect();
+  await client.resume();
+  await client.resume();
+  assert.deepEqual(requests, [a]);
+  await respond(503);
+  assert.deepEqual(requests, [a, a]);
+  await respond("network");
+  for (let n = 0; n < 10; n++) update(a);
+  assert.ok(image.hidden && !fallback.hidden);
+  assert.deepEqual(requests, [a, a]);
+  await client.resume();
+  assert.deepEqual(requests, [a, a, a]);
+});
+
+test("手机头图跨重连加载成功时沿用原请求", async t => {
+  const { client, a, image, fallback, requests, update, load } = coverView(t);
+  await client.connect();
+  await client.resume();
+  await load();
+  update(a);
+  await client.resume();
+  assert.ok(!image.hidden && fallback.hidden);
+  assert.deepEqual(requests, [a]);
+});
+
+test("等待补载时换图、离开首页、关闭共享或撤权，旧解码不能重试或恢复头图", async t => {
+  const { client, a, b, image, fallback, requests, update, navigate, revoke, respond } = coverView(t);
+  await client.connect();
+  async function invalidate(change, artwork, hideFallback) {
+    await respond(200);
+    await client.resume();
+    const old = image.decoding;
+    change();
+    old.reject(Error("旧图解码失败"));
+    await settled();
+    assert.equal(image.dataset.artwork, artwork);
+    assert.equal(image.src, null);
+    assert.ok(image.hidden);
+    assert.equal(fallback.hidden, hideFallback);
+  }
+  await invalidate(() => update(b), b, false);
+  await invalidate(() => navigate("device"), undefined, true);
+  navigate("home");
+  await invalidate(() => update(null), undefined, false);
+  update(a);
+  await invalidate(revoke, undefined, true);
+  assert.deepEqual(requests, [a, b, b, a]);
+});
+
+test("手机头图换版、离开首页和撤权后，旧图片回调不能恢复显示", async t => {
+  const { a, b, client, image, fallback, requests, update, navigate, respond, load } = coverView(t);
+  await client.connect();
+  await respond(200);
+  const old = image.decoding;
+  update(b);
+  await respond(503);
+  old.resolve();
+  await settled();
+  assert.ok(image.hidden && !fallback.hidden);
+  await client.resume();
+  await load();
+  navigate("device");
+  assert.ok(image.hidden && fallback.hidden);
+  navigate("home");
+  await load();
+  update(null);
+  assert.ok(image.hidden && !fallback.hidden);
+  update("https://example.invalid/private.webp");
+  assert.deepEqual(requests, [a, b, b, b]);
+  update(a);
+  await respond(200);
+  client.end();
+  image.decoding.resolve();
+  await settled();
+  assert.equal(image.src, null);
   assert.ok(image.hidden);
+});
+
+for (const mode of ["续期", "重连", "原图"]) {
+  for (const status of [401, 403]) {
+    test("手机头图已登记补载，" + mode + "返回 " + status + " 立即退出且不再取图", async t => {
+      const { client, a, image, fallback, requests, responses, streams, reads, reasons, stateStatus, update, respond } = coverView(t);
+      await client.connect();
+      update(a);
+      client.offline();
+      await client.resume();
+      update(a);
+      const stream = streams.at(-1);
+      const { signal, credentials, redirect, cache } = responses[0].options;
+      assert.deepEqual([credentials, redirect, cache], ["same-origin", "error", "no-store"]);
+      if (mode === "原图") await respond(status);
+      else {
+        stateStatus(status);
+        if (mode === "续期") update(a, 2);
+        else { client.offline(); await client.resume(); }
+        await settled();
+        assert.equal(signal.aborted, true);
+        await respond(503);
+      }
+      assert.equal(client.online, false);
+      assert.equal(stream.closed, true);
+      assert.equal(reasons.length, 1);
+      assert.match(reasons[0], /登录已失效/);
+      update(a);
+      await client.resume();
+      assert.deepEqual(reads, mode === "原图" ? [200, 200] : [200, 200, status]);
+      assert.deepEqual(requests, [a]);
+      assert.equal(image.src, null);
+      assert.ok(image.hidden && fallback.hidden);
+    });
+  }
+}
+
+test("手机状态续期被拒绝时立即隐藏已显示的头图", async t => {
+  const { client, a, image, update, stateStatus, load } = coverView(t);
+  await client.connect();
+  await load();
+  assert.equal(image.hidden, false);
+  stateStatus(403);
+  update(a, 2);
+  await settled();
+  assert.equal(image.src, null);
+  assert.ok(image.hidden && !client.online);
+});
+
+test("手机状态续期暂时失败仍允许重连，已显示的头图不重载", async t => {
+  const { client, a, image, requests, update, stateStatus, reasons, load } = coverView(t);
+  await client.connect();
+  await load();
+  stateStatus(503);
+  update(a, 2);
+  await settled();
+  assert.ok(!client.online && !image.hidden);
+  stateStatus(200);
+  await client.resume();
+  update(a, 2);
+  assert.ok(client.online && !image.hidden);
+  assert.deepEqual(reasons, []);
+  assert.deepEqual(requests, [a]);
+});
+
+test("旧图迟到的授权拒绝不能关闭新会话或清掉新图", async t => {
+  const { client, a, image, requests, update, respond, load } = coverView(t);
+  await client.connect();
+  client.end();
+  await client.connect();
+  update(a);
+  await respond(401);
+  await load();
+  assert.ok(client.online && !image.hidden);
+  assert.deepEqual(requests, [a, a]);
+});
+
+test("手机单项操作和刷新被拒绝时保留登录态与头图，不重发业务请求", async t => {
+  const { client, a, image, requests, reasons, reads, posts, update, load } = coverView(t);
+  await client.connect();
+  update(a);
+  await load();
+  for (const endpoint of ["action", "refresh"]) {
+    await assert.rejects(client.post(endpoint, { id: "demo" }), { status: 403, message: "未授权此操作" });
+    assert.ok(client.online && !image.hidden);
+  }
+  assert.deepEqual(reasons, []);
+  assert.deepEqual(requests, [a]);
+  assert.deepEqual(reads, [200]);
+  assert.deepEqual(posts, ["/api/action", "/api/refresh"]);
 });
