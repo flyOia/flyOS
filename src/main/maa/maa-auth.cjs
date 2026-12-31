@@ -116,22 +116,28 @@ function unchanged(plugin,event,onReadFailure){
    // The first frame or daily report is necessarily absent at approval.
    // Always re-scan unknown configuration files and deleted paths.
    if(type==="config"&&!Object.hasOwn(plugin.parts,k))return false;
-   const segments=k.split('/');
-   let f=plugin.dir;
-   for(const [index,segment] of segments.entries()){
+   let f=plugin.dir,relative="",st;
+   for(const segment of k.split('/')){
      if(!segment||segment==='.'||segment==='..')return false;
      f=path.join(f,segment);
-     if(index<segments.length-1&&fs.lstatSync(f).isSymbolicLink())return false;
+     relative=relative?relative+"/"+segment:segment;
+     st=policy.metadata(f,relative);
+     if(st.isSymbolicLink())return false;
    }
-   const st=policy.metadata(f,k);
    if(!st.isFile()||st.nlink!==1n)return false;
    const sig=policy.validate(f,k,type,st);
    return sig?sig.toString('hex')===plugin.parts[k]:true;
  }catch(error){
-   // Watch events may refer to an already rotated file. Let the package
-   // scan resolve those races, but never discard a permanent read failure.
-   if(error instanceof policy.ScanError && error.code!=="ENOENT" &&
-      !error.retryable && !policy.isConfigPending(error))onReadFailure?.(error);
+   // A failed final stat cannot undo a protected edit already read. Report
+   // only this file, without claiming that the rest of the package was seen.
+   const projection=error.projection?.toString("hex");
+   if(projection && projection!==plugin.parts[error.relative]){
+     error.parts={[error.relative]:projection};
+     error.incompleteListing=true;
+     onReadFailure?.(error);
+   }else if(error instanceof policy.ScanError && !error.transient){
+     onReadFailure?.(error);
+   }
    return false;
  }
 }

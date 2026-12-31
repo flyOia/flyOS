@@ -289,6 +289,38 @@ for(const [next,operation,code] of [
   });
 }
 
+test("空闲截图持续占用到定时轮开始，沿用首次时限并保留忙碌记录",async t=>{
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const h=host(t),file=write(h.live,frame,png),read=fs.readFileSync;
+  const lock=t.mock.method(fs,"readFileSync",(name,...args)=>{
+    if(name===file)throw Object.assign(Error("private-message"),{code:"EBUSY"});
+    return read(name,...args);
+  });
+  const generation=h.run("maaGeneration"),queue=h.run("maaQueue");
+  assert.equal(h.run("recheckMaa()"),false);
+  const start=h.run("maaWriteStarted.at");
+  assert.equal(h.run("maaAudit.history().length"),0);
+  t.mock.timers.tick(500);
+  const {id}=await h.ctx.runMaa("定时");
+  assert.match(queue.snapshot().current.step,/等待 MAA/);
+  assert.equal(h.calls.length,0);
+  assert.equal(h.run("maaWriteStarted.at"),start);
+  assert.ok(h.run("maaWriteStarted.busy && maaWriteStarted.scan"));
+  assert.equal(h.run("recheckMaa()"),false);
+  lock.mock.restore();
+  assert.ok(h.run("recheckMaa()"));
+  await queue.stop("drain");
+  assert.equal(h.run("maaGeneration"),generation);
+  assert.equal(h.calls.length,1);
+  assert.equal(queue.snapshot().history[0].id,id);
+  const entries=require("../src/main/maa/maa-auth.cjs").audit(h.layout.system).history();
+  assert.equal(entries.length,1);
+  assert.equal(entries[0].busy,true);
+  assert.equal(entries[0].at,start);
+  assert.equal(entries[0].diff[0].file,frame);
+  assert.match(entries[0].reason,/readFile.*EBUSY.*保留原授权代次/);
+});
+
 // Inject the original metadata fault at the real scheduler/queue boundary.
 for(const mode of ["normal","readFileSync","lstatSync","script","revoke"]){
   test("到点时截图属性或内容暂不可读，按原授权核对实际执行次数 · "+mode,async t=>{
