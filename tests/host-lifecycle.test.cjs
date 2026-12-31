@@ -247,6 +247,48 @@ for(const mode of ["host","verified"]){
 const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64");
 const frame="app/debug/oper/2026.12.23-12.12.16.357_raw.png";
 
+for(const [next,operation,code] of [
+  ["app/session","readdir","EPERM"],["app/config/gui.new.json","readFile","EACCES"],[],
+]){
+  test("空闲截图短暂占用不掩盖后续读取故障 · "+(next||"仅截图"),t=>{
+    t.mock.timers.enable({apis:["Date"],now:Date.now()});
+    const h=host(t,{prepare:({live})=>{
+      write(live,"app/config/gui.new.json",{Current:"Default",Gui:{},Configurations:{Default:{TaskQueue:[]}}});
+      fs.mkdirSync(path.join(live,"app","session"),{recursive:true});
+    }});
+    function blocked(file,op,code){
+      const method=op+"Sync",read=fs[method];
+      const lock=t.mock.method(fs,method,(name,...args)=>{
+        if(name===file)throw Object.assign(Error("private-message"),{code});
+        return read(name,...args);
+      });
+      assert.equal(h.run("recheckMaa()"),false);
+      lock.mock.restore();
+      assert.ok(h.run("registry.maa.runtimePending && !enabled(registry.maa)"));
+    }
+    const generation=h.run("maaGeneration");
+    blocked(write(h.live,frame,png),"readFile","EBUSY");
+    assert.match(h.run("registry.maa.problem"),/readFile.*EBUSY/);
+    assert.equal(h.run("maaAudit.history().length"),0);
+    const start=h.run("maaWriteStarted.at");
+    if(next){
+      t.mock.timers.tick(500);
+      blocked(path.join(h.live,next),operation,code);
+      assert.equal(h.run("maaWriteStarted.at"),start);
+    }
+    assert.ok(h.run("recheckMaa()"));
+    assert.equal(h.run("maaGeneration"),generation);
+    assert.equal(h.calls.length,0);
+    const entries=require("../src/main/maa/maa-auth.cjs").audit(h.layout.system).history();
+    if(!next)return assert.equal(entries.length,0);
+    assert.equal(entries.length,1);
+    assert.equal(entries[0].busy,false);
+    assert.equal(entries[0].diff[0].file,next);
+    assert.match(entries[0].reason,new RegExp(operation+".*"+code+".*保留原授权代次"));
+    assert.doesNotMatch(entries[0].reason,/private-|EBUSY/);
+  });
+}
+
 // Inject the original metadata fault at the real scheduler/queue boundary.
 for(const mode of ["normal","readFileSync","lstatSync","script","revoke"]){
   test("到点时截图属性或内容暂不可读，按原授权核对实际执行次数 · "+mode,async t=>{

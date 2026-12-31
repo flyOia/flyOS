@@ -135,7 +135,8 @@ function requireApprovals(){
   if(approvalState!=="ready")throw Error(approvalIssue||approvalFile.unreadable);
 }
 function retryApprovalsLater(){
-  if(quitting||approvalTimer||approvalAttempts>=approvalRetryDelays.length)return;
+  if(quitting||approvalTimer)return;
+  if(approvalAttempts>=approvalRetryDelays.length)return finishMaaApprovalRetries();
   // A timer may be the last handle keeping an unsubmitted daily trigger alive.
   approvalTimer=setTimeout(()=>{
     approvalTimer=undefined;
@@ -351,6 +352,17 @@ function noteMaaGrantReadFailure(){
       reason:"enabled.json · 授权文件暂不可读"};
   }
 }
+function finishMaaApprovalRetries(){
+  // The last timer has fired. Close the audit before the grantless scan
+  // discards the wait. Neither the digest nor the wait can authorize a retry.
+  if(!interruptedGrant)return;
+  const wait=maaWriteStarted, detail=wait?.scan || wait?.idleScan;
+  const subject=detail ? detail+"，enabled.json" : "enabled.json ·";
+  const problem="MAA · "+subject+" 授权读取重试耗尽（"+approvalAttempts+" 次），原授权代次失效";
+  if(!paused.has("maa"))maaAudit.observe({invalid:true,problem},interruptedGrant,baseline,wait?.busy,wait?.at);
+  interruptedGrant=undefined;
+  maaWriteStarted=null;
+}
 function invalidateMaa(){
   checkingMaa=true;appCache.delete(maaKey);
 }
@@ -381,12 +393,13 @@ function withMaaReview(check){
     return result;
   }finally{maaReview=null}
 }
-function readMaa(name = "maa") {
+function readMaa(name = "maa", readFailure) {
   // During a concurrent enabled.json retry, this is a comparison value only.
   // approved() still requires a fresh grant before any execution.
   const interrupted = approvalTimer && interruptedGrant;
   const grant = allowed.maa || interrupted;
   const status = maaAuth.review(() => {
+    if (readFailure) throw readFailure;
     if (name !== "maa") throw Error("MAA 目录名称无效");
     return readInstalled(p.join(root,name));
   }, {grant, baseline, wait:maaWriteStarted, version:registry.maa?.version,
@@ -480,6 +493,29 @@ function readInstalled(dir){
   else appCache.delete(key);
   return plugin;
 }
+function watchPlugins() {
+  function failedRead(error) {
+    if(!enabled(registry.maa)||paused.has("maa"))return;
+    // Retire the affected generation before a successful reread can mask
+    // the error. Only the subsequent full check may enable a new one.
+    registry.maa=readMaa("maa",error);
+    publishPlugins(true);
+  }
+  let debounce;
+  const watcher=fs.watch(root, { recursive: true }, (_, file) => {
+    const id=file && String(file).split(/[\\/]/)[0];
+    if(id?.startsWith("."))return;
+    if(!id||id.toLowerCase()==="maa"){
+      if(id==="maa"&&!checkingMaa&&maaAuth.unchanged(registry.maa,String(file).slice(4),failedRead))return;
+      if(id==="maa"&&allowed.maa&&!paused.has("maa")){recheckMaa();return}
+      invalidateMaa();
+    }
+    if(id)appCache.delete(p.join(root,id).toLowerCase());
+    else appCache.clear();
+    if(!debounce)debounce=setTimeout(()=>{debounce=null;scan()},500);
+  });
+  watcher.on("error",()=>{appCache.clear();scan()});
+}
 function scan() {
   return withMaaReview(scanPlugins);
 }
@@ -544,7 +580,7 @@ function publishPlugins(onlyMaa,interruptedForAudit) {
   if(next.maa?.runtimePending&&!next.maa.invalid&&allowed.maa)suspended.set("maa",allowed.maa);
   const auditGrant=approvalState==="ready" ? allowed.maa : interruptedForAudit;
   const recordReview=next.maa?.runtimePending
-    ? next.maa.problem && !maaWriteStarted?.idleRead
+    ? maaWriteStarted?.scan
     : approvalState==="ready" || (interruptedForAudit && next.maa?.problem);
   if(recordReview && !paused.has("maa"))
     maaAudit.observe(next.maa,auditGrant,baseline,maaWriteStarted?.busy??maaQueue?.busy(),maaWriteStarted?.at);
@@ -1738,20 +1774,7 @@ else {
     }
     setInterval(tick, 1000);
     tick();
-    let debounce;
-    const watcher=fs.watch(root, { recursive: true }, (_, file) => {
-      const id=file && String(file).split(/[\\/]/)[0];
-      if(id?.startsWith("."))return;
-      if(!id||id.toLowerCase()==="maa"){
-        if(id==="maa"&&!checkingMaa&&maaAuth.unchanged(registry.maa,String(file).slice(4)))return;
-        if(id==="maa"&&allowed.maa&&!paused.has("maa")){recheckMaa();return}
-        invalidateMaa();
-      }
-      if(id)appCache.delete(p.join(root,id).toLowerCase());
-      else appCache.clear();
-      if(!debounce)debounce=setTimeout(()=>{debounce=null;scan()},500);
-    });
-    watcher.on("error",()=>{appCache.clear();scan()});
+    watchPlugins();
     if (test) require("../../tests/smoke.cjs")(win, app, { scan, install, action });
   });
 }

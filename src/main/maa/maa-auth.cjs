@@ -40,7 +40,7 @@ function describe(err){
 }
 const waitLimit = 3200;
 function timeoutReason(wait) {
-  return "MAA · "+(wait.scan || wait.reason)+"，复核超时，原授权代次失效";
+  return "MAA · "+(wait.scan || wait.idleScan || wait.reason)+"，复核超时，原授权代次失效";
 }
 // A decision has no service, scheduling or notification side effects.
 // Only a complete read can return an executable plugin with a digest.
@@ -75,17 +75,19 @@ function review(read, {grant, baseline, wait, busy, version, paused = false, now
       const time = now();
       if (wait?.grant !== grant) wait = {at:time, busy, grant, reason:describe(error)};
       if (scan && !wait.scan) {
-        // An idle runtime probe may briefly race a file rotation. Keep its
-        // evidence for a timeout without filling history on every retry.
-        wait={...wait,scan:describe(failure),idleRead:!!failure.runtimeRule && !wait.busy};
+        // Keep idle file rotation as fallback evidence. A subsequent directory,
+        // configuration, or busy-task fault has its own diagnostic and the same deadline.
+        if (wait.busy || busy || !failure.runtimeRule) wait={...wait,busy:wait.busy||busy,scan:describe(failure)};
+        else if (!wait.idleScan) wait={...wait,idleScan:describe(failure)};
       }
       const left = waitLimit - (time - wait.at);
       if (wait.expired || left<=0) return timeout();
+      const detail=wait.scan || wait.idleScan;
       return {wait, retry:Math.min(300,left), plugin:{
         ...blocked, version:version || "复核中", runtimePending:true, invalid:!!knownConfig,
         verifyingItems:!!(data&&error.online),
         keepReservation:!!knownConfig,
-        ...(wait.scan && {problem:"MAA · "+wait.scan+"，等待复核，保留原授权代次"}),
+        ...(detail && {problem:"MAA · "+detail+"，等待复核，保留原授权代次"}),
       }};
     }
     let problem="MAA · " + describe(failure);
@@ -105,7 +107,7 @@ function review(read, {grant, baseline, wait, busy, version, paused = false, now
   }
 }
 
-function unchanged(plugin,event){
+function unchanged(plugin,event,onReadFailure){
  if(!plugin||!plugin.parts||plugin.invalid||!event)return false;
  try{
    const k=rel(event);
@@ -114,18 +116,24 @@ function unchanged(plugin,event){
    // The first frame or daily report is necessarily absent at approval.
    // Always re-scan unknown configuration files and deleted paths.
    if(type==="config"&&!Object.hasOwn(plugin.parts,k))return false;
+   const segments=k.split('/');
    let f=plugin.dir;
-   for(const segment of k.split('/')){
+   for(const [index,segment] of segments.entries()){
      if(!segment||segment==='.'||segment==='..')return false;
      f=path.join(f,segment);
-     const st=fs.lstatSync(f,{bigint:true});
-     if(st.isSymbolicLink())return false;
+     if(index<segments.length-1&&fs.lstatSync(f).isSymbolicLink())return false;
    }
-   const st=fs.lstatSync(f,{bigint:true});
+   const st=policy.metadata(f,k);
    if(!st.isFile()||st.nlink!==1n)return false;
    const sig=policy.validate(f,k,type,st);
    return sig?sig.toString('hex')===plugin.parts[k]:true;
- }catch{return false}
+ }catch(error){
+   // Watch events may refer to an already rotated file. Let the package
+   // scan resolve those races, but never discard a permanent read failure.
+   if(error instanceof policy.ScanError && error.code!=="ENOENT" &&
+      !error.retryable && !policy.isConfigPending(error))onReadFailure?.(error);
+   return false;
+ }
 }
 // enabled.json is the only grant authority. The adjacent undo copy is
 // diagnostic data, never a source of permission to run a plugin.
