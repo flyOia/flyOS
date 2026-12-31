@@ -7,6 +7,7 @@ const {read} = require("../plugins.cjs");
 const {localFile,releaseSeal,checkRelease,runtimeSeal,checkRuntime,fileSeal,pendingUpdate,verifyRestoredMaa}=require("../plugin-update.cjs");
 const {updateData} = require("../profile.cjs");
 const {verifyState:verifyQueue} = require("../maa/queue-state.cjs");
+const {readReportSnapshot,reportStateAdvanced} = require("../maa/maa-report-store.cjs");
 const {readMobile} = require("../../../packages/flyos-mobile/services/manifest.cjs");
 const {copyCode, safePackage, sources} = require("./fixtures.cjs");
 
@@ -40,19 +41,20 @@ function describe(a,key,extra={}){
 }
 // No recursive copy of unmanaged files or reparse points. Backups of data
 // never enter the release channel and never change on a manual downgrade.
-function tree(dir,copy){
+function tree(dir,copy,{skip,omitCopy}={}){
   const hash=createHash("sha256");
   const buf=Buffer.allocUnsafe(64*1024);
   function visit(file,relative){
     const st=fs.lstatSync(file);
     check(!st.isSymbolicLink(),"更新目录含链接，已停止切换");
+    if(st.isFile()&&st.nlink===1&&skip?.(relative))return;
     hash.update(JSON.stringify([relative,st.isDirectory()?"dir":st.size]));
     if(st.isDirectory()){
       if(copy)fs.mkdirSync(p.join(copy,relative),{recursive:true});
       for(const name of fs.readdirSync(file).sort())visit(p.join(file,name),p.join(relative,name));
     }else{
       check(st.isFile()&&st.nlink===1,"数据目录含非常规文件");
-      if(copy)fs.copyFileSync(file,p.join(copy,relative),fs.constants.COPYFILE_EXCL);
+      if(copy&&!omitCopy?.(relative))fs.copyFileSync(file,p.join(copy,relative),fs.constants.COPYFILE_EXCL);
       const fd=fs.openSync(file,"r");
       try{let n;while((n=fs.readSync(fd,buf)))hash.update(buf.subarray(0,n));}
       finally{fs.closeSync(fd)}
@@ -60,6 +62,20 @@ function tree(dir,copy){
   }
   visit(dir,"");
   return hash.digest("hex");
+}
+
+// MAA's process locks are transient. Other services can use a lock file
+// as durable state, so this exception is limited to managed MAA data.
+const maaData=(layout,id,name)=>layout.managed&&id==="maa"&&name==="data";
+const lockFile=name=>/\.lock$/i.test(name);
+const reportMarker=name=>/^reports\.json\.[a-f0-9]{64}\.unconfirmed$/i.test(name);
+const reportSeal=dir=>fileSeal(p.join(dir,"reports.json"),true);
+
+function keepReports(dir,saved,baseline,current){
+  if(current===null)return false;
+  if(current===baseline)return true;
+  const before=baseline===null?{auto:true}:readReportSnapshot(saved);
+  return reportStateAdvanced(before,readReportSnapshot(dir));
 }
 
 // Back up only the paths owned by this service. A null seal records an
@@ -74,10 +90,12 @@ function backupData(layout,id,dir) {
     if(st){
       if(name==="data")check(st.isDirectory(),"插件数据目录异常");
       const dest=p.join(saved,name);
-      seal=tree(file,dest);
+      seal=tree(file,dest,{skip:maaData(layout,id,name)?lockFile:undefined});
       check(tree(dest)===seal,"备份不完整，已停止切换");
     }
-    entries.push({name,seal});
+    const entry={name,seal};
+    if(maaData(layout,id,name))entry.reportSeal=reportSeal(p.join(saved,name));
+    entries.push(entry);
   }
   return entries;
 }
@@ -86,7 +104,8 @@ function checkData(layout,id,entries) {
   const paths=updateData(layout,id);
   for(const {name,seal} of entries){
     const file=paths.get(name);
-    const current=fs.lstatSync(file,{throwIfNoEntry:false})?tree(file):null;
+    const current=fs.lstatSync(file,{throwIfNoEntry:false})?
+      tree(file,undefined,{skip:maaData(layout,id,name)?lockFile:undefined}):null;
     check(current===seal,"备份期间运行数据发生变化，已停止切换");
   }
 }
@@ -99,27 +118,75 @@ function restoreData(layout,transaction,dir) {
   const entries=transaction.data??[{name:"data",seal:hadData?dataSeal:null}];
   check(Array.isArray(entries)&&entries.length===(legacy?1:owned.size)&&
     new Set(entries.map(e=>e.name)).size===entries.length,"待恢复数据清单异常");
-  const changes=[];
-  for(const {name,seal} of entries){
+  const changes=[],checks=[];
+  for(const {name,seal,reportSeal:baseline} of entries){
     const file=owned.get(name);
     check(file&&(seal===null||/^[0-9a-f]{64}$/.test(seal)),"待恢复数据路径无效");
     const saved=legacy?p.join(dir,"data"):p.join(dir,"state",name);
     const exists=!!fs.lstatSync(file,{throwIfNoEntry:false});
+    const item={name,file,seal,saved,exists,expected:seal};
+    const skip=maaData(layout,id,name)?key=>lockFile(key)||(item.keepReport&&key==="reports.json")||
+      (reportMarker(key)&&(!seal||!fs.existsSync(p.join(saved,key)))):undefined;
+    const matches=()=>{
+      const st=fs.lstatSync(file,{throwIfNoEntry:false});
+      if(!st)return item.expected===null;
+      if(skip)check(st.isDirectory(),"插件数据目录异常");
+      if(item.keepReport)check(reportSeal(file)===item.liveReport,"恢复期间战报已变化");
+      const current=tree(file,undefined,{skip});
+      return item.expected===null?skip&&fs.readdirSync(file).every(skip):current===item.expected;
+    };
+    checks.push(matches);
     // Recovery is restartable even if interrupted between two owned files.
-    if(exists?tree(file)===seal:seal===null)continue;
-    if(seal!==null)check(tree(saved)===seal,"数据备份校验失败，已停止恢复");
-    changes.push({name,file,seal,saved,exists});
+    if(matches())continue;
+    if(seal!==null){
+      check(tree(saved)===seal,"数据备份校验失败，已停止恢复");
+    }
+    if(skip){
+      const original=seal===null?null:reportSeal(saved);
+      check(baseline===undefined||baseline===original,"战报备份校验失败，已停止恢复");
+      item.liveReport=reportSeal(file);
+      item.keepReport=keepReports(file,saved,original,item.liveReport);
+      if(seal!==null)item.expected=tree(saved,undefined,{skip});
+      if(matches())continue;
+    }
+    changes.push({...item,skip});
   }
-  for(const {name,file,seal,saved,exists} of changes){
+  for(const {name,file,seal,saved,exists,skip,expected,liveReport} of changes){
     // The Electron user-data folder and the plugin installation may reside
     // on different drives. Stage alongside the target before renaming it.
     const parent=p.dirname(file);
     fs.mkdirSync(parent,{recursive:true});
     const work=fs.mkdtempSync(p.join(parent,".flyos-restore-"));
     const staged=p.join(work,"restored"),failed=p.join(work,"failed");
-    if(seal!==null)check(tree(saved,staged)===seal&&tree(staged)===seal,"数据恢复副本不完整");
-    if(exists)fs.renameSync(file,failed);
-    if(seal!==null)fs.renameSync(staged,file);
+    // The source must still match its full seal, including any legacy lock.
+    if(seal!==null)check(tree(saved,staged,{omitCopy:skip})===seal&&tree(staged)===expected,"数据恢复副本不完整");
+    if(skip){
+      // Never move live barriers out of the data directory, even briefly.
+      // This also keeps a second recovery safe if the first is interrupted.
+      if(exists){
+        fs.mkdirSync(failed);
+        for(const key of fs.readdirSync(file)){
+          if(skip(key)||reportMarker(key))continue;
+          if(key==="reports.json")check(reportSeal(file)===liveReport,"恢复期间战报已变化");
+          fs.renameSync(p.join(file,key),p.join(failed,key));
+        }
+      }
+      if(seal!==null){
+        fs.mkdirSync(file,{recursive:true});
+        for(const key of fs.readdirSync(staged)){
+          const src=p.join(staged,key),dest=p.join(file,key);
+          if(reportMarker(key)&&fs.existsSync(dest))fs.unlinkSync(src);
+          else if(key==="reports.json"){
+            fs.copyFileSync(src,dest,fs.constants.COPYFILE_EXCL);
+            fs.unlinkSync(src);
+          }else fs.renameSync(src,dest);
+        }
+        fs.rmdirSync(staged);
+      }else if(!fs.readdirSync(file).length)fs.rmdirSync(file);
+    }else{
+      if(exists)fs.renameSync(file,failed);
+      if(seal!==null)fs.renameSync(staged,file);
+    }
     if(exists){
       const old=p.join(dir,"failed-state",name);
       fs.mkdirSync(p.dirname(old),{recursive:true,mode:0o700});
@@ -128,10 +195,7 @@ function restoreData(layout,transaction,dir) {
     }
     fs.rmdirSync(work);
   }
-  for(const {name,seal} of entries){
-    const file=owned.get(name);
-    check(seal===null?!fs.existsSync(file):tree(file)===seal,"恢复后的数据检查失败");
-  }
+  for(const matches of checks)check(matches(),"恢复后的数据检查失败");
 }
 
 function createVersions({layout, root, busy, pause, resume, activate, enabled, confirm, getMaaPolicy,
