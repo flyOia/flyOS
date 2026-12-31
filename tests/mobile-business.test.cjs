@@ -1153,14 +1153,16 @@ test("充电站手机端兼容双端时钟偏差、慢快照同采样不续命�
       };
       const rolled=card("charger-monitor",{Date:FakeDate,performance:{now:()=>mono}});
       const hostMs=wall-600000, hostSec=Math.floor(hostMs/1000);
+      // 快照在 400 秒前冻结（当时两站分别仅过去 400s 与 16s），打开时宿主当前时钟 state.now 已过 400s（总龄 800s 与 416s）。
+      const snapSec=hostSec-400, snapMs=hostMs-400000;
       const twoStations=projection("charger-monitor",{
-        now:hostSec,
+        now:snapSec,
         items:[
-          {label:"老站",idle:0,total:10,ts:hostSec-800,trend:[[[hostSec-800,0]]],forecast:{low:8,high:18,confidence:"中",days:8}},
-          {label:"临期站",idle:0,total:10,ts:hostSec-416,trend:[[[hostSec-416,0]]],forecast:{low:5,high:10,confidence:"中",days:8}},
+          {label:"老站",idle:0,total:10,ts:snapSec-400,trend:[[[snapSec-400,0]]],forecast:{low:8,high:18,confidence:"中",days:8}},
+          {label:"临期站",idle:0,total:10,ts:snapSec-16,trend:[[[snapSec-16,0]]],forecast:{low:5,high:10,confidence:"中",days:8}},
         ],
       });
-      rolled.send(twoStations,true,{status:"stale",online:true,updatedAt:hostMs,now:hostMs});
+      rolled.send(twoStations,true,{status:"stale",online:true,updatedAt:snapMs,now:hostMs});
       assert.equal(rolled.elements.stations.children[0].children.at(-1).textContent,"已过期");
       assert.equal(rolled.elements.stations.children[1].children.at(-1).textContent,"0 / 10 空闲");
       assert.equal(rolled.elements.forecast.textContent,"");
