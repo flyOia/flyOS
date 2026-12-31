@@ -3,6 +3,9 @@
 const {reportFile} = require("./maa-report-file.cjs");
 const {randomBytes} = require("node:crypto");
 const {setTimeout:delay} = require("node:timers/promises");
+const {AsyncLocalStorage}=require("node:async_hooks");
+const scanBudget=new AsyncLocalStorage();
+const backoff=[80,240,600,1200];
 const transient = new Set(["EBUSY","EPERM","EACCES","EINTR","EAGAIN","EMFILE","ENFILE","ETXTBSY"]);
 const staged = "等待登记战报";
 const registered = "等待战报回执";
@@ -33,11 +36,15 @@ function reportStatus({id,report},receipt) {
 // Retry only a local read-modify-write. The callback must never deliver a
 // message, run a task or call an external service.
 async function retryStorage(operation) {
-  const backoff=[80,240,600,1200];
+  const budget=scanBudget.getStore();
   for (let attempt=0;;attempt++) {
     try { return operation(); }
     catch (error) {
       if (!transient.has(error.code) || attempt === backoff.length) throw error;
+      if (budget) {
+        if (budget.remaining<backoff[attempt]) throw error;
+        budget.remaining-=backoff[attempt];
+      }
       await delay(backoff[attempt]);
     }
   }
@@ -53,13 +60,24 @@ function validate(s) {
   ]) {
     if (s[key] !== undefined && (!Array.isArray(s[key]) || !s[key].every(valid))) throw Error();
   }
+  if (s.roundClaims) {
+    // Keep only unique, bounded owners. Conflicting tokens for one ID
+    // cannot be resolved by choosing whichever happened to be read first.
+    const valid=new Set(s.roundIds?.slice(0,3000)),claims=new Map();
+    for (const [id,token] of s.roundClaims) {
+      if (!id || !valid.has(id) || !/^[a-f0-9]{32}$/.test(token)) continue;
+      if (claims.has(id) && claims.get(id)!==token) throw Error("战报认领冲突");
+      claims.set(id,token);
+    }
+    s.roundClaims=[...claims];
+  }
   return s;
 }
 
 function createReportStore(home) {
   const file = reportFile(home);
   let policy, results = new Map();
-  const registering = new Map(), sending = new Set(), completed = new Map(), held = new Map();
+  const registering = new Map(), sending = new Map(), completed = new Map(), held = new Map();
   const uncertain = new Set();
   function block(id) {
     uncertain.add(id);
@@ -91,20 +109,26 @@ function createReportStore(home) {
     }
   }
   function save(patch,current=load()) {
-    return remember(file.save(patch,current));
+    return remember(file.save(validate({...current,...patch}),current));
   }
   // POSTs are serialized, but a manual link can finish during this write
   // or after a newer POST of the same image in the same millisecond.
   let latest;
   function saveLast(entry) {
+    const id=entry.roundId,token=sending.get(id);
     let original;
     return retryStorage(()=>{
       const s=load(), prior=JSON.stringify(s.last ?? null);
+      if (id && !owns(s,id,token)) {
+        if (!s.roundIds?.includes(id)) block(id);
+        return;
+      }
       original ??= prior;
       // The previous link can have settled locally during backoff. Only
       // that live entry may replace the original observed on the first try.
       if (prior!==original && prior!==JSON.stringify(latest)) throw Error("最近一次推送记录已更改");
       // Read the live status on each attempt, including a GET during backoff.
+      if (token) entry.claimToken=token;
       save({last:entry},s);
       latest=entry;
     });
@@ -154,24 +178,27 @@ function createReportStore(home) {
     }
     save(next,s);
   }
-  // Legacy logs may already be rotated. Retire expired intents without
-  // needing a matching log, and before a full list can block registration.
-  function retireExpiredDaily() {
-    const state=load();
-    const now=Date.now();
-    const expired=new Set((state.pendingRounds||[]).filter(row=>row.id.startsWith("daily:")&&
-      Number.isFinite(row.ended)&&now-row.ended>=86400000).map(row=>row.id));
-    if(!expired.size)return;
-    const ids=new Set(state.roundIds||[]);
-    const results=new Map(state.roundResults||[]);
-    for(const id of expired){
-      if(!ids.has(id)&&!results.has(id))results.set(id,cancelled);
-      ids.add(id);
+  // A marker fences off an externally restored row immediately. Compact
+  // blocked rows on admission or when full, without rewriting a replaced
+  // snapshot just because it was inspected.
+  function retireInactive(state=load(),admitting=false) {
+    const now=Date.now(),pending=state.pendingRounds||[],retired=new Map();
+    for (const row of pending) {
+      const expired=Number.isFinite(row.ended)&&now-row.ended>=86400000;
+      if (!expired && !admitting && pending.length<100) continue;
+      if (blocked(row.id)) retired.set(row.id,unknown);
+      else if (expired) retired.set(row.id,cancelled);
     }
-    save({pendingRounds:state.pendingRounds.filter(row=>!expired.has(row.id)),
-      roundIds:[...new Set([...expired,...ids])].slice(0,3000),
-      roundResults:[...[...results].filter(([id])=>expired.has(id)),
-        ...[...results].filter(([id])=>!expired.has(id))].slice(0,3000)},state);
+    if (!retired.size) return;
+    const results=new Map(state.roundResults||[]);
+    for (const [id,status] of retired)
+      if (!results.has(id) || status===unknown) results.set(id,status);
+    const patch={pendingRounds:pending.filter(row=>!retired.has(row.id)),
+      roundIds:[...new Set([...retired.keys(),...(state.roundIds||[])])].slice(0,3000),
+      roundResults:[...[...results].filter(([id])=>retired.has(id)),
+        ...[...results].filter(([id])=>!retired.has(id))].slice(0,3000)};
+    if (admitting) return patch;
+    save(patch,state);
   }
   function writeDecision(s,id,status,depotWindow) {
     const patch={roundIds:[id,...(s.roundIds||[])].slice(0,3000),
@@ -200,14 +227,17 @@ function createReportStore(home) {
   function receipt(id) {
     // A crash after the durable claim is ambiguous. While this process is
     // still awaiting the actual response, do not publish that fallback.
+    try { if (blocked(id)) return unknown; } catch { return unknown; }
     if (sending.has(id)) return undefined;
-    return completed.get(id) ?? results.get(id) ?? (uncertain.has(id)?unknown:held.has(id)?conflicting:undefined);
+    return completed.get(id)?.status ?? results.get(id) ?? (held.has(id)?conflicting:undefined);
   }
   // Only repair an existing claim. A queue receipt cannot authorize a send.
-  function restoreReceipt(id,status) {
-    const prior=receipt(id);
+  function restoreReceipt(id,status,token) {
+    // Queue recovery can supply the same result before the token-bearing
+    // last receipt is read. Only the latter can repair an outstanding claim.
+    const prior=token&&!sending.has(id)?results.get(id):receipt(id);
     if ((prior===unknown && typeof status==="string" && (/^(Bark 已接收|已发纯文字)/.test(status)||finalImage(status))) ||
-        (prior===waitingImage && finalImage(status))) completed.set(id,status);
+        (prior===waitingImage && finalImage(status))) completed.set(id,{status,token:prior===unknown?token:undefined});
   }
   function restore(row,ticket) {
     // A queue receipt can outlive a failed registration. Restore only the
@@ -226,10 +256,11 @@ function createReportStore(home) {
       if (blocked(row.id)) return unknown;
       if (!eligible(s,entry.ticket,entry.row)) return close(s,row.id,cancelled);
       if (entry.ticket.noKey===true) return close(s,row.id,unconfigured);
-      const pending = s.pendingRounds || [];
+      const retired=retireInactive(s,true);
+      const pending = retired?.pendingRounds ?? s.pendingRounds ?? [];
       if (!pending.some(r=>r.id===row.id)) {
         if (pending.length >= 100) throw Error("待发列表已满");
-        save({pendingRounds:[...pending,entry.row]},s);
+        save({...retired,pendingRounds:[...pending,entry.row]},s);
       }
       return null;
     }).then(value=>{
@@ -243,9 +274,8 @@ function createReportStore(home) {
     return entry.work;
   }
   async function flush() {
-    for (const [id,ticket] of [...held]) await holdConflict(id,ticket);
     for (const entry of [...registering.values()]) await register(entry.row,entry.ticket);
-    for (const [id,status] of completed) await finish(id,status);
+    for (const [id,{status,token}] of [...completed]) await finish(id,status,token);
   }
   // A read failure is a pending status, never a claim or a delivery receipt.
   function waitForLog(s,id) {
@@ -256,8 +286,32 @@ function createReportStore(home) {
     save({pendingRounds:s.pendingRounds.map(item=>item===row?{...row,report:logUnavailable}:item)},s);
     return logUnavailable;
   }
+  function noteConflict(id,ticket) {
+    if (!held.has(id)) held.set(id,ticket);
+    const entry=registering.get(id);
+    if (entry) entry.row={...entry.row,requireVerifiedRun:true};
+  }
+  // One transaction before any unrelated recovery I/O. On failure the
+  // next pass retries the whole batch, even after the log has rotated.
+  function holdConflicts(ids) {
+    for (const id of ids) noteConflict(id);
+    if (!held.size) return;
+    const batch=new Map(held);
+    return retryStorage(()=>{
+      const s=load(),done=new Set(s.roundIds);
+      let changed=false;
+      const pendingRounds=(s.pendingRounds||[]).map(row=>{
+        if (!batch.has(row.id) || row.requireVerifiedRun || done.has(row.id) ||
+            !eligible(s,batch.get(row.id)??policy,row) || blocked(row.id)) return row;
+        changed=true;
+        return {...row,requireVerifiedRun:true};
+      });
+      if (changed) save({pendingRounds},s);
+      for (const id of batch.keys()) held.delete(id);
+    });
+  }
   async function holdConflict(id,ticket) {
-    held.set(id,ticket);
+    noteConflict(id,ticket);
     try {
       const status=await retryStorage(()=>{
         const s=load(),row=s.pendingRounds?.find(item=>item.id===id);
@@ -276,25 +330,28 @@ function createReportStore(home) {
     const remaining=s.roundClaims?.filter(([key])=>key!==id);
     return remaining?.length?remaining:undefined;
   }
+  function owns(current,id,token,afterPost=false) {
+    const sole=pairs=>{
+      const matches=pairs?.filter(([key])=>key===id);
+      return matches?.length===1?matches[0][1]:undefined;
+    };
+    return !!token && current?.roundIds?.filter(key=>key===id).length===1 &&
+      sole(current.roundClaims)===token && sole(current.roundResults)===unknown &&
+      !current.pendingRounds?.some(row=>row.id===id) && current.pending?.id!==id &&
+      (current.last?.roundId!==id || (afterPost && current.last.claimToken===token)) && !blocked(id);
+  }
   function claim(s,id,depotWindow) {
     const claimed=writeDecision(s,id,unknown,depotWindow);
     const heldTicket=held.get(id);
     held.delete(id);
-    sending.add(id);
     const token=claimed.roundClaims[0][1];
-    function owns(current) {
-      const sole=pairs=>{
-        const matches=pairs?.filter(([key])=>key===id);
-        return matches?.length===1?matches[0][1]:undefined;
-      };
-      return current?.roundIds?.filter(key=>key===id).length===1 &&
-        sole(current.roundClaims)===token && sole(current.roundResults)===unknown &&
-        !current.pendingRounds?.some(row=>row.id===id) && current.pending?.id!==id && current.last?.roundId!==id;
-    }
+    sending.set(id,token);
     function verify() {
       let current;
-      try { current=load(); } catch { /* Never send on an unverified claim. */ }
-      if (owns(current)) return current;
+      try {
+        current=load();
+        if (owns(current,id,token)) return current;
+      } catch { /* Never send on an unverified claim. */ }
       sending.delete(id);
       if (!current?.roundIds?.includes(id)) block(id);
     }
@@ -304,7 +361,7 @@ function createReportStore(home) {
       try {
         await retryStorage(()=>{
           const current=load();
-          if (!owns(current)) throw Error("战报认领记录已变化");
+          if (!owns(current,id,token)) throw Error("战报认领记录已变化");
           if (!restorePending) {
             save({roundResults:outcomes(current,id,reason),roundClaims:withoutClaim(current,id)},current);
             return;
@@ -331,15 +388,21 @@ function createReportStore(home) {
     }
     return {verify,release:reason=>stop(reason,true),cancel:reason=>stop(reason,false)};
   }
-  async function finish(id,status) {
+  async function finish(id,status,token=sending.get(id)??completed.get(id)?.token) {
     sending.delete(id);
-    completed.set(id,status);
+    const entry={status,token};
+    completed.set(id,entry);
     try {
       await retryStorage(()=>{
         // A late image receipt can supersede a POST receipt during backoff.
-        if (completed.get(id)!==status) return;
+        if (completed.get(id)!==entry) return;
         const s=load();
-        if (!s.roundIds?.includes(id)) throw Error("战报去重记录已变化");
+        if (!s.roundIds?.includes(id)) {
+          if (token) block(id);
+          return;
+        }
+        // Repair and GET callbacks have no authority over a different POST.
+        if (token ? !owns(s,id,token,true) : s.roundClaims?.some(([key])=>key===id)||blocked(id)) return;
         // A delayed download updates an existing round in place. It must
         // not displace the newest POST or reorder the bounded history.
         const prior=results.get(id);
@@ -352,12 +415,29 @@ function createReportStore(home) {
           patch.last={...s.last,status};
         save(patch,s);
       });
-      if (completed.get(id)===status) completed.delete(id);
-    } catch { /* Keep the final receipt in memory. Never call POST again. */ }
+      if (completed.get(id)===entry) completed.delete(id);
+    } catch {
+      // The original can be replaced between the receipt read and save.
+      // Keep a retryable local receipt only while our claim is intact.
+      if (token) {
+        let current,owned=false;
+        try {
+          current=load();
+          owned=owns(current,id,token,true);
+        } catch { /* The claim is unverified. */ }
+        if (!current?.roundIds?.includes(id)) block(id);
+        if (!owned && completed.get(id)===entry) completed.delete(id);
+      }
+    }
     return receipt(id) ?? status;
   }
-  return {load,save,saveLast,settleLast,capture,eligible,retireExpiredDaily,setAutomatic,register,restore,restoreReceipt,
-    flush,close,waitForLog,holdConflict,claim,finish,receipt,blocked};
+  async function scan(run) {
+    const budget={remaining:backoff.reduce((sum,ms)=>sum+ms,0)};
+    try { return await scanBudget.run(budget,run); }
+    finally { budget.remaining=Infinity; } // Later image reads have their own retries.
+  }
+  return {load,save,saveLast,settleLast,capture,eligible,retireInactive,setAutomatic,register,restore,restoreReceipt,
+    scan,flush,close,waitForLog,holdConflict,holdConflicts,claim,finish,receipt,blocked};
 }
 
 module.exports={createReportStore,unknown,cancelled,unconfigured,unregistered,staged,registered,conflicting,logUnavailable,

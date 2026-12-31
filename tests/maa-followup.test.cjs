@@ -1142,20 +1142,22 @@ test("提交前重读磁盘确认过期，保存取消时不能覆盖外部回�
 
 // Use the file-backed key path. Stub only the PowerShell process that
 // decrypts the key so no credentials or platform utilities are required.
-function withMockKeyFile(h){
+function withMockKeyFile(h,overrides={}){
   const file=require.resolve("../src/main/maa/maa-bark.cjs");
   const load=require("node:module").createRequire(file);
   const {EventEmitter}=require("node:events");
   const key=path.join(h.layout.data(),"bark.dpapi");
   write(key,"mock");
   let reads=0,closed=0;
-  function spawn(command,args,options){
+  function spawn(command){
     assert.equal(command,"powershell.exe");
-    assert.equal(options.env.FLY_BARK_PATH,key);
     reads++;
     const proc=new EventEmitter();
     proc.stdout=new EventEmitter();proc.stdin=new EventEmitter();
-    proc.stdin.end=()=>{proc.stdout.emit("data",Buffer.from("mock-key-123"));proc.emit("close",0)};
+    proc.stdin.end=bytes=>{
+      assert.deepEqual(bytes,fs.readFileSync(key));
+      proc.stdout.emit("data",Buffer.from("mock-key-123"));proc.emit("close",0);
+    };
     return proc;
   }
   const ctx={module:{exports:{}},process:{env:{}},Buffer,setTimeout,clearTimeout,Date,
@@ -1164,8 +1166,367 @@ function withMockKeyFile(h){
   const reports=ctx.module.exports.service(h.layout,null,{authorized:h.allowed,
     network:async()=>({}),render:async()=>Buffer.from("mock"),
     publish:async()=>({url:"https://mock.invalid/first",close(){closed++}}),
-    post:async msg=>h.posts.push(msg.image)});
+    post:async msg=>h.posts.push(msg.image),...overrides});
   return {reports,key,counts:()=>[reads,closed]};
+}
+
+for(const image of [true,false])for(const mode of ["off","cycle","delete","off-during-key"]){
+  test("R1 另一进程在认领后最后复核期间修改配置 · "+(image?"图片 ":"文字 ")+mode,async t=>{
+    const h=setup(t),row=scanRound(h);
+    if(!image)row.daily=false;
+    let claimed=false,child;
+    const change=()=>{
+      if(!claimed||child)return;
+      const source=`
+        const [mod,home,mode]=process.argv.slice(1);
+        const store=require(mod).createReportStore(home);
+        if(mode==="delete")require("node:fs").unlinkSync(require("node:path").join(home,"bark.dpapi"));
+        else {store.setAutomatic(false);if(mode==="cycle")store.setAutomatic(true)}
+      `;
+      child=require("node:child_process").spawnSync(process.execPath,["-e",source,
+        require.resolve("../src/main/maa/maa-report-store.cjs"),h.layout.data(),mode],
+        {windowsHide:true,timeout:5000,env:{PATH:process.env.PATH},encoding:"utf8"});
+    };
+    const {reports,key,counts}=withMockKeyFile(h,{authorized:()=>{
+      if(mode!=="off-during-key")change();
+      return true;
+    }});
+    const stat=fs.lstatSync;
+    const watch=t.mock.method(fs,"lstatSync",(file,...args)=>{
+      if(mode==="off-during-key"&&file===key)change();
+      return stat(file,...args);
+    });
+    const check=interceptClaim(t,h,row,()=>{claimed=true});
+    const result=await reports.round(row,true);
+    check();watch.mock.restore();
+    assert.equal(child?.status,0,child?.stderr);
+    assert.deepEqual(h.posts,[]);
+    assert.deepEqual(counts(),[1,Number(image)]);
+    assert.equal(result,mode==="delete"?"未配置 Bark":"未自动推送");
+    assert.equal(JSON.parse(fs.readFileSync(h.report)).auto,["cycle","delete"].includes(mode));
+    await h.open().resume();
+    assert.deepEqual(h.posts,[]);
+  });
+}
+
+for(const image of [true,false])for(const mode of ["before","after","replace","denied","during-verify"]){
+  test("R2 认领时密文不可读或等长替换，不使用旧密钥 · "+(image?"图片 ":"文字 ")+mode,async t=>{
+    const h=setup(t),row=scanRound(h),{reports,key,counts}=withMockKeyFile(h);
+    if(!image)row.daily=false;
+    const read=fs.readFileSync;
+    let deny=false,checking=false;
+    const watch=t.mock.method(fs,"readFileSync",(file,...args)=>{
+      if(file===key&&deny)throw Object.assign(Error("mock denied"),{code:"EACCES"});
+      if(checking&&file===h.report){checking=false;write(key,"next")}
+      return read(file,...args);
+    });
+    function change(){
+      if(mode==="during-verify"){checking=true;return}
+      if(mode==="replace")return write(key,"next");
+      if(mode==="denied")deny=true;
+      else{
+        fs.chmodSync(key,0);
+        // Windows chmod and privileged test runners may still allow a read.
+        try{read(key);deny=true}catch(error){if(error.code!=="EACCES")throw error}
+      }
+    }
+    const check=interceptClaim(t,h,row,mode==="before"?null:change,mode==="before"?change:null);
+    const result=await reports.round(row,true);
+    check();watch.mock.restore();fs.chmodSync(key,0o600);
+    assert.deepEqual(h.posts,[]);
+    assert.match(result,/准备失败/);
+    assert.deepEqual(counts(),[1,Number(image)]);
+    assert.deepEqual(JSON.parse(read(h.report)).pendingRounds.map(r=>r.id),[row.id]);
+    await reports.resume();await h.open().resume();
+    assert.deepEqual(counts(),[2,Number(image)]);
+    assert.equal(h.posts.length,1);
+    reports.revoke();
+  });
+}
+
+for(const image of [true,false])for(const mode of ["lost","foreign","foreign-before-last","busy-marker","during-finish"]){
+  test("R3 超时后必须按原认领保存最近记录与回执 · "+(image?"图片 ":"文字 ")+mode,async t=>{
+    const h=setup(t),row=scanRound(h),rename=fs.renameSync;
+    if(!image)row.daily=false;
+    const original=JSON.stringify({auto:true,pendingRounds:[row]});
+    write(h.report,original);
+    let external,failed=false;
+    const replace=()=>{
+      const claimed=JSON.parse(fs.readFileSync(h.report));
+      external=mode.startsWith("foreign")?JSON.stringify({...claimed,roundClaims:[[row.id,"f".repeat(32)]],
+        roundResults:[[row.id,"Bark 已接收"]],last:{roundId:row.id,kind:"other",status:"Bark 已接收"}}):original;
+      write(h.report,external);
+    };
+    const watch=t.mock.method(fs,"renameSync",(from,to)=>{
+      rename(from,to);
+      if(!external&&mode!=="during-finish"&&to===h.report&&JSON.parse(fs.readFileSync(to)).last?.roundId===row.id)replace();
+    });
+    const open=fs.openSync;
+    const swap=t.mock.method(fs,"openSync",(file,...args)=>{
+      if(mode==="during-finish"&&!external&&file===h.report+".lock"&&JSON.parse(fs.readFileSync(h.report)).last?.roundId===row.id)
+        replace();
+      return open(file,...args);
+    });
+    const save=fs.writeFileSync;
+    t.mock.method(fs,"writeFileSync",(file,...args)=>{
+      if(mode==="busy-marker"&&!failed&&String(file).endsWith(".unconfirmed")){
+        failed=true;throw Object.assign(Error("mock lock"),{code:"EBUSY"});
+      }
+      return save(file,...args);
+    });
+    const reports=h.open({post:async msg=>{
+      h.posts.push(msg.image);
+      if(mode==="foreign-before-last")replace();
+      throw Error("mock timeout");
+    }});
+    await reports.resume();
+    watch.mock.restore();swap.mock.restore();
+    assert.ok(external);
+    const saved=fs.readFileSync(h.report,"utf8");
+    const next=h.open();
+    await next.resume();await h.open().resume();
+    assert.equal(h.posts.length,1);
+    assert.equal(saved,external);
+    assert.equal(fs.readFileSync(h.report,"utf8"),external);
+    assert.equal(next.receipt(row.id),mode.startsWith("foreign")?"Bark 已接收":unknown);
+    if(!mode.startsWith("foreign"))assert.ok(require("../src/main/maa/maa-report-file.cjs").reportFile(h.layout.data()).blocked(row.id));
+    if(mode==="busy-marker")assert.ok(failed);
+  });
+}
+
+for(const disk of [true,false])test("R4 文字准备期间并发保存冲突，日志轮转也不能提交 · "+(disk?"磁盘":"内存"),async t=>{
+  const h=setup(t),row=scanRound(h),waiting=Promise.withResolvers(),release=Promise.withResolvers();
+  write(h.daily,"");
+  const reports=h.open({key:async()=>{waiting.resolve();await release.promise;return "mock"}});
+  const first=reports.round(row,true);
+  await waiting.promise;
+  h.lines[h.lines.length-1]="队列有报错";h.save();
+  const rename=fs.renameSync;
+  const full=t.mock.method(fs,"renameSync",(from,to)=>{
+    if(!disk&&to===h.report)throw Object.assign(Error("mock full"),{code:"ENOSPC"});
+    return rename(from,to);
+  });
+  const scan=reports.resume();
+  await new Promise(resolve=>setImmediate(resolve));
+  full.mock.restore();
+  const saved=JSON.parse(fs.readFileSync(h.report));
+  fs.unlinkSync(h.daily);
+  release.resolve();
+  await Promise.all([first,scan]);
+  assert.equal(!!saved.pendingRounds[0].requireVerifiedRun,disk);
+  if(!disk)await reports.resume();
+  await h.open().resume();
+  assert.deepEqual(h.posts,[]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(h.report)).pendingRounds,[{...saved.pendingRounds[0],requireVerifiedRun:true}]);
+});
+
+for(const mode of ["busy","handoff"]){
+  test("R5 发现冲突后先保存证据，短暂占用或交接失败不丢失 · "+mode,async t=>{
+    const h=setup(t),row=scanRound(h);
+    h.lines[h.lines.length-1]="队列有报错";h.save();
+    const reports=h.open();
+    if(mode==="busy"){
+      await reports.round(row,false);
+      const read=fs.readFileSync;
+      let failures=0;
+      const watch=t.mock.method(fs,"readFileSync",(file,...args)=>{
+        if(file===h.history)h.authorize(false);
+        if(file===h.report&&!h.allowed()&&failures<2){
+          failures++;throw Object.assign(Error("mock lock"),{code:"EBUSY"});
+        }
+        return read(file,...args);
+      });
+      await reports.resume();
+      watch.mock.restore();
+      assert.equal(failures,2);
+    }else await reports.round(row,true,reports.capture(),async()=>false);
+    const saved=JSON.parse(fs.readFileSync(h.report));
+    fs.unlinkSync(h.daily);h.authorize(true);
+    await h.open().resume();await h.open().resume();
+    assert.deepEqual(h.posts,[]);
+    assert.equal(saved.pendingRounds[0].requireVerifiedRun,true);
+  });
+}
+
+for(const code of ["EBUSY","EPERM"]){
+  test("R6 已提交的替换遇到短暂解锁故障仍然成功 · "+code,t=>{
+    const h=setup(t),store=createReportStore(h.layout.data()),lock=h.report+".lock";
+    const unlink=fs.unlinkSync;
+    let attempts=0;
+    t.mock.method(fs,"unlinkSync",file=>{
+      if(file===lock&&!attempts++)throw Object.assign(Error("mock lock"),{code});
+      return unlink(file);
+    });
+    store.setAutomatic(false);
+    assert.equal(store.load().auto,false);
+    assert.equal(fs.existsSync(lock),false);
+    assert.ok(attempts>1&&attempts<=5);
+    store.setAutomatic(true);
+    assert.equal(store.load().auto,true);
+  });
+}
+
+test("R8 百轮冲突持续占锁共用一次退避预算，下一次复核保存全部证据",async t=>{
+  const h=setup(t),lines=[],rows=[];
+  const stamp=at=>h.day.slice(5)+" "+new Date(at).toTimeString().slice(0,8);
+  for(let i=0;i<100;i++){
+    const started=h.start+i*10000;
+    rows.push({id:"conflict-"+i,daily:true,title:"完整日常",status:"成功",started,ended:started+5000});
+    for(const [index,msg] of ["已读取勾选 · 模拟","已收到 MAA 远程回执","队列有报错"].entries())
+      lines.push(stamp(started+index*1000)+" "+msg);
+  }
+  write(h.history,{history:rows,requests:[],pending:[]});
+  write(h.daily,lines.join("\n"));h.advance(1000000);
+  write(h.report,{auto:true,pendingRounds:rows});
+  write(h.report+".lock","another writer");
+  // Count every requested backoff without sleeping for hundreds of seconds.
+  let delay=0;
+  function loadWith(file,id,replacement){
+    const source=require.resolve(file),load=require("node:module").createRequire(source);
+    const ctx={module:{exports:{}},process:{env:{}},Buffer,setTimeout,clearTimeout,Date,
+      require:key=>key===id?replacement:load(key)};
+    require("node:vm").runInNewContext(fs.readFileSync(source,"utf8"),ctx);
+    return ctx.module.exports;
+  }
+  const store=loadWith("../src/main/maa/maa-report-store.cjs","node:timers/promises",{setTimeout:async ms=>{delay+=ms}});
+  const {service}=loadWith("../src/main/maa/maa-bark.cjs","./maa-report-store.cjs",store);
+  const reports=service(h.layout,null,{authorized:h.allowed,key:async()=>"mock",post:async()=>h.posts.push("unexpected")});
+  await reports.resume();
+  assert.ok(delay>0&&delay<=2120,"累计退避 "+delay+" ms");
+  assert.ok(rows.every(r=>/不一致/.test(reports.receipt(r.id))));
+  assert.equal(fs.readFileSync(h.report+".lock","utf8"),"another writer");
+  fs.unlinkSync(h.report+".lock");fs.unlinkSync(h.daily);h.authorize(false);
+  await reports.resume();
+  const saved=JSON.parse(fs.readFileSync(h.report));
+  assert.equal(saved.pendingRounds.filter(r=>r.requireVerifiedRun).length,100);
+  assert.deepEqual(h.posts,[]);
+});
+
+for(const mode of ["other-lock","other-temp","create-failed","cleanup-busy"]){
+  test("R9 清理时复核本次创建的文件身份 · "+mode,t=>{
+    const h=setup(t),store=createReportStore(h.layout.data()),lock=h.report+".lock";
+    const rename=fs.renameSync,open=fs.openSync,save=fs.writeFileSync,unlink=fs.unlinkSync;
+    const failure=Object.assign(Error("mock write"),{code:"EACCES"});
+    let tmp,blocked=false;
+    function deny(file){
+      if(mode==="create-failed"&&typeof file==="string"&&file.startsWith(h.report+".")&&file.endsWith(".tmp")){
+        tmp=file;
+        const fd=open(file,"wx");
+        try{save(fd,"other")}finally{fs.closeSync(fd)}
+        throw failure;
+      }
+    }
+    t.mock.method(fs,"openSync",(file,...args)=>{deny(file);return open(file,...args)});
+    t.mock.method(fs,"writeFileSync",(file,...args)=>{deny(file);return save(file,...args)});
+    t.mock.method(fs,"renameSync",(from,to)=>{
+      if(to!==h.report)return rename(from,to);
+      tmp=from;
+      if(mode==="other-lock"){
+        rename(from,to);
+        rename(lock,lock+".old");save(lock,"other");return;
+      }
+      if(mode==="other-temp"){rename(tmp,tmp+".old");save(tmp,"other")}
+      throw failure;
+    });
+    t.mock.method(fs,"unlinkSync",file=>{
+      if(mode==="cleanup-busy"&&file===tmp&&!blocked){
+        blocked=true;throw Object.assign(Error("mock lock"),{code:"EBUSY"});
+      }
+      return unlink(file);
+    });
+    if(mode==="other-lock"){
+      store.setAutomatic(false);
+      assert.equal(fs.readFileSync(lock,"utf8"),"other");
+    }else{
+      assert.throws(()=>store.setAutomatic(false),error=>error===failure);
+      assert.equal(fs.existsSync(lock),false);
+      if(mode==="cleanup-busy"){assert.ok(blocked);assert.equal(fs.existsSync(tmp),false)}
+      else assert.equal(fs.readFileSync(tmp,"utf8"),"other");
+    }
+  });
+}
+
+test("R10 冗余认领按有效编号去重，历史满额也不写入超限记录",async t=>{
+  const h=setup(t),row=scanRound(h),token="a".repeat(32);
+  const ids=Array.from({length:3000},(_,i)=>"old-"+i);
+  write(h.report,{auto:true,roundIds:ids,roundResults:ids.map(id=>[id,unknown]),
+    roundClaims:[...Array.from({length:3100},()=>[ids[0],token]),["orphan",token],[ids[1],"invalid"]]});
+  let atPost;
+  await h.open({post:async()=>{atPost=JSON.parse(fs.readFileSync(h.report))}}).round(row,true);
+  assert.ok(atPost);
+  assert.equal(atPost.roundClaims.length,2);
+  assert.equal(atPost.roundClaims[0][0],row.id);
+  assert.deepEqual(JSON.parse(fs.readFileSync(h.report)).roundClaims,[[ids[0],token]]);
+});
+
+test("R10 候选战报超过严格 JSON 值数限制时保留原件",t=>{
+  const h=setup(t),raw=JSON.stringify({auto:true,padding:Array(249996).fill(null)});
+  write(h.report,raw);
+  const store=createReportStore(h.layout.data());
+  const snapshot=store.load();
+  assert.throws(()=>store.save({extra:[true,false]},snapshot),{code:"JSON_LIMIT"});
+  assert.ok(fs.readFileSync(h.report,"utf8")===raw);
+  assert.equal(store.load().auto,true);
+});
+
+for(const image of [true,false])for(const mode of ["late","EBUSY","EACCES","EPERM"]){
+  test("R11 提交前识别防重标记，标记创建受阻有限重试 · "+(image?"图片 ":"文字 ")+mode,async t=>{
+    const h=setup(t),row=scanRound(h),file=require("../src/main/maa/maa-report-file.cjs").reportFile(h.layout.data());
+    if(!image)row.daily=false;
+    let attempts=0,closed=0;
+    const writeSync=fs.writeFileSync;
+    t.mock.method(fs,"writeFileSync",(name,...args)=>{
+      if(mode!=="late"&&String(name).endsWith(".unconfirmed")&&!attempts++)
+        throw Object.assign(Error("mock lock"),{code:mode});
+      return writeSync(name,...args);
+    });
+    const check=interceptClaim(t,h,row,(_,prior)=>{
+      if(mode==="late")file.block(row.id);
+      else write(h.report,prior);
+    });
+    const reports=h.open({publish:async()=>({url:"https://mock.invalid/first",close(){closed++}})});
+    await reports.round(row,true);
+    check();
+    const next=h.open();
+    await next.resume();await h.open().resume();
+    assert.deepEqual(h.posts,[]);
+    assert.equal(closed,Number(image));
+    assert.ok(file.blocked(row.id));
+    assert.equal(next.receipt(row.id),unknown);
+    if(mode!=="late")assert.ok(attempts>=2&&attempts<=5);
+  });
+}
+
+for(const mode of ["conflict","wait"]){
+  test("R12 防重标记优先于旧等待提示并同步队列 · "+mode,async t=>{
+    const h=setup(t),row=scanRound(h);
+    row.report=mode==="conflict"?"日常日志与队列结果不一致，等待复核":"日常日志暂时无法核对，战报未发送，等待复核";
+    write(h.history,{history:[row],pending:[],requests:[]});
+    write(h.report,{auto:true,pendingRounds:[{...row,requireVerifiedRun:mode==="conflict"}]});
+    const reports=h.open();
+    require("../src/main/maa/maa-report-file.cjs").reportFile(h.layout.data()).block(row.id);
+    const queue=createQueue({layout:h.layout,remote:{},allowed:h.allowed,reports});
+    await reports.resume();queue.syncReports();
+    assert.equal(reports.receipt(row.id),unknown);
+    assert.equal(queue.snapshot().history[0].report,unknown);
+    assert.equal(readState(h.history).history[0].report,unknown);
+    assert.deepEqual(h.posts,[]);
+  });
+}
+
+for(const mode of ["blocked","expired"]){
+  test("R12 一百条已阻止或过期的队列战报不占新轮名额 · "+mode,async t=>{
+    const h=setup(t),file=require("../src/main/maa/maa-report-file.cjs").reportFile(h.layout.data());
+    const rows=Array.from({length:100},(_,i)=>({id:"old-"+i,ended:Date.now()-(mode==="expired"?86400000:0)}));
+    write(h.report,{auto:true,pendingRounds:rows});
+    if(mode==="blocked")for(const r of rows)file.block(r.id);
+    const reports=h.open();
+    const status=await reports.round({id:"new",source:"电脑",title:"模拟",status:"成功",started:h.start-1000,ended:h.start},true);
+    assert.equal(status,"Bark 已接收");
+    assert.deepEqual(JSON.parse(fs.readFileSync(h.report)).pendingRounds,[]);
+    await h.open().resume();
+    assert.equal(h.posts.length,1);
+  });
 }
 
 for(const image of [true,false])for(const mode of ["before","after","busy"]){
@@ -1216,14 +1577,13 @@ for(const phase of ["staged","rename"])for(const mode of ["switch","read"]){
       }else settling=other.finish("prior",readImage);
       h.authorize(false);
     }
-    const method=phase==="staged"?"writeFileSync":"renameSync",original=fs[method];
+    const method=phase==="staged"?"openSync":"renameSync",original=fs[method];
     const watch=t.mock.method(fs,method,(file,...args)=>{
       if(phase==="rename"&&!entered&&args[0]===h.report&&JSON.parse(fs.readFileSync(file)).roundIds?.[0]===row.id)
         compete();
-      const result=original(file,...args);
-      if(phase==="staged"&&!entered&&typeof file==="string"&&file.startsWith(h.report+".")&&
-        file.endsWith(".tmp")&&JSON.parse(fs.readFileSync(file)).roundIds?.[0]===row.id)compete();
-      return result;
+      if(phase==="staged"&&!entered&&file===h.report+".lock"&&
+        JSON.parse(fs.readFileSync(h.report)).pendingRounds?.[0]?.id===row.id)compete();
+      return original(file,...args);
     });
     await reports.round(row,true);
     watch.mock.restore();

@@ -21,6 +21,84 @@ function setup(t){
   return {home,root,live,src};
 }
 
+for(const interrupted of [false,true])for(const mode of ["marker","lock","active-lock"]){
+  test("R7 托管 MAA 回滚合并防重标记且不恢复旧锁 · "+mode+(interrupted?" 重启":" 即时"),async t=>{
+    const {initialize,paths}=require("../src/main/profile.cjs");
+    const {createVersions}=require("../src/main/devkit/versions.cjs");
+    const {reportFile}=require("../src/main/maa/maa-report-file.cjs");
+    const {service}=require("../src/main/maa/maa-bark.cjs");
+    const {home,live,src}=setup(t);
+    const settings={bin:home,profile:home,appData:home,userData:path.join(home,"user")};
+    const layout=initialize(paths(settings)),lab=initialize(paths({...settings,sandbox:true}));
+    const dir=layout.data("maa"),report=path.join(dir,"reports.json"),lock=report+".lock";
+    const row={id:"pending",source:"定时",title:"模拟",status:"成功",started:Date.now()-1000,ended:Date.now()};
+    const original=JSON.stringify({auto:true,pendingRounds:[row]});
+    write(report,original);
+    const flags=reportFile(dir);
+    flags.block("before");
+    const previous=fs.readdirSync(dir).find(name=>name.endsWith(".unconfirmed"));
+    if(mode==="lock")write(lock,"old");
+    fs.appendFileSync(path.join(src,"worker.py"),"\n# candidate\n");
+    const old=plugins.read(live).digest;
+    const meta=createVersions({layout:lab,root:lab.plugins}).publish("maa",src,plugins.read(src).digest,[],"测试");
+    let digest=old,changed=false;
+    const hooks={layout,root:layout.plugins,busy:()=>false,enabled:a=>a.digest===digest,
+      activate:(_,a)=>{digest=a.digest},resume:async()=>{},confirm:async()=>true,
+      pause:async()=>{if(changed&&interrupted)throw Error("模拟中断")},
+      verify:async(_,a)=>{
+        if(a.digest===old)return {maa:{checked:[]}};
+        changed=true;
+        if(mode==="lock")fs.unlinkSync(lock);
+        if(mode==="active-lock"){
+          fs.unlinkSync(path.join(dir,previous));
+          write(lock,"active");
+        }
+        flags.block(row.id);
+        write(report,{auto:false});
+        throw Error("模拟验证失败");
+      }};
+    const versions=createVersions(hooks);
+    await assert.rejects(versions.change(meta),interrupted?/保留备份/:/模拟验证失败/);
+    if(interrupted)await createVersions({...hooks,pause:async()=>{}}).recover();
+    assert.ok(changed);
+    assert.equal(fs.readFileSync(report,"utf8"),original);
+    if(mode==="active-lock")assert.equal(fs.readFileSync(lock,"utf8"),"active");
+    else assert.equal(fs.existsSync(lock),false);
+    let posts=0;
+    const reports=service(layout,null,{key:async()=>"mock",post:async()=>posts++});
+    await reports.resume();
+    assert.equal(posts,0);
+    assert.ok(flags.blocked(row.id)&&flags.blocked("before"));
+    assert.equal(reports.receipt(row.id),"战报未确认送达");
+  });
+}
+
+for(const damaged of [false,true]){
+  test("R7 旧托管备份含锁时先核验原摘要，恢复只带回数据 · "+(damaged?"受损":"完整"),t=>{
+    const {initialize,paths}=require("../src/main/profile.cjs");
+    const {createVersions,validate}=require("../src/main/devkit/versions.cjs");
+    const {home,live,root}=setup(t),id="maa",key=randomUUID();
+    const layout=initialize(paths({bin:home,profile:home,appData:home,userData:path.join(home,"user")}));
+    const dir=layout.data(id),backup=path.join(root,".versions",id,key),data=path.join(backup,"data");
+    const {digest,version,dataVersion}=validate(live,id);
+    write(path.join(data,"reports.json"),{auto:false});
+    write(path.join(data,"reports.json.lock"),"old");
+    const hash=require("node:crypto").createHash("sha256").update(JSON.stringify(["","dir"]));
+    for(const name of fs.readdirSync(data).sort()){
+      const bytes=fs.readFileSync(path.join(data,name));
+      hash.update(JSON.stringify([name,bytes.length])).update(bytes);
+    }
+    fs.renameSync(live,path.join(backup,"code"));
+    write(path.join(layout.system,"pending-plugin-update.json"),
+      {id,key,old:{id,digest,version,dataVersion},active:false,hadData:true,dataSeal:hash.digest("hex")});
+    if(damaged)write(path.join(data,"reports.json.lock"),"changed");
+    const versions=createVersions({layout,root,activate(){}});
+    if(damaged)assert.throws(()=>versions.recover(),/数据备份校验失败/);
+    else versions.recover();
+    assert.deepEqual(fs.readdirSync(dir),damaged?[]:["reports.json"]);
+  });
+}
+
 for(const local of [false,true]){
   test("按发布文件识别重复版本，保留本机程序与整包授权 · "+local,async t=>{
     const {live,root,src}=setup(t);

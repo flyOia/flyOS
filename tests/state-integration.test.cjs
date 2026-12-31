@@ -50,16 +50,15 @@ for(const phase of ["permission","expired","renewed","accepted"]){
 
 test("战报文件暂存时外部修改，保留新开关和防重编号",async t=>{
   const h=fixture(t);
-  const write=fs.writeFileSync;
+  const open=fs.openSync;
   let staged=false;
   const external=JSON.stringify({auto:false,roundIds:["new","existing"]});
-  t.mock.method(fs,"writeFileSync",(file,...args)=>{
-    const result=write(file,...args);
-    if(!staged&&typeof file==="string"&&file.startsWith(h.file+".")){
+  t.mock.method(fs,"openSync",(file,...args)=>{
+    if(!staged&&file===h.file+".lock"){
       staged=true;
-      write(h.file,external);
+      fs.writeFileSync(h.file,external);
     }
-    return result;
+    return open(file,...args);
   });
   await assert.rejects(h.reports.action({op:"auto",value:true}));
   assert.ok(staged);

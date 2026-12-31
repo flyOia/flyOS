@@ -17,12 +17,17 @@ function program(file,args,stdin,timeout=12000,env={}){
   proc.stdin.end(stdin)
  })
 }
-const ps=(script,env)=>program('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-Command',"$ErrorActionPreference='Stop';$env:PSModulePath=Join-Path $PSHOME 'Modules';"+script],null,12000,env)
+const ps=(script,stdin)=>program('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-Command',"$ErrorActionPreference='Stop';$env:PSModulePath=Join-Path $PSHOME 'Modules';"+script],stdin)
+const keyDigest=bytes=>createHash("sha256").update(bytes).digest("hex")
 async function readKey(file){
- const result=await ps("$s=ConvertTo-SecureString ((Get-Content -LiteralPath $env:FLY_BARK_PATH -Raw).Trim());[Console]::Write([Net.NetworkCredential]::new('',$s).Password)",{FLY_BARK_PATH:file})
+ // Decrypt the same bytes we fingerprint. A second path lookup in the
+ // child could pick up a different file while PowerShell is starting.
+ const encrypted=fs.readFileSync(file)
+ const digest=keyDigest(encrypted)
+ const result=await ps("$r=[IO.StreamReader]::new([Console]::OpenStandardInput());$s=ConvertTo-SecureString ($r.ReadToEnd().Trim());[Console]::Write([Net.NetworkCredential]::new('',$s).Password)",encrypted)
  const key=result.toString().trim()
  if(!/^[A-Za-z0-9_-]{10,100}$/.test(key))throw Error('Bark 配置无效')
- return key
+ return {key,digest}
 }
 async function privateNetwork(){
  const output=await ps("$idx=@(Get-NetConnectionProfile | Where-Object {$_.NetworkCategory -eq 'Private' -and $_.IPv4Connectivity -ne 'Disconnected'} | ForEach-Object {$_.InterfaceIndex});Get-NetIPAddress -AddressFamily IPv4 | Where-Object {$idx -contains $_.InterfaceIndex -and $_.AddressState -eq 'Preferred' -and !$_.SkipAsSource} | ForEach-Object {Write-Output ($_.IPAddress+'/'+$_.PrefixLength)}")
@@ -86,9 +91,15 @@ function service(layout,remote,deps={}){
  const store=createReportStore(home)
  const {load,save}=store
  // Only confirmed absence is terminal. A locked key can be read on a later scan.
- function keyConfigured(){
+ const credentials=async()=>deps.key?{key:await deps.key(keyfile)}:readKey(keyfile)
+ function keyConfigured(digest){
    if(deps.key)return true
-   try{return !!fs.lstatSync(keyfile,{throwIfNoEntry:false})}catch{return undefined}
+   try{
+     const info=fs.lstatSync(keyfile,{throwIfNoEntry:false})
+     if(!info)return false
+     if(!info.isFile()||(digest&&keyDigest(fs.readFileSync(keyfile))!==digest))return undefined
+     return true
+   }catch(error){return error.code==="ENOENT"?false:undefined}
  }
  function withKeyStatus(ticket){
    return ticket?.auto===true&&keyConfigured()===false?{...ticket,noKey:true}:ticket
@@ -162,7 +173,7 @@ function service(layout,remote,deps={}){
  }
  const prefs=()=>{
    const s=load(),last=s.last
-   if(last)last.status=lastStatus(last)
+   if(last){last.status=lastStatus(last);delete last.claimToken}
    if(last?.status===waitingImage){
      if(last.roundId)last.status=reportStatus({id:last.roundId,report:last.status},receipt)
      else if(Date.now()-last.at>=(last.lifetime||600000))last.status=expiredImage
@@ -217,8 +228,7 @@ function service(layout,remote,deps={}){
   if(arg.roundId)entry.roundId=arg.roundId
   let link,submitted=false
   try{
-   let key
-   try{key=await (deps.key||readKey)(keyfile)}catch{throw Error("未能读取本机 Bark 密钥")}
+   const {key,digest}=await credentials().catch(()=>{throw Error("未能读取本机 Bark 密钥")})
    const title=screen?'明日方舟 · 模拟器截图':'明日方舟 · '+r.day.slice(5)+' 日常'+r.state
    const loot=screen?null:r.loot
    const earned=screen?'':loot.items.map(t=>t.name+' ×'+t.qty.toLocaleString('en-US')).join('、')
@@ -266,11 +276,12 @@ function service(layout,remote,deps={}){
      throw Object.assign(Error("授权已变化或截图已过期，请重新操作"),{cancelled:true})
    }
    if(arg.automatic)message.level='passive'
-   const skip=arg.beforePost?.()
+   const skip=arg.beforePost?.(digest)
    if(skip){
     discard(link)
     return await skip
    }
+   if(!arg.roundId&&!keyConfigured(digest))throw Object.assign(Error("Bark 密钥已变化或暂不可读"),{cancelled:true})
    submitted=true
    await (deps.post||post)(message)
    if(link&&entry.roundId)entry.accepted=true
@@ -323,20 +334,23 @@ function service(layout,remote,deps={}){
    while(busy)await new Promise(resolve=>setTimeout(resolve,100))
    const preparing=generation,legacy=row.id.startsWith("daily:")
    let submitted=false
-   function check(s,conflict=false){
+   function check(s,conflict=false,fallback=false){
      if(s.roundIds?.includes(row.id))return store.receipt(row.id)||"此轮已处理"
      if(store.blocked(row.id))return unknown
      if(!store.eligible(s,ticket,row))return store.close(s,row.id,cancelled)
-     if(!s.pendingRounds?.some(item=>item.id===row.id))return unregistered
+     const pending=s.pendingRounds?.find(item=>item.id===row.id)
+     if(!pending)return unregistered
      if(conflict)return store.holdConflict(row.id,ticket)
+     if(fallback&&pending.requireVerifiedRun)return conflicting
+     if(fallback&&store.receipt(row.id)===conflicting)return store.holdConflict(row.id,ticket)
      const configured=keyConfigured()
      if(ticket.noKey===true||configured===false)return store.close(s,row.id,unconfigured)
      if(deps.authorized?.()===false)return "等待授权后发送"
      if(!configured)return "战报准备失败，等待重试"
    }
-   function beforePost(prepared){
-     const current=load()
-     const skip=check(current)
+   function beforePost(prepared,digest){
+     let current=load()
+     const skip=check(current,false,!prepared)
      if(skip)return skip
      // Rendering and publishing are asynchronous. Revalidate the original
      // receipt before claiming the POST, without harvesting a second time.
@@ -344,7 +358,8 @@ function service(layout,remote,deps={}){
        const fresh=legacy?legacyRecord(row,false):dailyRecord(row,false)
        // Retain a conflict even if authorization was revoked during this read.
        const changed=fresh!==logUnavailable&&(fresh===conflicting||(prepared&&!sameExecution(fresh,prepared)))
-       const stop=check(current,!legacy&&changed)
+       current=load()
+       const stop=check(current,!legacy&&changed,!prepared)
        if(stop)return stop
        if(fresh===logUnavailable||changed)return store.waitForLog(current,row.id)
        // Evidence appeared while preparing text. Rebuild from it on the next scan.
@@ -352,11 +367,19 @@ function service(layout,remote,deps={}){
      }
      const bounds=prepared?.depotStatus&&prepared.window
      const claim=store.claim(current,row.id,bounds&&{logId:prepared.id,started:bounds.started,ended:bounds.ended})
-     // Re-read ownership and policy after the replacement. Do not undo a
-     // foreign decision. Both delivery paths enter POST synchronously below.
-     const latest=claim.verify()
+     // Grant checks may re-enter the service or let another process commit.
+     // Check the decrypted snapshot and re-read the claim after those calls.
+     const allowed=permitted(preparing)
+     let configured=keyConfigured(digest)
+     let latest=claim.verify()
      if(!latest)return unknown
-     const configured=keyConfigured(),allowed=permitted(preparing)
+     // Either file can change while the other is being read. Confirm the
+     // ciphertext across the policy read, then finish with the claim and marker.
+     if(digest&&configured){
+       configured=keyConfigured(digest)
+       latest=claim.verify()
+       if(!latest)return unknown
+     }
      if(!store.eligible(latest,ticket,row))return claim.cancel(cancelled)
      if(configured===false)return claim.cancel(unconfigured)
      if(!allowed||preparing!==generation)return claim.release("等待授权后发送")
@@ -401,16 +424,16 @@ function service(layout,remote,deps={}){
    return submitted?store.finish(row.id,result.status):result
  }
  async function deliver(row,r,beforePost){
-   if(r)return send({op:"report",id:r.id,roundId:row.id,record:r,automatic:true,beforePost:()=>beforePost(r)})
+   if(r)return send({op:"report",id:r.id,roundId:row.id,record:r,automatic:true,beforePost:digest=>beforePost(r,digest)})
    busy=true
    const entry={id:row.id,roundId:row.id,kind:"队列战报",at:Date.now()}
    try{
-    const key=await (deps.key||readKey)(keyfile)
+    const {key,digest}=await credentials()
     const details=[row.source+" · "+row.title,Math.round((row.ended-row.started)/1000)+" 秒"]
     if(row.daily)details.push("本轮数据未确认，无法核对作战次数、消耗和掉落")
     if(row.stats?.stage)details.push("已确认作战 "+row.stats.count+" 次 · 用药 "+row.stats.medicine+" · 源石 "+row.stats.stones)
     if(row.detail)details.push(row.detail)
-    const skip=beforePost()
+    const skip=beforePost(null,digest)
     if(skip)return await skip
     try{
       await (deps.post||post)({device_key:key,title:"明日方舟 · "+row.status,body:details.join("\n"),group:"明日方舟",level:"passive",isArchive:"1"})
@@ -491,6 +514,7 @@ function service(layout,remote,deps={}){
     const terminal=ticket?.auto===false?"未开启自动战报":await store.register(row,withKeyStatus(ticket))
     // Register first. Depot history still applies when notifications are off.
     const record=row.daily&&authorized&&permitted(generation)&&dailyRecord(row)
+    if(record===conflicting&&(!terminal||terminal===unregistered))await store.holdConflict(row.id,ticket)
     if(terminal){handingOff.delete(row.id);return terminal}
     if(onRegistered&&!await onRegistered())return unregistered
     handingOff.delete(row.id)
@@ -521,21 +545,20 @@ function service(layout,remote,deps={}){
      if(ready)reconcileDepot(layout,conflicts)
     }catch{log("本次仓库记录不可用")}
     try{
-     store.retireExpiredDaily()
+     // Keep the first report read inside the host's synchronous grant review.
+     const saving=store.holdConflicts(conflicts)
+     if(saving)await saving
+     store.retireInactive()
      restore()
      const {last}=load()
-     if(last?.roundId)store.restoreReceipt(last.roundId,lastStatus(last))
+     if(last?.roundId)store.restoreReceipt(last.roundId,lastStatus(last),last.claimToken)
      await store.flush()
      const current=load()
      try{reconcileImages(current)}catch{log("取图链接状态未保存")}
      pending=current.pending
      const ticket={auto:current.auto,cycle:current.autoCycle}
-     // A withdrawal during reconciliation must not erase observed conflicts.
      for(const row of current.pendingRounds||[]){
-       if(conflicts.has(row.id)&&!current.roundIds?.includes(row.id)&&store.eligible(current,ticket,row))
-         await store.holdConflict(row.id,ticket)
-     }
-     for(const row of current.pendingRounds||[]){
+       if(store.blocked(row.id))continue
        if(row.id.startsWith("daily:"))await enqueueRound(row,null,row.ticket)
        else if(!handingOff.has(row.id))await enqueueRound(row,null,ticket)
      }
@@ -549,7 +572,7 @@ function service(layout,remote,deps={}){
      else log('已超过补发时限或关闭推送，可手动发送')
     }catch{log('待发战报未送达，可手动发送')}
    }
-   resuming=run().finally(()=>{resuming=undefined})
+   resuming=store.scan(run).finally(()=>{resuming=undefined})
    return resuming
   },
   async finish(start){
