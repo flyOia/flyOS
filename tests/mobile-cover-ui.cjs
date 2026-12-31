@@ -200,26 +200,29 @@ app.whenReady().then(async()=>{
       const box=img.getBoundingClientRect(),gap=document.querySelector("#cards article").getBoundingClientRect().top-box.bottom;
       const maxWidth=Math.min(img.naturalWidth,board.width,Math.floor(innerHeight*.46)*img.naturalWidth/img.naturalHeight);
       // Check all four markers on the rendered page as well as in the WebP.
-      const visible=[[.03,.03],[.97,.03],[.03,.97],[.97,.97]].every(([x,y])=>
-        document.elementFromPoint(box.left+x*box.width,box.top+y*box.height)===img);
+      const markersVisible=rect=>[[.03,.03],[.97,.03],[.03,.97],[.97,.97]].every(([x,y])=>
+        document.elementFromPoint(rect.left+x*rect.width,rect.top+y*rect.height)===img);
+      const visible=markersVisible(box);
       const nav=document.querySelector("nav"),clearance=nav.getBoundingClientRect().top-box.bottom;
       const controls=[...document.querySelectorAll("nav a,#offline:not([hidden]) button")].every(el=>{
         const rect=el.getBoundingClientRect();
         return el.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2));
       });
-      let stable=true;
+      let stable=true,scrolledVisible=true;
       if(${!!insets}){
         window.scrollTo(0,48);
         await settle();
+        scrolledVisible=scrollY===48&&markersVisible(img.getBoundingClientRect());
         window.dispatchEvent(new Event("resize"));
         await settle();
         const moved=img.getBoundingClientRect();
-        stable=scrollY>0&&Math.abs(moved.top+scrollY-box.top)<1&&moved.height===box.height;
+        scrolledVisible=scrolledVisible&&markersVisible(moved);
+        stable=Math.abs(moved.top+scrollY-box.top)<1&&moved.height===box.height;
         window.scrollTo(0,0);
         await settle();
         stable=stable&&img.getBoundingClientRect().height===box.height;
       }
-      return {visible,clearance,controls,stable,height:box.height,offline:!document.querySelector("#offline").hidden,
+      return {visible,scrolledVisible,clearance,controls,stable,height:box.height,offline:!document.querySelector("#offline").hidden,
         top:parseFloat(getComputedStyle(document.body).paddingTop),bottom:parseFloat(getComputedStyle(nav).paddingBottom),
         w:innerWidth,h:innerHeight,boardWidth:board.width,ratio:box.width/box.height,center:Math.abs(box.left+box.right-board.left-board.right),
         gap,fit:getComputedStyle(img).objectFit,width:box.width,maxWidth,overflow:document.documentElement.scrollWidth-innerWidth};
@@ -233,7 +236,7 @@ app.whenReady().then(async()=>{
       const padding=width<420&&height<=360?4:8;
       assert.deepEqual([r.top,r.bottom],[padding+insets.top,8+insets.bottom]);
       if(insets.left)assert.equal(r.boardWidth,width-insets.left-insets.right);
-      assert.ok(r.height>=40&&r.stable,JSON.stringify(r));
+      assert.ok(r.height>=40&&r.stable&&r.scrolledVisible,JSON.stringify(r));
       narrow.push(r);
     }
     return r;
@@ -289,6 +292,8 @@ app.whenReady().then(async()=>{
         for(const [width,height] of [[w,h],[h,w]])await checkViewport(width,height,ratio);
       }
     }
+    // Give even the shortest board enough content to scroll the full 48px.
+    state.plugins.push({...state.plugins[0],id:"second"});
     // Reuse the desktop landscape image and rotate its four markers for the portrait case.
     for(const [w,h] of [[1200,750],[750,1200]]){
       image=w===1200?covers[0].bytes:Buffer.from(await page(`(()=>{
@@ -305,8 +310,8 @@ app.whenReady().then(async()=>{
       // Change just the top safe area without resizing the first viewport.
       for(const [width,height,top,side,bottom] of [
         [480,320,47,0,34],[480,320,59,0,34],[539,320,59,0,34],
-        [240,375,0,0,0],[320,480,0,59,21],[540,320,0,70,21],[420,320,59,70,34],
-        [419,320,59,0,34],[360,320,59,0,34],[240,320,59,0,34],
+        [240,375,0,0,0],[240,375,0,59,21],[320,480,0,59,21],[540,320,0,70,21],[420,320,59,70,34],
+        [419,320,59,0,34],[360,320,59,0,34],[240,320,59,0,34],[240,320,0,59,21],
       ])await checkViewport(width,height,w/h,{top,bottom,left:side,right:side});
     }
   }finally{

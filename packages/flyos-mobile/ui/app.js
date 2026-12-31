@@ -7,10 +7,30 @@ const actionLabels = { setStage: "提交明日方舟任务", reserve: "更改空
 const outcomes = { queued:"已提交到电脑队列，请在历史中核对结果", applied:"电脑已更新排队状态",
   launch:"已发送启动请求，请在电脑上核对" };
 
-function canStartQueue(data) {
-  return data && !data.armed && !data.loginRequired && !data.stateUnavailable &&
-    Array.isArray(data.names) && data.names.length > 0 &&
+function validStationNames(data) {
+  return Array.isArray(data?.names) && data.names.length > 0 &&
     data.names.every(name => typeof name === "string" && name.trim());
+}
+
+const stationKey = (data, i) => data.stationRefs?.[i] || data.names[i];
+
+// Remember the whole ordered list across navigation and iframe recreation.
+// Restoring an earlier list cannot make a changed revision safe again.
+function trackStations(previous, { digest, data }) {
+  if (previous?.digest !== digest) previous = undefined;
+  if (!data?.revision) return previous;
+  const valid = validStationNames(data);
+  if (previous?.revision !== data.revision) {
+    const keys = valid ? data.names.map((_, i) => stationKey(data, i)) : [];
+    return { digest, revision: data.revision, keys, invalid: !valid };
+  }
+  if (!valid || previous.keys.length !== data.names.length ||
+      previous.keys.some((key, i) => key !== stationKey(data, i))) previous.invalid = true;
+  return previous;
+}
+
+function canStartQueue(data) {
+  return validStationNames(data) && !data.armed && !data.loginRequired && !data.stateUnavailable;
 }
 
 function reserveValidator(data, { armed, revision, stations }) {
@@ -20,16 +40,16 @@ function reserveValidator(data, { armed, revision, stations }) {
       !stations.every(i => Number.isInteger(i) && i >= 0 && i < data.names.length)) return () => false;
   // Queue revision alone does not identify the stations shown for confirmation.
   const count = data.names.length;
-  const targets = stations.map(i => ({ i, name: data.names[i], ref: data.stationRefs?.[i] || data.names[i] }));
+  const targets = stations.map(i => ({ i, name: data.names[i], ref: stationKey(data, i) }));
   return current => current?.revision === revision && canStartQueue(current) && current.names.length === count &&
-    targets.every(({ i, name, ref }) => current.names[i] === name && (current.stationRefs?.[i] || current.names[i]) === ref);
+    targets.every(({ i, name, ref }) => current.names[i] === name && stationKey(current, i) === ref);
 }
 
-function quickActions(plugin) {
+function quickActions(plugin, queue) {
   const { id, data, actions, status } = plugin;
   if (status !== "ready" || !data) return [];
   if (id === "charger-monitor" && actions.includes("reserve") && data.revision &&
-      (data.armed || canStartQueue(data))) {
+      (data.armed || (!queue?.invalid && canStartQueue(data)))) {
     const payload = { armed:!data.armed, revision:data.revision };
     if (payload.armed) payload.stations = data.names.map((_,i) => i);
     return [{ label:data.armed ? "结束排队" : "开始排队 · 全部关注站点", action:"reserve", payload }];
@@ -64,7 +84,6 @@ function actionSummary(plugin, action, payload) {
 }
 
 async function api(endpoint, body, syncClock) {
-  const startedAt = Date.now();
   const response = await fetch("/api/" + endpoint, {
     credentials: "same-origin",
     referrerPolicy: "same-origin",
@@ -77,7 +96,7 @@ async function api(endpoint, body, syncClock) {
       body: JSON.stringify(body),
     }),
   });
-  syncClock?.(Number(response.headers?.get?.("X-Flyos-Now")), startedAt);
+  syncClock?.(Number(response.headers?.get?.("X-Flyos-Now")));
   if ((endpoint !== "pair" && response.status === 401) || (endpoint === "state" && response.status === 403))
     throw Object.assign(Error(expiredHint), { status: response.status });
   const result = await response.json().catch(() => null);
@@ -96,21 +115,23 @@ async function api(endpoint, body, syncClock) {
 
 // A new connection always starts with a fresh read. Never enqueue a POST or
 // let a late response from a closed connection restore a revoked session.
-function createClient(view, transport = api, listen = () => new EventSource("/api/events")) {
+function createClient(view, transport = api, listen = () => new EventSource("/api/events"), monoNow = () => performance.now()) {
   let generation = 0, stream, timer, delay = 1000, online = false, stopped = true;
-  let session = 0, deviceId, pairing = false, clock;
+  let session = 0, deviceId, pairing = false, clock, clockSeq = 0;
 
-  function syncClock(hostNow, startedAt = Date.now(), receivedAt = Date.now()) {
-    if (!Number.isSafeInteger(hostNow) || hostNow <= 0) return;
-    if (clock && (startedAt < clock.startedAt ||
-        (startedAt === clock.startedAt && hostNow <= clock.hostNow))) return;
-    clock = { startedAt, hostNow, offset: hostNow - receivedAt };
+  // A phone clock adjustment must not change request order or elapsed time.
+  function clockSample(hostNow, seq) {
+    if (Number.isSafeInteger(hostNow) && hostNow > 0) return { seq, hostNow, mono: monoNow() };
   }
 
-  function request(endpoint, body) {
-    const current = generation, owner = session;
-    return transport(endpoint, body, (now, startedAt) => {
-      if (generation === current && session === owner) syncClock(now, startedAt);
+  function syncClock(sample) {
+    if (sample && (!clock || sample.seq >= clock.seq)) clock = sample;
+  }
+
+  function request(endpoint, body, onClock = syncClock) {
+    const current = generation, owner = session, seq = ++clockSeq;
+    return transport(endpoint, body, now => {
+      if (generation === current && session === owner) onClock(clockSample(now, seq));
     });
   }
 
@@ -176,21 +197,19 @@ function createClient(view, transport = api, listen = () => new EventSource("/ap
     try {
       // Associate the response clock with the device in this snapshot.
       let timing;
-      const snapshot = await transport(pair ? "pair" : "state", pair, (now, startedAt) => {
-        timing = [now, startedAt, Date.now()];
-      });
+      const snapshot = await request(pair ? "pair" : "state", pair, sample => { timing = sample; });
       if (generation !== current) return;
       pairing = false;
       acceptDevice(snapshot);
       activeSession = session;
-      if (timing) syncClock(...timing);
+      syncClock(timing);
       view.render(snapshot, { connected: true });
       let revision = snapshot.device?.revision;
       stream = listen();
       function heartbeat(event) {
         if (generation !== current) return;
         if (event?.data) {
-          try { syncClock(JSON.parse(event.data)?.now); } catch {}
+          try { syncClock(clockSample(JSON.parse(event.data)?.now, ++clockSeq)); } catch {}
         }
         clearTimeout(timer);
         timer = setTimeout(offline, 25_000);
@@ -269,15 +288,17 @@ function createClient(view, transport = api, listen = () => new EventSource("/ap
     resume() { if (!stopped) return connect(); },
     get online() { return online; },
     get session() { return session; },
-    get now() { return clock && Date.now() + clock.offset; },
+    get now() { return clock && Math.round(clock.hostNow + Math.max(0, monoNow() - clock.mono)); },
   };
 }
 
-function frameData({ plugin, detail }, { online, now }) {
+function frameData({ plugin, detail, queue }, { online, now }) {
+  let actions = online ? plugin.actions : [];
+  if (queue?.invalid && !plugin.data?.armed) actions = actions.filter(action => action !== "reserve");
   return {
     type: "fly:data", data: plugin.data, updatedAt: plugin.updatedAt, now,
     status: plugin.status, error: plugin.error, detail,
-    online, actions: online ? plugin.actions : [],
+    online, actions,
   };
 }
 
@@ -408,6 +429,7 @@ function mount() {
   const client = createClient({ status, render, clear: clearSession, signedOut });
   const menu = $("shortcuts"), cover = $("cover");
   let snapshot, token, noticeTimer, stale = false, menuCard;
+  let queue, pendingStart;
 
   function fitCover() {
     if (cover.hidden) return;
@@ -435,15 +457,17 @@ function mount() {
     noticeTimer = setTimeout(() => { $("notice").hidden = true; }, 4500);
   }
 
-  function ask(title, details) {
+  function ask(title, details, validateStart) {
     if (dialog.open || dialog.onclose || !client.online || document.hidden) return Promise.resolve(false);
     $("question").textContent = title;
     $("params").textContent = details;
     dialog.returnValue = "";
+    pendingStart = validateStart;
     dialog.showModal();
     return new Promise(resolve => {
       dialog.onclose = () => {
         dialog.onclose = null;
+        pendingStart = null;
         $("question").textContent = $("params").textContent = "";
         resolve(dialog.returnValue === "yes");
       };
@@ -466,6 +490,7 @@ function mount() {
 
   function clearSession() {
     snapshot = null;
+    queue = undefined;
     stale = false;
     clearTimeout(noticeTimer);
     if (dialog.open) dialog.close("no");
@@ -505,7 +530,7 @@ function mount() {
     button.disabled = !client.online || plugin.status === "refreshing" || button.hasAttribute("aria-busy");
     button.classList.toggle("refreshing", plugin.status === "refreshing");
     element.querySelector(".more").disabled = !client.online;
-    if (menu.open && menuCard === card && card.menuState !== JSON.stringify(quickActions(plugin))) menu.close();
+    if (menu.open && menuCard === card && card.menuState !== JSON.stringify(quickActions(plugin, card.queue))) menu.close();
     if (!frame) return;
     frame.inert = !client.online;
     if (card.loaded) frame.contentWindow?.postMessage(frameData(card, client), "*");
@@ -526,16 +551,20 @@ function mount() {
   }
 
   async function requestAction(card, action, requestId, payload, source) {
-    const { plugin } = card;
+    const { plugin, queue: revision } = card;
     const title = actionLabels[action];
+    const starting = action === "reserve" && payload.armed === true;
     const validReserve = action === "reserve" && reserveValidator(plugin.data, payload);
     const valid = () => client.online && !document.hidden && cards.get(plugin.id) === card &&
       (!source || card.frame?.contentWindow === source) &&
       card.plugin.digest === plugin.digest && card.plugin.actions.includes(action) &&
+      (!starting || (revision === card.queue && !revision?.invalid)) &&
       card.plugin.status === "ready" && (!validReserve || validReserve(card.plugin.data));
     if (!title || !valid()) throw Error("操作已失效，请刷新");
     const summary = (plugin.data?.sandbox ? "模拟操作\n" : "") + actionSummary(plugin, action, payload);
-    if (!await ask("确认" + title + "？", summary)) throw Error("未确认操作");
+    const confirmed = await ask("确认" + title + "？", summary, starting ? valid : null);
+    if (starting && revision?.invalid) throw Error("站点列表已变更，请等待电脑更新后重新选站");
+    if (!confirmed) throw Error("未确认操作");
     if (!valid()) throw Error("状态已变更，请重新确认");
     const result = await client.post("action", { id:plugin.id, action, requestId, payload });
     const message = outcomes[result.outcome] || "已提交，请核对电脑状态";
@@ -546,7 +575,8 @@ function mount() {
   function shortcuts(card) {
     if (!client.online || dialog.open || menu.open || document.hidden) return;
     menuCard = card;
-    card.menuState = JSON.stringify(quickActions(card.plugin));
+    const actions = quickActions(card.plugin, card.queue);
+    card.menuState = JSON.stringify(actions);
     const root = $("choices");
     $("shortcutTitle").textContent = card.plugin.name;
     root.replaceChildren();
@@ -559,7 +589,7 @@ function mount() {
       };
       root.append(button);
     }
-    for (const { label, action, payload } of quickActions(card.plugin)) {
+    for (const { label, action, payload } of actions) {
       choice(label, () => requestAction(card, action, crypto.randomUUID(), payload));
     }
     if (card.plugin.page) choice("查看详情", () => { location.hash = "plugin/" + card.plugin.id; });
@@ -635,6 +665,8 @@ function mount() {
   function render(state, { navigation = false, connected = false } = {}) {
     snapshot = state;
     const { plugins, device } = state;
+    const charger = plugins.find(plugin => plugin.id === "charger-monitor");
+    if (charger) queue = trackStations(queue, charger);
     gate.hidden = true;
     board.hidden = false;
     const route = location.hash;
@@ -677,8 +709,10 @@ function mount() {
     for (const plugin of visible) {
       const card = cards.get(plugin.id) || createCard(plugin, !!detail, frameUrl(plugin));
       card.plugin = plugin;
+      if (plugin === charger) card.queue = queue;
       update(card);
     }
+    if (dialog.open && pendingStart && !pendingStart()) dialog.close("no");
     if (!navigation) stale = false;
     fitCover();
   }

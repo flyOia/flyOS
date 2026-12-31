@@ -105,28 +105,48 @@ header { min-height: 36px }
   .heading:has(+ #cover:not([hidden])) #subtitle { margin:0 }
 }
 @media (max-height: 360px) {
-  /* Let the header wrap first. Two banner lines need 9 characters at 14px
-     plus 60px for the button, padding and gap. */
+  #offline { position: static }
+  /* Safe areas can leave too little width even for the compact header and
+     banner. Wrap them onto separate lines before squeezing the text. */
   body:has(#offline:not([hidden])):has(#cover:not([hidden])) {
-    display: grid; grid-template-columns: minmax(0, max-content) minmax(min(186px, 67%), 1fr); column-gap: 8px;
+    display: flex; flex-wrap: wrap; column-gap: 8px;
   }
-  body:has(#cover:not([hidden])) header:has(+ #offline:not([hidden])) { flex-wrap: wrap; row-gap: 1px; align-content: center }
+  body:has(#cover:not([hidden])) header:has(+ #offline:not([hidden])) {
+    flex: 1 0 var(--header-width, 84px); max-width: max-content;
+    flex-wrap: wrap; row-gap: 1px; align-content: center;
+  }
   body:has(#cover:not([hidden])) #status[data-state="offline"] { padding: 3px 7px }
-  body:has(#cover:not([hidden])) #offline { margin-top: 0; gap: 4px; padding-left: 8px }
+  body:has(#cover:not([hidden])) #offline {
+    flex: 1 0 min(100%, var(--banner-width, 186px)); margin-top: 0; gap: 4px; padding-left: 8px;
+  }
   body:has(#cover:not([hidden])) #offline button { padding-inline: 8px }
-  #offline:not([hidden]) ~ main { grid-column: 1 / -1 }
+  #offline:not([hidden]) ~ main { flex: 0 0 100%; min-width: 0 }
 }
-@media (max-width: 419px) and (max-height: 360px) {
-  body:has(#cover:not([hidden])) { padding-top: calc(4px + env(safe-area-inset-top)) }
-  body:has(#offline:not([hidden])):has(#cover:not([hidden])) { column-gap: 4px }
+@media (max-width: 419px) and (max-height: 500px) {
+  body:has(#offline:not([hidden])):has(#cover:not([hidden])) {
+    --header-width: 64px; --banner-width: 140px; column-gap: 4px;
+  }
+  body:has(#cover:not([hidden])) header { flex-wrap: wrap; min-height: 24px; gap: 4px }
   body:has(#cover:not([hidden])) .logo { font-size: 16px; gap: 4px }
   body:has(#cover:not([hidden])) .logo svg { width: 16px; height: 16px }
   body:has(#cover:not([hidden])) #status[data-state] { padding: 2px 4px; font-size: 11px; gap: 3px }
-  body:has(#cover:not([hidden])) #offline { padding-left: 6px; font-size: 12px; line-height: 1.4 }
+  body:has(#cover:not([hidden])) #offline { padding-left: 6px; gap: 4px; font-size: 12px; line-height: 1.4 }
   body:has(#cover:not([hidden])) #offline button { padding: 6px 10px; min-height: 44px }
   .heading:has(+ #cover:not([hidden])) { margin: 4px 0 6px }
   .heading:has(+ #cover:not([hidden])) #title { font-size: 20px }
   .heading:has(+ #cover:not([hidden])) #subtitle { font-size: 12px }
+}
+@media (max-width: 419px) and (max-height: 360px) {
+  body:has(#cover:not([hidden])) { padding-top: calc(4px + env(safe-area-inset-top)) }
+}
+@media (max-width: 300px) and (max-height: 400px) {
+  /* A 240px viewport can leave only 122px between the side insets. */
+  body:has(#cover:not([hidden])) .logo { font-size: 14px; gap: 2px }
+  body:has(#cover:not([hidden])) #offline { padding: 2px 2px 2px 6px; gap: 2px; font-size: 11px; line-height: 1.25 }
+  body:has(#cover:not([hidden])) #offline button { min-width: 44px }
+  .heading:has(+ #cover:not([hidden])) { margin: 2px 0 4px }
+  .heading:has(+ #cover:not([hidden])) #title { font-size: 18px; line-height: 1.2 }
+  .heading:has(+ #cover:not([hidden])) #subtitle { font-size: 11px; line-height: 1.1 }
 }
 #unavailable { margin:0 0 14px; padding:10px 13px; background:#fff0e0; color:var(--rust); font-size:14px; border-radius:13px }
 #back { display: inline-flex; align-items: center; font-size: 15px; color: var(--green); min-height: 44px; margin-top: 12px }

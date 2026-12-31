@@ -15,7 +15,7 @@ test("刷新和历史数据提示保留成功时间，首次失败不显示虚�
   assert.equal(sampleLabel({ updatedAt: null, status: "error", error: "数据暂不可用" }), "数据暂不可用");
 });
 
-function setup(t, respond) {
+function setup(t, respond, monoNow = () => 0) {
   const snapshots = [], statuses = [], reasons = [], streams = [], requests = [];
   const view = {
     render: value => snapshots.push(value),
@@ -32,7 +32,7 @@ function setup(t, respond) {
     stream.state = value => stream.emit("state", { data: JSON.stringify(value) });
     streams.push(stream);
     return stream;
-  });
+  }, monoNow);
   t.after(() => client.end());
   return { client, snapshots, statuses, reasons, streams, requests };
 }
@@ -604,17 +604,18 @@ for (const skew of [-600_000, 600_000]) {
     const at = 1_800_000_000_000;
     t.mock.timers.enable({ apis: ["Date"], now: at + skew });
     const sample = { device: { revision: 1 }, plugins: [{ data: { now: at / 1000 }, updatedAt: at, actions: [] }] };
-    let hostTime = at;
+    let hostTime = at, mono = 0;
     t.mock.method(globalThis, "fetch", async () => Response.json(sample, {
       headers: { "X-Flyos-Now": String(hostTime) },
     }));
-    const { client, streams, snapshots } = setup(t, api);
+    const { client, streams, snapshots } = setup(t, api, () => mono);
     await client.connect();
     streams[0].state(sample);
     assert.deepEqual(snapshots[0], sample);
     const message = (status, detail) => frameData({ plugin: { ...sample.plugins[0], status }, detail }, client);
     assert.equal(message("ready", false).now, at);
     t.mock.timers.tick(420_000);
+    mono += 420_000;
     for (const status of ["ready", "stale", "refreshing"]) {
       const msg = message(status, true);
       assert.equal(msg.type, "fly:data");
@@ -624,6 +625,7 @@ for (const skew of [-600_000, 600_000]) {
     hostTime = at + 425_000;
     streams[0].emit("ping", { data: JSON.stringify({ now: hostTime }) });
     t.mock.timers.tick(1000);
+    mono += 1000;
     assert.equal(message("ready", false).now, hostTime + 1000);
     hostTime += 2000;
     client.offline();
@@ -631,6 +633,40 @@ for (const skew of [-600_000, 600_000]) {
     streams[0].emit("ping", { data: JSON.stringify({ now: at }) });
     assert.equal(message("stale", true).now, hostTime);
   });
+}
+
+for (const jump of [-600_000, 600_000]) {
+  for (const source of ["ping", "http"]) {
+    test("系统时间调整 " + jump / 1000 + " 秒，卡片按单调时间推进并接受新的 " + source + " 校时", async t => {
+      const at = 1_800_000_000_000, age = jump < 0 ? 900_000 : 120_000;
+      t.mock.timers.enable({ apis: ["Date"], now: at + age - jump });
+      let mono = 100;
+      const late = Promise.withResolvers();
+      const sample = { device: { id: "A" }, plugins: [] };
+      const reply = (result, ms) => Response.json(result, { headers: { "X-Flyos-Now": String(at + ms) } });
+      t.mock.method(globalThis, "fetch", async url => {
+        if (url === "/api/state") return reply(sample, age);
+        if (url === "/api/refresh") return late.promise;
+        return reply({ ok: true, requestId: "new" }, age + 5000);
+      });
+      const { client, streams } = setup(t, api, () => mono);
+      await client.connect();
+      streams[0].state(sample);
+      const elapsed = () => frameData({ detail: true, plugin: { status: "stale", updatedAt: at } }, client).now - at;
+      const pending = client.post("refresh", {});
+      t.mock.timers.setTime(at + age);
+      mono += 16.75;
+      streams[0].state(sample);
+      assert.equal(elapsed(), age + 17);
+      if (source === "ping") streams[0].emit("ping", { data: JSON.stringify({ now: at + age + 5000 }) });
+      else await client.post("action", { requestId: "new" });
+      assert.equal(elapsed(), age + 5000);
+      mono += 1000;
+      late.resolve(reply({ ok: true }, age - 10_000));
+      await pending;
+      assert.equal(elapsed(), age + 6000);
+    });
+  }
 }
 
 test("未同步时钟时省略卡片时间，旧版和无效心跳不覆盖有效时钟", async t => {
@@ -816,7 +852,7 @@ async function mountedBoard() {
   vm.runInNewContext(fs.readFileSync(require.resolve("../packages/flyos-mobile/ui/app.js"), "utf8"), {
     window, document, location, history: { replaceState() { location.hash = ""; } },
     ResizeObserver: Observer, MutationObserver: Observer, EventSource: Stream,
-    fetch, URLSearchParams, AbortSignal, TextEncoder, crypto, setTimeout() {}, clearTimeout() {},
+    fetch, URLSearchParams, AbortSignal, TextEncoder, crypto, performance, setTimeout() {}, clearTimeout() {},
   });
   function push(changes = {}) {
     Object.assign(data, changes);
@@ -828,6 +864,9 @@ async function mountedBoard() {
   return {
     nodes, posts, messages, push, plugin,
     article: () => article,
+    menu() { article.querySelector(".more").onclick(); return nodes.choices.first; },
+    navigate(tab) { location.hash = "#" + tab; window.hashchange(); },
+    async reconnect() { window.offline(); window.online(); await settled(); push(); },
     send(payload) {
       const type = payload ? "fly:action" : "fly:refresh";
       return window.message({ source: frame.contentWindow, origin: "null",
@@ -945,4 +984,100 @@ test("排队确认期间非目标站点改名，选中的站点仍可正常提�
   await task;
   assert.equal(ui.posts.length, 1);
   assert.deepEqual(ui.posts[0].body.payload, reserve);
+});
+
+for (const [label, changes] of [
+  ["名称缺失", { names: null }], ["空列表", { names: [] }], ["空名称", { names: ["甲", "", "丙"] }],
+  ["空白名称", { names: ["甲", " ", "丙"] }], ["非字符串", { names: ["甲", 2, "丙"] }],
+  ["列表缩短", { names: ["甲"] }], ["列表增加", { names: ["甲", "乙", "丙", "丁"] }],
+  ["同名换站", { stationRefs: ["new", "b", "c"] }], ["非目标换站", { stationRefs: ["a", "other", "c"] }],
+  ["站点顺序变化", { stationRefs: ["a", "c", "b"] }],
+]) {
+  test("排队确认中" + label + "又恢复，立即关闭原确认且本修订号不再开放排队", async () => {
+    const ui = await mountedBoard();
+    const original = { ...ui.plugin.data };
+    const pending = ui.send(reserve);
+    assert.equal(ui.nodes.confirm.open, true);
+    ui.push(changes);
+    const closed = !ui.nodes.confirm.open;
+    ui.push(original);
+    if (ui.nodes.confirm.open) ui.nodes.accept.onclick();
+    await pending;
+    assert.deepEqual(ui.posts, []);
+    assert.ok(closed);
+    assert.equal(ui.messages.at(-1).ok, false);
+    assert.doesNotMatch(ui.menu().textContent, /开始排队/);
+    ui.nodes.dismiss.onclick();
+    const again = ui.send(reserve);
+    assert.ok(!ui.nodes.confirm.open);
+    await again;
+    assert.deepEqual(ui.posts, []);
+    ui.push({ revision: "new" });
+    const restart = ui.menu();
+    assert.match(restart.textContent, /开始排队/);
+    const task = restart.onclick();
+    ui.nodes.accept.onclick();
+    await task;
+    assert.equal(ui.posts.length, 1);
+    assert.equal(ui.posts[0].body.payload.revision, "new");
+  });
+}
+
+test("同一修订号换站后快捷菜单和旧按钮都不能开始排队，切页、重连也不解锁", async () => {
+  const ui = await mountedBoard();
+  const oldButton = ui.menu();
+  assert.match(oldButton.textContent, /开始排队/);
+  ui.push({ stationRefs: ["a", "new", "c"] });
+  assert.equal(ui.nodes.shortcuts.open, false);
+  assert.doesNotMatch(ui.menu().textContent, /开始排队/);
+  ui.nodes.dismiss.onclick();
+  const task = oldButton.onclick();
+  assert.ok(!ui.nodes.confirm.open);
+  await task;
+  ui.push({ stationRefs: ["a", "b", "c"] });
+  ui.navigate("device");
+  ui.navigate("home");
+  await ui.reconnect();
+  assert.doesNotMatch(ui.menu().textContent, /开始排队/);
+  ui.nodes.dismiss.onclick();
+  assert.deepEqual(ui.posts, []);
+  assert.deepEqual(Array.from(ui.messages.filter(m => m.type === "fly:data").at(-1).actions), []);
+});
+
+test("没有站点代号时按名称识别，离开首页时的变化仍有效，换插件版本或设备后重新核对", async () => {
+  const ui = await mountedBoard();
+  ui.push({ stationRefs: null, revision: "no-refs" });
+  ui.navigate("device");
+  ui.push({ names: ["甲", "乙", "丁"] });
+  ui.push({ names: ["甲", "乙", "丙"] });
+  ui.navigate("home");
+  assert.doesNotMatch(ui.menu().textContent, /开始排队/);
+  ui.nodes.dismiss.onclick();
+  ui.plugin.digest = "new-build";
+  ui.push();
+  assert.match(ui.menu().textContent, /开始排队/);
+  ui.nodes.dismiss.onclick();
+  ui.push({ names: null });
+  ui.push({ names: ["甲", "乙", "丙"] });
+  assert.doesNotMatch(ui.menu().textContent, /开始排队/);
+  ui.nodes.dismiss.onclick();
+  await ui.replace(false);
+  assert.match(ui.menu().textContent, /开始排队/);
+});
+
+test("首次即缺站点的修订号不能靠恢复名称开启排队，结束已有排队的确认不被换站取消", async () => {
+  const ui = await mountedBoard();
+  ui.push({ revision: "missing", names: null });
+  ui.push({ names: ["甲"] });
+  assert.doesNotMatch(ui.menu().textContent, /开始排队/);
+  ui.nodes.dismiss.onclick();
+  ui.push({ armed: true });
+  const end = ui.menu();
+  assert.equal(end.textContent, "结束排队");
+  const task = end.onclick();
+  ui.push({ names: null, loginRequired: true });
+  assert.equal(ui.nodes.confirm.open, true);
+  ui.nodes.accept.onclick();
+  await task;
+  assert.deepEqual(ui.posts.map(post => post.body.payload), [{ armed: false, revision: "missing" }]);
 });
