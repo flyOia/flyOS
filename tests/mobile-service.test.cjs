@@ -13,11 +13,13 @@ const { mobileBridge } = require("../src/main/mobile.cjs");
 const { read, sample } = require("../src/main/plugins.cjs");
 const { createDevices, sessionCookie } = require("../packages/flyos-mobile/services/devices.cjs");
 const { createEvents } = require("../packages/flyos-mobile/services/server.cjs");
+const { api, createClient, renderCover } = require("../packages/flyos-mobile/ui/app.js");
 
 const root = path.resolve(__dirname, "..");
 const demo = read(path.join(root, "examples/mobile-demo"));
 const host = read(path.join(root, "packages/flyos-mobile"));
 const loopback = "127.0.0.1";
+const webp = "data:image/webp;base64,UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA";
 const grant = (plugin, actions = []) => ({ id: plugin.id, digest: plugin.digest, actions });
 
 function temporary(t) {
@@ -132,9 +134,9 @@ function client({ port, origin, ca }) {
     }
     const chunks = [];
     for await (const chunk of res) chunks.push(chunk);
-    const text = Buffer.concat(chunks).toString();
+    const bytes = Buffer.concat(chunks), text = bytes.toString();
     return {
-      status: res.statusCode, text, headers: res.headers,
+      status: res.statusCode, text, bytes, headers: res.headers,
       json: res.headers["content-type"]?.startsWith("application/json") ? JSON.parse(text) : undefined,
       cookie: res.headers["set-cookie"]?.[0].split(";")[0],
     };
@@ -586,7 +588,6 @@ test("仅配对设备可读取共享插画，取消共享和撤权立即终止�
   assert.equal(json.cover, undefined);
   assert.throws(() => bridge.cover("file:///unknown"));
   assert.throws(() => bridge.cover("data:image/webp;base64,ZmFrZQ=="));
-  const webp = "data:image/webp;base64,UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA";
   bridge.cover(webp);
   const first = (await request("/api/state", null, cookie)).json.cover;
   assert.match(first, /^\/api\/cover\/.+\.webp$/);
@@ -943,5 +944,92 @@ for (const scenario of ["unchanged","extend","other-plugin","other-action","othe
     assert.equal(duplicate.status,scenario==="revoked"?401:scenario==="drop"?403:409);
     assert.equal(calls,1);
     if(scenario==="extend")assert.equal(status().devices[0].expiresAt,null);
+  });
+}
+
+for (const [operation, status] of [
+  ["续期", 401], ["续期", 403], ["重连", 401], ["重连", 403],
+  ["action", 401], ["refresh", 401], ["logout", 401], ["logout", 200],
+  ["头图", 401], ["头图", 403],
+]) {
+  test("另一标签页重新配对后，旧" + operation + "的 " + status + " 不影响新设备", { timeout: 10000 }, async t => {
+    const { bridge, pair, request } = await setup(t);
+    if (operation === "头图") bridge.cover(webp);
+    const first = await pair();
+    let cookie = first.cookie, held = first.json.cover, stream, latest;
+    const release = Promise.withResolvers(), received = Promise.withResolvers();
+    const signs = [], images = [];
+    const shown = Promise.withResolvers();
+    const image = { hidden: true, dataset: {}, removeAttribute() { this.src = null; }, async decode() {} };
+    const fallback = { toggleAttribute() { if (!image.hidden) shown.resolve(); } };
+
+    // Each request keeps the cookie it started with. Delay delivery even if
+    // the real browser would have cancelled the obsolete request already.
+    t.mock.method(globalThis, "fetch", async (url, options) => {
+      const sent = cookie, delayed = held === url;
+      if (url === first.json.cover) images.push(options.signal);
+      if (delayed) {
+        held = null;
+        if (status !== 200) await release.promise;
+      }
+      const result = await request(url, options.body && JSON.parse(options.body), sent,
+        delayed && status === 403 ? { Origin: "https://other.test" } : undefined);
+      if (delayed) {
+        received.resolve(result.status);
+        if (status === 200) await release.promise;
+      }
+      return new Response(result.bytes, { status: result.status, headers: result.headers });
+    });
+    const board = createClient({
+      render(next, { connected } = {}) {
+        latest = next;
+        renderCover(image, fallback, "home", next.cover, connected, board.end);
+      },
+      clear() { renderCover(image, fallback, "out"); },
+      status() {}, signedOut(reason) { signs.push(reason); },
+    }, api, () => {
+      const events = new EventEmitter();
+      events.addEventListener = events.on;
+      events.state = value => events.emit("state", { data: JSON.stringify(value) });
+      events.close = () => { events.closed = true; events.source?.close(); };
+      return stream = events;
+    });
+    t.after(() => { release.resolve(); board.end(); });
+    async function open() {
+      await board.connect();
+      stream.source = await request("/api/events", null, cookie);
+      stream.state(await stream.source.event("state"));
+      assert.ok(board.online);
+    }
+    await open();
+    let task;
+    if (operation === "续期" || operation === "重连") {
+      held = "/api/state";
+      if (operation === "续期") stream.state({ ...latest, device: { ...latest.device, revision: 2 } });
+      else task = board.resume();
+    } else if (operation !== "头图") {
+      held = "/api/" + operation;
+      task = board.post(operation, { id: demo.id }).catch(error => error);
+    }
+    board.offline();
+    if (status === 200) await received.promise;
+    const second = await pair(undefined, cookie);
+    assert.notEqual(second.json.device.id, first.json.device.id);
+    cookie = second.cookie;
+    await open();
+    release.resolve();
+    assert.equal(await received.promise, status);
+    await task;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(latest.device.id, second.json.device.id);
+    assert.deepEqual(signs, []);
+    assert.ok(board.online && !stream.closed);
+    if (operation === "头图") {
+      assert.equal(second.json.cover, first.json.cover);
+      assert.equal(images.length, 2);
+      assert.ok(images[0].aborted);
+      await shown.promise;
+      assert.equal(image.hidden, false);
+    }
   });
 }

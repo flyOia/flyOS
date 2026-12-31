@@ -7,11 +7,29 @@ const actionLabels = { setStage: "提交明日方舟任务", reserve: "更改空
 const outcomes = { queued:"已提交到电脑队列，请在历史中核对结果", applied:"电脑已更新排队状态",
   launch:"已发送启动请求，请在电脑上核对" };
 
+function canStartQueue(data) {
+  return data && !data.armed && !data.loginRequired && !data.stateUnavailable &&
+    Array.isArray(data.names) && data.names.length > 0 &&
+    data.names.every(name => typeof name === "string" && name.trim());
+}
+
+function reserveValidator(data, { armed, revision, stations }) {
+  if (armed === false) return current => current?.revision === revision;
+  if (armed !== true || !revision || !canStartQueue(data) || !Array.isArray(stations) || !stations.length ||
+      new Set(stations).size !== stations.length ||
+      !stations.every(i => Number.isInteger(i) && i >= 0 && i < data.names.length)) return () => false;
+  // Queue revision alone does not identify the stations shown for confirmation.
+  const count = data.names.length;
+  const targets = stations.map(i => ({ i, name: data.names[i], ref: data.stationRefs?.[i] || data.names[i] }));
+  return current => current?.revision === revision && canStartQueue(current) && current.names.length === count &&
+    targets.every(({ i, name, ref }) => current.names[i] === name && (current.stationRefs?.[i] || current.names[i]) === ref);
+}
+
 function quickActions(plugin) {
   const { id, data, actions, status } = plugin;
   if (status !== "ready" || !data) return [];
   if (id === "charger-monitor" && actions.includes("reserve") && data.revision &&
-      (data.armed || (!data.loginRequired && !data.stateUnavailable && data.names?.length))) {
+      (data.armed || canStartQueue(data))) {
     const payload = { armed:!data.armed, revision:data.revision };
     if (payload.armed) payload.stations = data.names.map((_,i) => i);
     return [{ label:data.armed ? "结束排队" : "开始排队 · 全部关注站点", action:"reserve", payload }];
@@ -46,6 +64,7 @@ function actionSummary(plugin, action, payload) {
 }
 
 async function api(endpoint, body, syncClock) {
+  const startedAt = Date.now();
   const response = await fetch("/api/" + endpoint, {
     credentials: "same-origin",
     referrerPolicy: "same-origin",
@@ -58,7 +77,7 @@ async function api(endpoint, body, syncClock) {
       body: JSON.stringify(body),
     }),
   });
-  syncClock?.(Number(response.headers?.get?.("X-Flyos-Now")));
+  syncClock?.(Number(response.headers?.get?.("X-Flyos-Now")), startedAt);
   if ((endpoint !== "pair" && response.status === 401) || (endpoint === "state" && response.status === 403))
     throw Object.assign(Error(expiredHint), { status: response.status });
   const result = await response.json().catch(() => null);
@@ -79,15 +98,34 @@ async function api(endpoint, body, syncClock) {
 // let a late response from a closed connection restore a revoked session.
 function createClient(view, transport = api, listen = () => new EventSource("/api/events")) {
   let generation = 0, stream, timer, delay = 1000, online = false, stopped = true;
-  let session = 0, clockOffset = null;
+  let session = 0, deviceId, pairing = false, clock;
 
-  function syncClock(now) {
-    if (Number.isSafeInteger(now) && now > 0) clockOffset = now - Date.now();
+  function syncClock(hostNow, startedAt = Date.now(), receivedAt = Date.now()) {
+    if (!Number.isSafeInteger(hostNow) || hostNow <= 0) return;
+    if (clock && (startedAt < clock.startedAt ||
+        (startedAt === clock.startedAt && hostNow <= clock.hostNow))) return;
+    clock = { startedAt, hostNow, offset: hostNow - receivedAt };
   }
 
   function request(endpoint, body) {
-    const current = generation;
-    return transport(endpoint, body, now => { if (generation === current) syncClock(now); });
+    const current = generation, owner = session;
+    return transport(endpoint, body, (now, startedAt) => {
+      if (generation === current && session === owner) syncClock(now, startedAt);
+    });
+  }
+
+  function changeSession() {
+    session++;
+    delay = 1000;
+    deviceId = clock = undefined;
+    view.clear?.();
+  }
+
+  function acceptDevice(snapshot) {
+    // Another tab may have replaced the shared cookie while SSE was down.
+    const id = snapshot.device?.id;
+    if (deviceId !== undefined && id !== deviceId) changeSession();
+    deviceId = id;
   }
 
   function reset() {
@@ -99,15 +137,15 @@ function createClient(view, transport = api, listen = () => new EventSource("/ap
   }
 
   function end(reason, cause) {
-    session++;
-    clockOffset = null;
     reset();
     stopped = true;
+    pairing = false;
+    changeSession();
     view.signedOut(reason, cause);
   }
 
   function offline() {
-    if (stopped) return;
+    if (stopped || pairing) return;
     reset();
     view.status("offline");
     timer = setTimeout(() => connect(), delay);
@@ -115,26 +153,37 @@ function createClient(view, transport = api, listen = () => new EventSource("/ap
   }
 
   async function connect(pair) {
+    // The pair response sets the cookie. Never read the old one in parallel.
+    if (pairing) return;
     const wasOnline = online;
-    if (pair) {
-      session++;
-      clockOffset = null;
-    }
     reset();
+    if (pair) {
+      pairing = true;
+      changeSession();
+    }
     stopped = false;
-    const current = generation, activeSession = session;
-    // A reconnect supersedes data and network failures. A denial still applies
-    // until the user signs out or starts a new pairing.
-    function stateFailed(error) {
-      if (session !== activeSession) return;
+    const current = generation;
+    let activeSession = session;
+    // A reconnect supersedes ordinary results, but a denial still applies
+    // across connections for the same device.
+    function stateFailed(error, owner) {
+      if (session !== owner) return;
       if (denied(error.status)) end(expiredHint);
       else if (generation === current) offline();
     }
     if (pair) view.status("pairing");
     else if (wasOnline) view.status("connecting");
     try {
-      const snapshot = await request(pair ? "pair" : "state", pair);
+      // Associate the response clock with the device in this snapshot.
+      let timing;
+      const snapshot = await transport(pair ? "pair" : "state", pair, (now, startedAt) => {
+        timing = [now, startedAt, Date.now()];
+      });
       if (generation !== current) return;
+      pairing = false;
+      acceptDevice(snapshot);
+      activeSession = session;
+      if (timing) syncClock(...timing);
       view.render(snapshot, { connected: true });
       let revision = snapshot.device?.revision;
       stream = listen();
@@ -153,11 +202,13 @@ function createClient(view, transport = api, listen = () => new EventSource("/ap
         heartbeat();
         try {
           const next = JSON.parse(event.data);
+          acceptDevice(next);
           view.render(next);
           if (revision !== next.device?.revision) {
             revision = next.device?.revision;
             // Renew the browser credential after a desktop extension, without replaying any action.
-            void request("state").catch(stateFailed);
+            const owner = session;
+            void request("state").catch(error => stateFailed(error, owner));
           }
         } catch {
           offline();
@@ -180,8 +231,9 @@ function createClient(view, transport = api, listen = () => new EventSource("/ap
       });
       stream.onerror = () => { if (generation === current) offline(); };
     } catch (error) {
-      if (!pair || !error.status) stateFailed(error);
-      else if (generation === current) end(error.message + "。");
+      if (generation === current && pairing)
+        end(error.status ? error.message + "。" : "配对结果未确认，请检查登录状态。");
+      else stateFailed(error, activeSession);
     }
   }
 
@@ -196,7 +248,7 @@ function createClient(view, transport = api, listen = () => new EventSource("/ap
         if (session === activeSession) end("已退出登录。");
         return result;
       }
-      if (generation !== current) throw Error(offlineHint);
+      if (session !== activeSession || generation !== current) throw Error(offlineHint);
       return result;
     } catch (error) {
       if (session !== activeSession) throw Error(offlineHint);
@@ -216,7 +268,8 @@ function createClient(view, transport = api, listen = () => new EventSource("/ap
     connect, end, offline, post,
     resume() { if (!stopped) return connect(); },
     get online() { return online; },
-    get now() { return clockOffset === null ? undefined : Date.now() + clockOffset; },
+    get session() { return session; },
+    get now() { return clock && Date.now() + clock.offset; },
   };
 }
 
@@ -352,7 +405,7 @@ function renderCover(cover, landscape, tab, shared, connected = false, end) {
 function mount() {
   const $ = id => document.getElementById(id);
   const board = $("board"), gate = $("gate"), dialog = $("confirm"), cards = new Map();
-  const client = createClient({ status, render, signedOut });
+  const client = createClient({ status, render, clear: clearSession, signedOut });
   const menu = $("shortcuts"), cover = $("cover");
   let snapshot, token, noticeTimer, stale = false, menuCard;
 
@@ -361,7 +414,7 @@ function mount() {
     // Measure the space at the top of the document even when the user has scrolled.
     const top = cover.getBoundingClientRect().top + window.scrollY;
     const available = document.querySelector("nav").getBoundingClientRect().top - top - 10;
-    const limit = Math.max(1, Math.floor(Math.min(available, window.innerHeight * .46)));
+    const limit = Math.floor(Math.min(available, window.innerHeight * .46));
     cover.style.setProperty("--cover-max", limit + "px");
   }
 
@@ -374,7 +427,8 @@ function mount() {
   for (const el of document.querySelectorAll("body, header, #offline, .heading, nav"))
     sizes.observe(el, { box: "border-box" });
 
-  function notice(text) {
+  function notice(text, owner = client.session) {
+    if (owner !== client.session) return;
     clearTimeout(noticeTimer);
     $("notice").textContent = text;
     $("notice").hidden = false;
@@ -410,18 +464,26 @@ function mount() {
     fitCover();
   }
 
-  function signedOut(reason, cause) {
+  function clearSession() {
     snapshot = null;
+    stale = false;
+    clearTimeout(noticeTimer);
+    if (dialog.open) dialog.close("no");
+    if (menu.open) menu.close();
+    menuCard = null;
     for (const card of cards.values()) card.element.remove();
     cards.clear();
     renderCover(cover, $("landscape"), "out");
     $("unavailable").textContent = "";
     $("choices").replaceChildren();
     $("shortcutTitle").textContent = "";
-    $("name").textContent = $("title").textContent = $("subtitle").textContent = "";
+    $("name").textContent = $("expiry").textContent = $("title").textContent = $("subtitle").textContent = "";
     $("notice").textContent = $("question").textContent = $("params").textContent = "";
     $("notice").hidden = true;
     board.hidden = true;
+  }
+
+  function signedOut(reason, cause) {
     gate.hidden = false;
     $("pairForm").hidden = !token;
     $("check").hidden = !!token;
@@ -451,12 +513,12 @@ function mount() {
 
   async function refresh(card) {
     const { button, plugin } = card;
-    if (button.disabled) throw Error("当前无法刷新");
+    if (button.disabled || card.session !== client.session) throw Error("当前无法刷新");
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
     try {
       await client.post("refresh", { id: plugin.id });
-      notice("已请求更新" + plugin.name);
+      notice("已请求更新" + plugin.name, card.session);
     } finally {
       button.removeAttribute("aria-busy");
       button.disabled = !client.online || card.plugin.status === "refreshing";
@@ -466,17 +528,18 @@ function mount() {
   async function requestAction(card, action, requestId, payload, source) {
     const { plugin } = card;
     const title = actionLabels[action];
+    const validReserve = action === "reserve" && reserveValidator(plugin.data, payload);
     const valid = () => client.online && !document.hidden && cards.get(plugin.id) === card &&
       (!source || card.frame?.contentWindow === source) &&
       card.plugin.digest === plugin.digest && card.plugin.actions.includes(action) &&
-      card.plugin.status === "ready" && (action !== "reserve" || card.plugin.data?.revision === payload.revision);
+      card.plugin.status === "ready" && (!validReserve || validReserve(card.plugin.data));
     if (!title || !valid()) throw Error("操作已失效，请刷新");
     const summary = (plugin.data?.sandbox ? "模拟操作\n" : "") + actionSummary(plugin, action, payload);
     if (!await ask("确认" + title + "？", summary)) throw Error("未确认操作");
     if (!valid()) throw Error("状态已变更，请重新确认");
     const result = await client.post("action", { id:plugin.id, action, requestId, payload });
     const message = outcomes[result.outcome] || "已提交，请核对电脑状态";
-    notice(message);
+    notice(message, card.session);
     return message;
   }
 
@@ -492,7 +555,7 @@ function mount() {
       button.textContent = text;
       button.onclick = async () => {
         menu.close();
-        try { await run(); } catch(error) { if (snapshot) notice(error.message); }
+        try { await run(); } catch(error) { notice(error.message, card.session); }
       };
       root.append(button);
     }
@@ -534,7 +597,7 @@ function mount() {
   function createCard(plugin, detail, src) {
     const element = $("card").content.firstElementChild.cloneNode(true);
     const link = element.querySelector("a"), button = element.querySelector("button");
-    const card = { element, button, plugin, detail, src };
+    const card = { element, button, plugin, detail, src, session: client.session };
     if (detail) link.replaceChildren(element.querySelector("small"));
     else {
       link.querySelector("span").textContent = plugin.name;
@@ -542,7 +605,7 @@ function mount() {
       bindMenu(card, link);
     }
     button.setAttribute("aria-label", "刷新" + plugin.name);
-    button.onclick = () => refresh(card).catch(error => { if (snapshot) notice(error.message); });
+    button.onclick = () => refresh(card).catch(error => notice(error.message, card.session));
     if (src) {
       const frame = card.frame = document.createElement("iframe");
       frame.title = plugin.name + (detail ? "详情" : "小组件");
@@ -550,6 +613,7 @@ function mount() {
       frame.referrerPolicy = "no-referrer";
       if (detail) frame.className = "detail";
       frame.onload = () => {
+        if (card.session !== client.session) return;
         // A WindowProxy survives navigation. Do not keep using it to deliver
         // a plugin's data to another document.
         if (card.loaded) {
@@ -638,9 +702,10 @@ function mount() {
       receipt.ok = true;
     } catch (error) {
       receipt.error = error.message;
-      if (snapshot) notice(error.message);
+      notice(error.message, card.session);
     }
-    if (cards.get(id) === card) card.frame?.contentWindow?.postMessage(receipt, "*");
+    if (card.session === client.session && cards.get(id) === card)
+      card.frame?.contentWindow?.postMessage(receipt, "*");
   });
 
   $("dismiss").onclick = () => menu.close();
@@ -648,9 +713,10 @@ function mount() {
   $("accept").onclick = () => dialog.close("yes");
   $("cancel").onclick = () => dialog.close("no");
   $("logout").onclick = async () => {
-    if (!await ask("退出这台手机？", "退出后需要重新扫码配对。")) return;
+    const owner = client.session;
+    if (!await ask("退出这台手机？", "退出后需要重新扫码配对。") || owner !== client.session) return;
     try { await client.post("logout", {}); }
-    catch (error) { if (snapshot) notice(error.message); }
+    catch (error) { notice(error.message, owner); }
   };
   $("pairForm").onsubmit = event => {
     event.preventDefault();

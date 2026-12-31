@@ -230,7 +230,8 @@ app.whenReady().then(async()=>{
     assert.ok(r.fit==="contain"&&r.gap>=10&&r.gap<=20&&r.overflow<=1,JSON.stringify(r));
     assert.ok(r.visible&&r.controls&&r.clearance>=10,JSON.stringify(r));
     if(insets){
-      assert.deepEqual([r.top,r.bottom],[8+insets.top,8+insets.bottom]);
+      const padding=width<420&&height<=360?4:8;
+      assert.deepEqual([r.top,r.bottom],[padding+insets.top,8+insets.bottom]);
       if(insets.left)assert.equal(r.boardWidth,width-insets.left-insets.right);
       assert.ok(r.height>=40&&r.stable,JSON.stringify(r));
       narrow.push(r);
@@ -305,6 +306,7 @@ app.whenReady().then(async()=>{
       for(const [width,height,top,side,bottom] of [
         [480,320,47,0,34],[480,320,59,0,34],[539,320,59,0,34],
         [240,375,0,0,0],[320,480,0,59,21],[540,320,0,70,21],[420,320,59,70,34],
+        [419,320,59,0,34],[360,320,59,0,34],[240,320,59,0,34],
       ])await checkViewport(width,height,w/h,{top,bottom,left:side,right:side});
     }
   }finally{

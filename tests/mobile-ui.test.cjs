@@ -1,7 +1,9 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
-const { api, createClient, frameData, frameRequest, sampleLabel } = require("../packages/flyos-mobile/ui/app.js");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const { api, createClient, frameData, frameRequest, quickActions, sampleLabel } = require("../packages/flyos-mobile/ui/app.js");
 
 test("刷新和历史数据提示保留成功时间，首次失败不显示虚构时间", () => {
   const updatedAt = Date.now();
@@ -643,4 +645,304 @@ test("未同步时钟时省略卡片时间，旧版和无效心跳不覆盖有�
   assert.equal(message().now, at + 10);
   await client.connect({ token: "new-code", name: "手机" });
   assert.equal(message().now, undefined);
+});
+
+for (const status of [200, 400, 401, 503]) {
+  test("配对时断线和恢复不抢先重读原凭据，保留配对结果 " + status, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const pairing = Promise.withResolvers();
+    const a = { device: { id: "A" } }, b = { device: { id: "B" } };
+    const { client, streams, reasons, requests, snapshots } = setup(t, endpoint =>
+      endpoint === "pair" ? pairing.promise : a);
+    await client.connect();
+    streams[0].state(a);
+    const pending = client.connect({ token: "test", name: "手机" });
+    client.offline();
+    t.mock.timers.tick(30_000);
+    await client.resume();
+    await client.connect();
+    const reason = "配对请求失败 " + status;
+    if (status === 200) pairing.resolve(b);
+    else pairing.reject(Object.assign(Error(reason), { status }));
+    await pending;
+    t.mock.timers.tick(1000);
+    if (status === 200) {
+      streams.at(-1).state(b);
+      assert.ok(client.online);
+      assert.deepEqual(reasons, []);
+      assert.deepEqual(snapshots.at(-1), b);
+    } else {
+      await client.resume();
+      assert.deepEqual(reasons, [reason + "。"]);
+      assert.equal(client.online, false);
+    }
+    assert.deepEqual(requests.map(([endpoint]) => endpoint), ["state", "pair"]);
+  });
+}
+
+for (const status of [401, 403]) {
+  test("开始配对前未带凭据的请求迟到 " + status + " 不影响已配对设备", async t => {
+    const initial = Promise.withResolvers(), paired = { device: { id: "B" } };
+    const { client, streams, reasons } = setup(t, endpoint => endpoint === "pair" ? paired : initial.promise);
+    const pending = client.connect();
+    await client.connect({ token: "test", name: "手机" });
+    streams[0].state(paired);
+    initial.reject(Object.assign(Error(), { status }));
+    await pending;
+    assert.ok(client.online && !streams[0].closed);
+    assert.deepEqual(reasons, []);
+  });
+}
+
+test("配对响应中断时提示先检查登录状态，不自动读取旧凭据", async t => {
+  const { client, requests, reasons } = setup(t, () => { throw Error("断网"); });
+  await client.connect({ token: "test", name: "手机" });
+  await client.resume();
+  assert.match(reasons[0], /配对结果未确认/);
+  assert.deepEqual(requests.map(([endpoint]) => endpoint), ["pair"]);
+});
+
+test("读取快照后到事件流首帧之间更换设备，先前连接的拒绝不能影响新设备", async t => {
+  const late = Promise.withResolvers(), a = { device: { id: "A" } }, b = { device: { id: "B" } };
+  let reads = 0;
+  const { client, streams, reasons } = setup(t, () => ++reads === 2 ? late.promise : a);
+  await client.connect();
+  const old = client.resume();
+  await client.resume();
+  streams.at(-1).state(b);
+  late.reject(Object.assign(Error(), { status: 401 }));
+  await old;
+  assert.ok(client.online && !streams.at(-1).closed);
+  assert.deepEqual(reasons, []);
+});
+
+for (const source of ["ping", "http"]) {
+  for (const elapsed of [0, 15_000]) {
+    test("迟到的刷新响应不能覆盖 " + source + " 校时，发起时间差 " + elapsed, async t => {
+      const at = 1_800_000_000_000;
+      t.mock.timers.enable({ apis: ["Date"], now: at + 410_000 });
+      const reply = Promise.withResolvers();
+      const sample = { device: { id: "A" }, plugins: [] };
+      const response = (result, age) => Response.json(result, { headers: { "X-Flyos-Now": String(at + age) } });
+      t.mock.method(globalThis, "fetch", async url => {
+        if (url === "/api/state") return response(sample, 410_000);
+        if (url === "/api/refresh") return reply.promise;
+        return response({ ok: true, requestId: "latest" }, 425_000);
+      });
+      const { client, streams } = setup(t, api);
+      await client.connect();
+      streams[0].state(sample);
+      const pending = client.post("refresh", {});
+      t.mock.timers.tick(elapsed);
+      if (source === "ping") streams[0].emit("ping", { data: JSON.stringify({ now: at + 425_000 }) });
+      else await client.post("action", { requestId: "latest" });
+      assert.equal(client.now - at, 425_000);
+      reply.resolve(response({ ok: true }, 410_000));
+      await pending;
+      const detail = frameData({ detail: true, plugin: { updatedAt: at } }, client);
+      assert.equal(detail.now - detail.updatedAt, 425_000);
+    });
+  }
+}
+
+test("换设备时只应用新响应的时钟，换设备后的续期拒绝仍生效", async t => {
+  const at = 1_800_000_000_000;
+  t.mock.timers.enable({ apis: ["Date"], now: at });
+  let id = "A";
+  t.mock.method(globalThis, "fetch", async () => {
+    if (id === "denied") return new Response(null, { status: 403 });
+    const headers = id === "B" ? {} : { "X-Flyos-Now": String(at + (id === "A" ? 600_000 : 1000)) };
+    return Response.json({ device: { id, revision: 1 }, plugins: [] }, { headers });
+  });
+  const { client, streams, reasons } = setup(t, api);
+  await client.connect();
+  assert.equal(client.now, at + 600_000);
+  id = "B";
+  await client.resume();
+  assert.equal(client.now, undefined);
+  id = "C";
+  await client.resume();
+  assert.equal(client.now, at + 1000);
+  id = "denied";
+  streams.at(-1).state({ device: { id: "C", revision: 2 } });
+  await settled();
+  assert.match(reasons[0], /登录已失效/);
+});
+
+// Run the shell's real menu, iframe, confirmation and notification handlers.
+async function mountedBoard() {
+  let stream, article, frame, pending;
+  const posts = [], messages = [], nodes = {};
+  const data = { names: ["甲", "乙", "丙"], stationRefs: ["a", "b", "c"], revision: "same", armed: false };
+  const plugin = { id: "charger-monitor", widget: "/widget", status: "ready", actions: ["reserve"], data };
+  const snapshot = { device: { id: "A", name: "手机" }, plugins: [plugin] };
+  const window = { addEventListener(type, fn) { this[type] = fn; }, scrollTo() {} };
+  const location = { hash: "", pathname: "/" };
+  function element(tag) {
+    const children = {};
+    const el = {
+      hidden: true, dataset: {}, classList: { toggle() {} },
+      append(child) { this.first ??= child; }, replaceChildren() { this.first = null; },
+      setAttribute() {}, removeAttribute() {}, toggleAttribute() {}, hasAttribute() { return false; },
+      remove() { this.removed = true; },
+      querySelector(selector) { return children[selector] ??= element(); },
+      showModal() { this.open = true; },
+      close(value) { this.open = false; this.returnValue = value; this.onclose?.(); },
+    };
+    if (tag === "iframe") {
+      frame = el;
+      el.contentWindow = { postMessage: msg => messages.push(msg) };
+      queueMicrotask(() => el.onload());
+    }
+    return el;
+  }
+  const document = {
+    addEventListener() {}, querySelectorAll: () => [], createElement: element,
+    getElementById(id) { return nodes[id] ??= element(); },
+  };
+  document.getElementById("card").content = { firstElementChild: { cloneNode: () => article = element() } };
+  class Observer { observe() {} }
+  class Stream extends EventEmitter {
+    constructor() { super(); stream = this; }
+    addEventListener(...args) { this.on(...args); }
+    close() { this.closed = true; }
+  }
+  async function fetch(url, options) {
+    if (url === "/api/state" || url === "/api/pair") return Response.json(snapshot);
+    const body = JSON.parse(options.body);
+    posts.push({ url, body });
+    return pending?.promise ?? Response.json({ ok: true, requestId: body.requestId });
+  }
+  vm.runInNewContext(fs.readFileSync(require.resolve("../packages/flyos-mobile/ui/app.js"), "utf8"), {
+    window, document, location, history: { replaceState() { location.hash = ""; } },
+    ResizeObserver: Observer, MutationObserver: Observer, EventSource: Stream,
+    fetch, URLSearchParams, AbortSignal, TextEncoder, crypto, setTimeout() {}, clearTimeout() {},
+  });
+  function push(changes = {}) {
+    Object.assign(data, changes);
+    stream.emit("state", { data: JSON.stringify(snapshot) });
+  }
+  await settled();
+  push();
+  assert.equal(nodes.status.dataset.state, "online");
+  return {
+    nodes, posts, messages, push, plugin,
+    article: () => article,
+    send(payload) {
+      const type = payload ? "fly:action" : "fly:refresh";
+      return window.message({ source: frame.contentWindow, origin: "null",
+        data: { type, requestId: "test-request", action: "reserve", payload } });
+    },
+    hold() { pending = Promise.withResolvers(); return status => pending.resolve(new Response(null, { status })); },
+    async replace(inTab) {
+      snapshot.device.id = "B";
+      if (inTab) {
+        location.hash = "#pair=test";
+        window.hashchange();
+        document.getElementById("deviceName").value = "新设备";
+        nodes.pairForm.onsubmit({ preventDefault() {} });
+      } else window.online();
+      await settled();
+      push();
+      assert.equal(nodes.status.dataset.state, "online");
+    },
+  };
+}
+
+const reserve = { armed: true, revision: "same", stations: [0] };
+
+for (const [mode, status] of [["卡片排队", 401], ["卡片刷新", 403], ["按钮刷新", 401], ["快捷排队", 403], ["退出", 401]]) {
+  test("重新配对后旧" + mode + "失败不向新设备提示或回执", async () => {
+    const ui = await mountedBoard(), previous = ui.article(), release = ui.hold();
+    let task;
+    if (mode === "退出") task = ui.nodes.logout.onclick();
+    else if (mode === "按钮刷新") task = previous.querySelector("button").onclick();
+    else if (mode === "快捷排队") {
+      previous.querySelector(".more").onclick();
+      task = ui.nodes.choices.first.onclick();
+    } else task = ui.send(mode === "卡片排队" ? reserve : undefined);
+    if (ui.nodes.confirm.open) ui.nodes.accept.onclick();
+    await settled();
+    assert.equal(ui.posts.length, 1);
+    await ui.replace(true);
+    release(status);
+    await task;
+    await settled();
+    assert.ok(previous.removed && previous !== ui.article());
+    assert.equal(ui.nodes.status.dataset.state, "online");
+    assert.equal(ui.nodes.notice.hidden, true);
+    assert.ok(!ui.messages.some(msg => msg.type === "fly:receipt"));
+  });
+}
+
+test("跨标签页换设备时清理同版卡片、旧提示及打开的确认框", async () => {
+  const ui = await mountedBoard(), previous = ui.article();
+  await ui.send();
+  assert.equal(ui.nodes.notice.hidden, false);
+  const task = ui.send(reserve);
+  assert.equal(ui.nodes.confirm.open, true);
+  await ui.replace(false);
+  assert.ok(previous.removed && previous !== ui.article());
+  assert.equal(ui.nodes.confirm.open, false);
+  await task;
+  assert.equal(ui.nodes.notice.hidden, true);
+  assert.equal(ui.posts.length, 1);
+});
+
+for (const [label, changes] of [
+  ["站点缺失", { names: null }], ["空名称", { names: ["", "乙", "丙"] }],
+  ["空白名称", { names: [" ", "乙", "丙"] }], ["无效名称", { names: [null, "乙", "丙"] }],
+  ["列表缩短", { names: ["甲"] }], ["目标改名", { names: ["丁", "乙", "丙"] }],
+  ["同名换站", { stationRefs: ["new", "b", "c"] }], ["站点授权失效", { loginRequired: true }],
+  ["状态不可读", { stateUnavailable: true }], ["已开始排队", { armed: true }],
+]) {
+  test("排队确认期间" + label + "，修订号相同也不提交", async () => {
+    const ui = await mountedBoard();
+    const task = ui.send(reserve);
+    assert.equal(ui.nodes.confirm.open, true);
+    ui.push(changes);
+    ui.nodes.accept.onclick();
+    await task;
+    assert.deepEqual(ui.posts, []);
+    assert.equal(ui.messages.at(-1).ok, false);
+  });
+}
+
+test("站点名称无效时禁用快捷排队，越界或空选择不能打开确认，仍可结束排队", async () => {
+  const ui = await mountedBoard();
+  for (const stations of [null, [], [-1], [3], [0, 1.5], ["0"], [0, 0]]) {
+    const task = ui.send({ ...reserve, stations });
+    assert.ok(!ui.nodes.confirm.open);
+    await task;
+  }
+  ui.push({ revision: null });
+  const invalid = ui.send({ ...reserve, revision: null });
+  assert.ok(!ui.nodes.confirm.open);
+  await invalid;
+  ui.push({ revision: reserve.revision });
+  for (const names of [null, [], [null], [""], [" "], ["甲", " "], "甲"]) {
+    ui.push({ names });
+    assert.deepEqual(quickActions(ui.plugin), []);
+    const task = ui.send(reserve);
+    assert.ok(!ui.nodes.confirm.open);
+    await task;
+  }
+  assert.deepEqual(ui.posts, []);
+  ui.push({ names: null, armed: true, loginRequired: true, stateUnavailable: true });
+  assert.equal(quickActions(ui.plugin)[0].payload.armed, false);
+  const stop = ui.send({ armed: false, revision: "same" });
+  ui.nodes.accept.onclick();
+  await stop;
+  assert.equal(ui.posts.length, 1);
+  assert.equal(ui.posts[0].body.payload.armed, false);
+});
+
+test("排队确认期间非目标站点改名，选中的站点仍可正常提交一次", async () => {
+  const ui = await mountedBoard();
+  const task = ui.send(reserve);
+  ui.push({ names: ["甲", "乙", "丁"] });
+  ui.nodes.accept.onclick();
+  await task;
+  assert.equal(ui.posts.length, 1);
+  assert.deepEqual(ui.posts[0].body.payload, reserve);
 });
