@@ -14,7 +14,7 @@ const framePolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsa
 const isObject = v => v !== null && typeof v === "object" && !Array.isArray(v);
 
 function json(res, status, data) {
-  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "X-Flyos-Now": String(Date.now()) });
   res.end(JSON.stringify(data));
 }
 

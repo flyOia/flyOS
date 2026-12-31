@@ -410,7 +410,23 @@ test("订阅立即下发缓存，采样、重连、插件启停、移除及撤�
   assert.equal((await request("/api/state", null, cookie)).status, 401);
 });
 
-test("慢连接只等一次 drain，心跳不覆盖状态，撤权或断开会丢弃待发送更新", () => {
+test("配对和状态响应头提供宿主毫秒时间，事件流和 HTTP 快照内容保持一致", async t => {
+  const { request, pair } = await setup(t);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { cookie, json, headers } = await pair();
+  assert.equal(headers["x-flyos-now"], String(Date.now()));
+  t.mock.timers.tick(420_000);
+  const state = await request("/api/state", null, cookie);
+  assert.equal(state.headers["x-flyos-now"], String(Date.now()));
+  assert.deepEqual(state.json, json);
+  assert.equal(Object.hasOwn(state.json, "now"), false);
+  const stream = await request("/api/events", null, cookie);
+  assert.deepEqual(await stream.event("state"), state.json);
+  stream.close();
+});
+
+test("慢连接只等一次 drain，心跳不覆盖状态，撤权或断开会丢弃待发送更新", t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   let value = 0;
   const events = createEvents({ snapshot: () => ({ value }) });
   function connect(id) {
@@ -431,7 +447,9 @@ test("慢连接只等一次 drain，心跳不覆盖状态，撤权或断开会�
   assert.equal(fast.messages.length, 21);
   assert.equal(slow.listenerCount("drain"), 1);
   assert.equal(slow.messages.length, 1);
+  t.mock.timers.tick(10_000);
   events.publish(null, true);
+  assert.deepEqual(fast.messages.at(-1), { now: Date.now() });
   slow.writableNeedDrain = false;
   slow.emit("drain");
   assert.deepEqual(slow.messages, [{ value: 0 }, { value: 20 }]);

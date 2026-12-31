@@ -1,7 +1,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
-const { api, createClient, frameRequest, sampleLabel } = require("../packages/flyos-mobile/ui/app.js");
+const { api, createClient, frameData, frameRequest, sampleLabel } = require("../packages/flyos-mobile/ui/app.js");
 
 test("刷新和历史数据提示保留成功时间，首次失败不显示虚构时间", () => {
   const updatedAt = Date.now();
@@ -20,9 +20,9 @@ function setup(t, respond) {
     status: value => statuses.push(value),
     signedOut: reason => reasons.push(reason),
   };
-  const client = createClient(view, async (endpoint, body) => {
+  const client = createClient(view, async (endpoint, body, syncClock) => {
     requests.push([endpoint, body]);
-    return respond(endpoint, body);
+    return respond(endpoint, body, syncClock);
   }, () => {
     const stream = new EventEmitter();
     stream.addEventListener = stream.on;
@@ -216,14 +216,24 @@ function coverView(t) {
   const b = a.replaceAll("1", "2");
   const requests = [], responses = [], streams = [], reasons = [], reads = [], posts = [];
   const snapshot = { cover: a, device: { revision: 1 }, plugins: [] };
+  const held = new Map();
+  function hold(endpoint) {
+    const response = Promise.withResolvers();
+    held.set("/api/" + endpoint, response.promise);
+    return status => response.resolve(Response.json({ error: "模拟拒绝" }, { status }));
+  }
   let stateStatus = 200;
   t.mock.method(globalThis, "fetch", async (url, options) => {
+    const pending = held.get(url);
+    held.delete(url);
     if (url === "/api/state") {
       reads.push(stateStatus);
+      if (pending) return pending;
       return stateStatus === 200 ? Response.json(snapshot) : new Response(null, { status: stateStatus });
     }
-    if (url === "/api/action" || url === "/api/refresh") {
+    if (url === "/api/action" || url === "/api/refresh" || url === "/api/logout") {
       posts.push(url);
+      if (pending) return pending;
       return Response.json({ error: "未授权此操作" }, { status: 403 });
     }
     requests.push(url);
@@ -267,7 +277,7 @@ function coverView(t) {
     image.decoding.resolve();
     await settled();
   }
-  return { a, b, client, image, fallback, requests, responses, streams, reasons, reads, posts, respond, load,
+  return { a, b, client, image, fallback, requests, responses, streams, reasons, reads, posts, respond, load, hold,
     stateStatus(status) { stateStatus = status; },
     update(cover, revision = 1) {
       snapshot.cover = cover;
@@ -484,4 +494,153 @@ test("手机单项操作和刷新被拒绝时保留登录态与头图，不重�
   assert.deepEqual(requests, [a]);
   assert.deepEqual(reads, [200]);
   assert.deepEqual(posts, ["/api/action", "/api/refresh"]);
+});
+
+for (const mode of ["续期时断线", "重连时再次断线", "两次重连重叠"]) {
+  for (const status of [401, 403]) {
+    test(mode + "，同一会话迟到的 " + status + " 仍须退出并取消头图补载", async t => {
+      const { client, a, image, requests, responses, streams, reads, reasons, update, hold, respond } = coverView(t);
+      await client.connect();
+      await client.resume();
+      update(a);
+      const release = hold("state");
+      let reconnect;
+      if (mode === "续期时断线") {
+        update(a, 2);
+        streams.at(-1).onerror();
+      } else {
+        streams.at(-1).onerror();
+        reconnect = client.resume();
+        if (mode === "重连时再次断线") client.offline();
+        else { await client.resume(); update(a); }
+      }
+      const count = reads.length;
+      release(status);
+      await reconnect;
+      await settled();
+      assert.equal(reasons.length, 1);
+      assert.match(reasons[0], /登录已失效/);
+      assert.ok(streams.at(-1).closed && !client.online);
+      assert.equal(responses[0].options.signal.aborted, true);
+      await respond(503);
+      await client.resume();
+      assert.equal(reads.length, count);
+      assert.deepEqual(requests, [a]);
+      assert.ok(image.hidden && !image.src);
+    });
+  }
+}
+
+for (const endpoint of ["action", "refresh", "logout"]) {
+  test(endpoint + " 的 401 在重新联网后到达仍清屏，不重发请求", async t => {
+    const { client, a, image, posts, reasons, update, load, hold } = coverView(t);
+    await client.connect();
+    update(a);
+    await load();
+    const release = hold(endpoint);
+    const pending = client.post(endpoint, {});
+    client.offline();
+    await client.resume();
+    update(a);
+    release(401);
+    await assert.rejects(pending, { status: 401 });
+    assert.ok(!client.online && image.hidden && !image.src);
+    assert.deepEqual(posts, ["/api/" + endpoint]);
+    assert.equal(reasons.length, 1);
+  });
+}
+
+test("断线期间迟到的单项 403 不影响重新联网的会话和头图", async t => {
+  const { client, a, image, reasons, update, load, hold } = coverView(t);
+  await client.connect();
+  update(a);
+  await load();
+  for (const endpoint of ["action", "refresh"]) {
+    const release = hold(endpoint);
+    const pending = client.post(endpoint, {});
+    client.offline();
+    await client.resume();
+    update(a);
+    release(403);
+    await assert.rejects(pending, { status: 403 });
+    assert.ok(client.online && !image.hidden);
+  }
+  assert.deepEqual(reasons, []);
+});
+
+for (const rePair of [false, true]) {
+  test((rePair ? "重新配对" : "退出后检查登录") + "隔离旧续期、重连、操作拒绝和退出成功", async t => {
+    const renewal = Promise.withResolvers(), reconnect = Promise.withResolvers();
+    const action = Promise.withResolvers(), logout = Promise.withResolvers();
+    const held = [renewal, reconnect];
+    const { client, streams, reasons } = setup(t, endpoint => {
+      if (endpoint === "action") return action.promise;
+      if (endpoint === "logout") return logout.promise;
+      if (endpoint === "state" && streams.length && held.length) return held.shift().promise;
+      return { device: { revision: 1 } };
+    });
+    await client.connect();
+    streams[0].state({ device: { revision: 2 } });
+    const oldAction = client.post("action", {}), oldLogout = client.post("logout", {});
+    const oldConnect = client.resume();
+    if (!rePair) client.end("已退出");
+    await client.connect(rePair ? { token: "new-code", name: "手机" } : undefined);
+    streams.at(-1).state({ device: { revision: 1 } });
+    renewal.reject(Object.assign(Error(), { status: 401 }));
+    reconnect.reject(Object.assign(Error(), { status: 403 }));
+    action.reject(Object.assign(Error(), { status: 401 }));
+    logout.resolve({ ok: true });
+    await assert.rejects(oldAction, /不会自动重试/);
+    await Promise.all([oldConnect, oldLogout]);
+    assert.ok(client.online && !streams.at(-1).closed);
+    assert.deepEqual(reasons, rePair ? [] : ["已退出"]);
+  });
+}
+
+for (const skew of [-600_000, 600_000]) {
+  test("手机时钟偏差 " + skew / 1000 + " 秒，卡片重建时按宿主时钟计算快照年龄", async t => {
+    const at = 1_800_000_000_000;
+    t.mock.timers.enable({ apis: ["Date"], now: at + skew });
+    const sample = { device: { revision: 1 }, plugins: [{ data: { now: at / 1000 }, updatedAt: at, actions: [] }] };
+    let hostTime = at;
+    t.mock.method(globalThis, "fetch", async () => Response.json(sample, {
+      headers: { "X-Flyos-Now": String(hostTime) },
+    }));
+    const { client, streams, snapshots } = setup(t, api);
+    await client.connect();
+    streams[0].state(sample);
+    assert.deepEqual(snapshots[0], sample);
+    const message = (status, detail) => frameData({ plugin: { ...sample.plugins[0], status }, detail }, client);
+    assert.equal(message("ready", false).now, at);
+    t.mock.timers.tick(420_000);
+    for (const status of ["ready", "stale", "refreshing"]) {
+      const msg = message(status, true);
+      assert.equal(msg.type, "fly:data");
+      assert.equal(msg.now - msg.updatedAt, 420_000);
+      assert.equal(msg.data.now, at / 1000);
+    }
+    hostTime = at + 425_000;
+    streams[0].emit("ping", { data: JSON.stringify({ now: hostTime }) });
+    t.mock.timers.tick(1000);
+    assert.equal(message("ready", false).now, hostTime + 1000);
+    hostTime += 2000;
+    client.offline();
+    await client.resume();
+    streams[0].emit("ping", { data: JSON.stringify({ now: at }) });
+    assert.equal(message("stale", true).now, hostTime);
+  });
+}
+
+test("未同步时钟时省略卡片时间，旧版和无效心跳不覆盖有效时钟", async t => {
+  const at = 1_800_000_000_000;
+  t.mock.timers.enable({ apis: ["Date"], now: at });
+  const { client, streams } = setup(t, () => ({}));
+  await client.connect();
+  const message = () => frameData({ plugin: { actions: [] } }, client);
+  assert.equal(message().now, undefined);
+  streams[0].emit("ping", { data: JSON.stringify({ now: at + 10 }) });
+  for (const data of ["{}", "bad", '{"now":null}', '{"now":-1}']) streams[0].emit("ping", { data });
+  assert.equal(message().now, at + 10);
+  await client.connect({ token: "new-code", name: "手机" });
+  assert.equal(message().now, undefined);
 });

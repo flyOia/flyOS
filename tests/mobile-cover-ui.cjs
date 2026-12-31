@@ -190,32 +190,73 @@ app.whenReady().then(async()=>{
 
   const metrics=win.webContents.debugger;
   metrics.attach("1.3");
-  const gaps=[],clearances=[];
-  async function checkLayout(width,height,ratio,offline){
+  const gaps=[],clearances=[],narrow=[];
+  async function checkLayout(width,height,ratio,offline,insets){
     const r=await page(`(async()=>{
+      const settle=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
       window.scrollTo(0,0);
-      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      await settle();
       const img=document.querySelector("#cover"),board=document.querySelector("#board").getBoundingClientRect();
       const box=img.getBoundingClientRect(),gap=document.querySelector("#cards article").getBoundingClientRect().top-box.bottom;
-      const maxWidth=Math.min(img.naturalWidth,board.width,innerHeight*.46*img.naturalWidth/img.naturalHeight);
+      const maxWidth=Math.min(img.naturalWidth,board.width,Math.floor(innerHeight*.46)*img.naturalWidth/img.naturalHeight);
       // Check all four markers on the rendered page as well as in the WebP.
       const visible=[[.03,.03],[.97,.03],[.03,.97],[.97,.97]].every(([x,y])=>
         document.elementFromPoint(box.left+x*box.width,box.top+y*box.height)===img);
-      const clearance=document.querySelector("nav").getBoundingClientRect().top-box.bottom;
+      const nav=document.querySelector("nav"),clearance=nav.getBoundingClientRect().top-box.bottom;
       const controls=[...document.querySelectorAll("nav a,#offline:not([hidden]) button")].every(el=>{
         const rect=el.getBoundingClientRect();
         return el.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2));
       });
-      return {visible,clearance,controls,offline:!document.querySelector("#offline").hidden,
-        w:innerWidth,h:innerHeight,ratio:box.width/box.height,center:Math.abs(box.left+box.right-board.left-board.right),
+      let stable=true;
+      if(${!!insets}){
+        window.scrollTo(0,48);
+        await settle();
+        window.dispatchEvent(new Event("resize"));
+        await settle();
+        const moved=img.getBoundingClientRect();
+        stable=scrollY>0&&Math.abs(moved.top+scrollY-box.top)<1&&moved.height===box.height;
+        window.scrollTo(0,0);
+        await settle();
+        stable=stable&&img.getBoundingClientRect().height===box.height;
+      }
+      return {visible,clearance,controls,stable,height:box.height,offline:!document.querySelector("#offline").hidden,
+        top:parseFloat(getComputedStyle(document.body).paddingTop),bottom:parseFloat(getComputedStyle(nav).paddingBottom),
+        w:innerWidth,h:innerHeight,boardWidth:board.width,ratio:box.width/box.height,center:Math.abs(box.left+box.right-board.left-board.right),
         gap,fit:getComputedStyle(img).objectFit,width:box.width,maxWidth,overflow:document.documentElement.scrollWidth-innerWidth};
     })()`);
     assert.deepEqual([r.w,r.h,r.offline],[width,height,offline]);
     assert.ok(Math.abs(r.ratio-ratio)<.01&&r.center<1,JSON.stringify(r));
-    assert.ok(offline?r.width<=r.maxWidth+1:Math.abs(r.width-r.maxWidth)<1,JSON.stringify(r));
+    assert.ok(offline||insets?r.width<=r.maxWidth+1:Math.abs(r.width-r.maxWidth)<1,JSON.stringify(r));
     assert.ok(r.fit==="contain"&&r.gap>=10&&r.gap<=20&&r.overflow<=1,JSON.stringify(r));
-    assert.ok(r.visible&&r.controls&&r.clearance>=6,JSON.stringify(r));
+    assert.ok(r.visible&&r.controls&&r.clearance>=10,JSON.stringify(r));
+    if(insets){
+      assert.deepEqual([r.top,r.bottom],[8+insets.top,8+insets.bottom]);
+      if(insets.left)assert.equal(r.boardWidth,width-insets.left-insets.right);
+      assert.ok(r.height>=40&&r.stable,JSON.stringify(r));
+      narrow.push(r);
+    }
     return r;
+  }
+  async function checkViewport(width,height,ratio,insets){
+    await metrics.sendCommand("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:2,mobile:true});
+    if(insets)await metrics.sendCommand("Emulation.setSafeAreaInsetsOverride",{insets});
+    const check=offline=>checkLayout(width,height,ratio,offline,insets);
+    const online=await check(false);
+    if(!insets)gaps.push(online.gap);
+    if(height>500)return;
+    const count=calls.length;
+    await page("window.previous=window.stream;window.dispatchEvent(new Event('offline'))");
+    const offline=await check(true);
+    await page("window.dispatchEvent(new Event('online'))");
+    await wait("window.stream!==window.previous");
+    // The banner stays until the new stream delivers its first state.
+    const connecting=await check(true);
+    await publish();
+    const restored=await check(false);
+    assert.equal(offline.height,connecting.height);
+    assert.equal(online.height,restored.height);
+    assert.equal(calls.length,count);
+    if(!insets)clearances.push(offline.clearance,connecting.clearance,restored.clearance);
   }
   try{
     for(const {ratio,bytes} of covers){
@@ -244,31 +285,37 @@ app.whenReady().then(async()=>{
       assert.equal(width/height,ratio);
       console.log("Desktop WebP received",width,height,bytes.length);
       for(const [w,h] of [[320,568],[360,780],[390,844],[430,932],[480,800],[768,1024]]){
-        for(const [width,height] of [[w,h],[h,w]]){
-          await metrics.sendCommand("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:2,mobile:true});
-          const check=offline=>checkLayout(width,height,ratio,offline);
-          gaps.push((await check(false)).gap);
-          if(height<=500){
-            const count=calls.length;
-            await page("window.previous=window.stream;window.dispatchEvent(new Event('offline'))");
-            clearances.push((await check(true)).clearance);
-            await page("window.dispatchEvent(new Event('online'))");
-            await wait("window.stream!==window.previous");
-            // The banner stays until the new stream delivers its first state.
-            clearances.push((await check(true)).clearance);
-            await publish();
-            clearances.push((await check(false)).clearance);
-            assert.equal(calls.length,count);
-          }
-        }
+        for(const [width,height] of [[w,h],[h,w]])await checkViewport(width,height,ratio);
       }
     }
+    // Reuse the desktop landscape image and rotate its four markers for the portrait case.
+    for(const [w,h] of [[1200,750],[750,1200]]){
+      image=w===1200?covers[0].bytes:Buffer.from(await page(`(()=>{
+        const canvas=document.createElement("canvas");
+        canvas.width=750;canvas.height=1200;
+        const ctx=canvas.getContext("2d");
+        ctx.translate(750,0);ctx.rotate(Math.PI/2);ctx.drawImage(document.querySelector("#cover"),0,0);
+        return canvas.toDataURL("image/webp").split(",")[1];
+      })()`),"base64");
+      state.cover="/api/cover/"+randomUUID()+".webp";
+      await publish();
+      await wait('!document.querySelector("#cover").hidden');
+      assert.deepEqual(await page('[document.querySelector("#cover").naturalWidth,document.querySelector("#cover").naturalHeight]'),[w,h]);
+      // Change just the top safe area without resizing the first viewport.
+      for(const [width,height,top,side,bottom] of [
+        [480,320,47,0,34],[480,320,59,0,34],[539,320,59,0,34],
+        [240,375,0,0,0],[320,480,0,59,21],[540,320,0,70,21],[420,320,59,70,34],
+      ])await checkViewport(width,height,w/h,{top,bottom,left:side,right:side});
+    }
   }finally{
+    await metrics.sendCommand("Emulation.setSafeAreaInsetsOverride",{insets:{}});
     await metrics.sendCommand("Emulation.clearDeviceMetricsOverride");
     metrics.detach();
   }
   console.log("Mobile cover orientation checks passed",gaps.length,"card gap",Math.min(...gaps),Math.max(...gaps));
   console.log("Offline, reconnecting and online checks passed",clearances.length,"minimum clearance",Math.min(...clearances));
+  console.log("Narrow screens, wrapped text and scrolling passed",narrow.length,
+    "minimum height",Math.min(...narrow.map(r=>r.height)),"minimum clearance",Math.min(...narrow.map(r=>r.clearance)));
   await page("location.hash='device'");
   await wait('document.querySelector("#cover").hidden&&document.querySelector("#landscape").hasAttribute("hidden")');
   await page("location.hash='home'");

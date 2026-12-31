@@ -45,7 +45,7 @@ function actionSummary(plugin, action, payload) {
   return lines.join("\n");
 }
 
-async function api(endpoint, body) {
+async function api(endpoint, body, syncClock) {
   const response = await fetch("/api/" + endpoint, {
     credentials: "same-origin",
     referrerPolicy: "same-origin",
@@ -58,7 +58,8 @@ async function api(endpoint, body) {
       body: JSON.stringify(body),
     }),
   });
-  if (endpoint === "state" && denied(response.status))
+  syncClock?.(Number(response.headers?.get?.("X-Flyos-Now")));
+  if ((endpoint !== "pair" && response.status === 401) || (endpoint === "state" && response.status === 403))
     throw Object.assign(Error(expiredHint), { status: response.status });
   const result = await response.json().catch(() => null);
   if (!response.ok || result?.ok === false) {
@@ -76,8 +77,18 @@ async function api(endpoint, body) {
 
 // A new connection always starts with a fresh read. Never enqueue a POST or
 // let a late response from a closed connection restore a revoked session.
-function createClient(view, request = api, listen = () => new EventSource("/api/events")) {
+function createClient(view, transport = api, listen = () => new EventSource("/api/events")) {
   let generation = 0, stream, timer, delay = 1000, online = false, stopped = true;
+  let session = 0, clockOffset = null;
+
+  function syncClock(now) {
+    if (Number.isSafeInteger(now) && now > 0) clockOffset = now - Date.now();
+  }
+
+  function request(endpoint, body) {
+    const current = generation;
+    return transport(endpoint, body, now => { if (generation === current) syncClock(now); });
+  }
 
   function reset() {
     generation++;
@@ -88,6 +99,8 @@ function createClient(view, request = api, listen = () => new EventSource("/api/
   }
 
   function end(reason, cause) {
+    session++;
+    clockOffset = null;
     reset();
     stopped = true;
     view.signedOut(reason, cause);
@@ -101,16 +114,22 @@ function createClient(view, request = api, listen = () => new EventSource("/api/
     delay = Math.min(20_000, delay * 2);
   }
 
-  function stateFailed(error) {
-    if (denied(error.status)) end(expiredHint);
-    else offline();
-  }
-
   async function connect(pair) {
     const wasOnline = online;
+    if (pair) {
+      session++;
+      clockOffset = null;
+    }
     reset();
     stopped = false;
-    const current = generation;
+    const current = generation, activeSession = session;
+    // A reconnect supersedes data and network failures. A denial still applies
+    // until the user signs out or starts a new pairing.
+    function stateFailed(error) {
+      if (session !== activeSession) return;
+      if (denied(error.status)) end(expiredHint);
+      else if (generation === current) offline();
+    }
     if (pair) view.status("pairing");
     else if (wasOnline) view.status("connecting");
     try {
@@ -119,8 +138,11 @@ function createClient(view, request = api, listen = () => new EventSource("/api/
       view.render(snapshot, { connected: true });
       let revision = snapshot.device?.revision;
       stream = listen();
-      function heartbeat() {
+      function heartbeat(event) {
         if (generation !== current) return;
+        if (event?.data) {
+          try { syncClock(JSON.parse(event.data)?.now); } catch {}
+        }
         clearTimeout(timer);
         timer = setTimeout(offline, 25_000);
       }
@@ -135,7 +157,7 @@ function createClient(view, request = api, listen = () => new EventSource("/api/
           if (revision !== next.device?.revision) {
             revision = next.device?.revision;
             // Renew the browser credential after a desktop extension, without replaying any action.
-            void request("state").catch(error => { if (generation === current) stateFailed(error); });
+            void request("state").catch(stateFailed);
           }
         } catch {
           offline();
@@ -158,28 +180,32 @@ function createClient(view, request = api, listen = () => new EventSource("/api/
       });
       stream.onerror = () => { if (generation === current) offline(); };
     } catch (error) {
-      if (generation !== current) return;
-      if (pair && error.status) end(error.message + "。");
-      else stateFailed(error);
+      if (!pair || !error.status) stateFailed(error);
+      else if (generation === current) end(error.message + "。");
     }
   }
 
   async function post(endpoint, body) {
     if (!online) throw Error("已离线，无法操作");
-    const current = generation;
+    const current = generation, activeSession = session;
     try {
       const result = await request(endpoint, body);
       // The server may already have confirmed logout over SSE. A late HTTP
       // response must not sign out a subsequently established session.
       if (endpoint === "logout") {
-        if (generation === current) end("已退出登录。");
+        if (session === activeSession) end("已退出登录。");
         return result;
       }
       if (generation !== current) throw Error(offlineHint);
       return result;
     } catch (error) {
+      if (session !== activeSession) throw Error(offlineHint);
+      if (error.status === 401) {
+        end(expiredHint);
+        throw error;
+      }
+      if (error.status === 403) throw error;
       if (generation !== current) throw Error(offlineHint);
-      if (error.status === 401) end(expiredHint);
       if (error.status) throw error;
       offline();
       throw Error(offlineHint);
@@ -190,6 +216,15 @@ function createClient(view, request = api, listen = () => new EventSource("/api/
     connect, end, offline, post,
     resume() { if (!stopped) return connect(); },
     get online() { return online; },
+    get now() { return clockOffset === null ? undefined : Date.now() + clockOffset; },
+  };
+}
+
+function frameData({ plugin, detail }, { online, now }) {
+  return {
+    type: "fly:data", data: plugin.data, updatedAt: plugin.updatedAt, now,
+    status: plugin.status, error: plugin.error, detail,
+    online, actions: online ? plugin.actions : [],
   };
 }
 
@@ -321,6 +356,24 @@ function mount() {
   const menu = $("shortcuts"), cover = $("cover");
   let snapshot, token, noticeTimer, stale = false, menuCard;
 
+  function fitCover() {
+    if (cover.hidden) return;
+    // Measure the space at the top of the document even when the user has scrolled.
+    const top = cover.getBoundingClientRect().top + window.scrollY;
+    const available = document.querySelector("nav").getBoundingClientRect().top - top - 10;
+    const limit = Math.max(1, Math.floor(Math.min(available, window.innerHeight * .46)));
+    cover.style.setProperty("--cover-max", limit + "px");
+  }
+
+  window.addEventListener("resize", fitCover);
+  // Revealing the decoded image also changes the heading and short-screen layout.
+  new MutationObserver(fitCover).observe(cover, { attributeFilter: ["hidden"] });
+  // Only the body's padding may change when the safe area moves. Defer the
+  // measurement because fitting the image can itself resize the body.
+  const sizes = new ResizeObserver(() => requestAnimationFrame(fitCover));
+  for (const el of document.querySelectorAll("body, header, #offline, .heading, nav"))
+    sizes.observe(el, { box: "border-box" });
+
   function notice(text) {
     clearTimeout(noticeTimer);
     $("notice").textContent = text;
@@ -354,6 +407,7 @@ function mount() {
     if (!client.online && dialog.open) dialog.close("no");
     if (!client.online && menu.open) menu.close();
     for (const card of cards.values()) update(card);
+    fitCover();
   }
 
   function signedOut(reason, cause) {
@@ -392,11 +446,7 @@ function mount() {
     if (menu.open && menuCard === card && card.menuState !== JSON.stringify(quickActions(plugin))) menu.close();
     if (!frame) return;
     frame.inert = !client.online;
-    if (card.loaded) frame.contentWindow?.postMessage({
-      type: "fly:data", data: plugin.data, updatedAt: plugin.updatedAt,
-      status: plugin.status, error: plugin.error, detail: card.detail,
-      online: client.online, actions: client.online ? plugin.actions : [],
-    }, "*");
+    if (card.loaded) frame.contentWindow?.postMessage(frameData(card, client), "*");
   }
 
   async function refresh(card) {
@@ -566,6 +616,7 @@ function mount() {
       update(card);
     }
     if (!navigation) stale = false;
+    fitCover();
   }
 
   window.addEventListener("message", async event => {
@@ -633,5 +684,5 @@ function mount() {
   navigate();
 }
 
-if (typeof module !== "undefined") module.exports = { api, createClient, frameRequest, sampleLabel, quickActions, actionSummary, renderCover };
+if (typeof module !== "undefined") module.exports = { api, createClient, frameData, frameRequest, sampleLabel, quickActions, actionSummary, renderCover };
 else mount();
