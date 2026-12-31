@@ -216,7 +216,12 @@ for (const clock of ["快照","系统"]) {
     time=now;
     for (const patch of [
       {ts:String(now)},{idle:1},{idle:null},{total:undefined},{total:null},
-      {ts:now+86400},{ts:Number.MAX_VALUE},{forecast:null},{forecast:{low:5,high:undefined,confidence:"中",days:8}},
+      {ts:now+1},{ts:now+60},{ts:now+86400},{ts:Number.MAX_VALUE},{forecast:null},
+      {forecast:{low:5,high:undefined,confidence:"中",days:8}},
+      {forecast:{low:15,high:5,confidence:"中",days:8}},
+      {forecast:{low:-1,high:4,confidence:"中",days:8}},
+      {forecast:{low:5,high:10,confidence:"",days:8}},
+      {forecast:{low:5,high:10,confidence:"中",days:0}},
     ]) {
       const html=render([{...full,...patch}]).html;
       assert.doesNotMatch(html,/stationForecast/);

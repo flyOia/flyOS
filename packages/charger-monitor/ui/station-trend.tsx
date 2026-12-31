@@ -134,7 +134,7 @@ function useStations(rows:Station[],now:number){
     byLabel.set(item.label,byLabel.has(item.label)?null:key);
     const hasTs=validSec(item.ts);
     const fresh=Number.isFinite(item.idle)&&Number.isFinite(item.total)&&hasTs&&
-      item.ts<=refNow+60&&refNow-item.ts<=420;
+      item.ts<=refNow&&refNow-item.ts<=420;
     return {...item,device,key,hasTs,fresh};
   });
   // Migrate unambiguous names before a later rename can lose the saved order.
@@ -183,8 +183,11 @@ export default function StationTrend({data:d}){
       </div>
       {d.revision && <StationQueue key={d.revision} data={d}/>}
       {current.fresh && current.idle===0 && current.forecast &&
-        Number.isFinite(current.forecast.low) && Number.isFinite(current.forecast.high) && <small className="stationForecast">
-        同时段预计等候 {current.forecast.low}–{current.forecast.high} 分钟 · 可信度{current.forecast.confidence??""} · 样本 {Number.isFinite(current.forecast.days)?current.forecast.days:0} 天
+        Number.isFinite(current.forecast.low) && Number.isFinite(current.forecast.high) &&
+        current.forecast.low>=0 && current.forecast.high>=current.forecast.low &&
+        typeof current.forecast.confidence==="string" && current.forecast.confidence.trim().length>0 &&
+        Number.isFinite(current.forecast.days) && current.forecast.days>0 && <small className="stationForecast">
+        同时段预计等候 {current.forecast.low}–{current.forecast.high} 分钟 · 可信度{current.forecast.confidence} · 样本 {current.forecast.days} 天
       </small>}
       {opened&&<Power key={current.key} device={current.device}/>}
       <Plot key={current.key+":"+hours} groups={current.trend||[]} end={validSec(d.now)?d.now:Math.floor(Date.now()/1000)} hours={hours}/>

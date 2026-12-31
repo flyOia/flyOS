@@ -42,7 +42,7 @@ const maxHostSec = 4_102_444_800;
 const futureSlackMs = 60_000;
 let selected = [], revision, revisionStations = null, revisionInvalid = false;
 let snapshot, currentState, hour, expiryTimer;
-let hostOffset = null, epochKind = null, fallbackSnapMs = null, lastStateNowMs = null;
+let hostOffset = null, epochKind = null, fallbackSnapMs = null;
 $("open").onclick = fly.open;
 $("reserve").onclick = () => {
   if (!snapshot || $("reserve").disabled) return;
@@ -117,17 +117,12 @@ function syncClock(d, state, nowMs) {
 
   if (stateNowMs != null) {
     // Authoritative live host clock from flyos-mobile >= 1.1.5: recalibrate directly
-    // when state.now advances (handling phone clock adjustments), while ignoring
-    // far-future d.now or a replayed identical state.now.
+    // on every fresh fly:data push so phone clock adjustments (even with an
+    // overestimated intermediate push before resync) recover immediately, while
+    // ignoring far-future d.now. Local expiry-timer redraws skip syncClock().
     const observed = snapMs != null && snapMs <= stateNowMs + futureSlackMs
       ? Math.max(stateNowMs, snapMs) : stateNowMs;
-    const candidate = observed - nowMs;
-    if (hostOffset == null || lastStateNowMs == null || stateNowMs > lastStateNowMs) {
-      hostOffset = candidate;
-      lastStateNowMs = stateNowMs;
-    } else if (candidate > hostOffset) {
-      hostOffset = candidate;
-    }
+    hostOffset = observed - nowMs;
     fallbackSnapMs = null;
     return;
   }

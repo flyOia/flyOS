@@ -1124,16 +1124,18 @@ test("充电站手机端兼容双端时钟偏差、慢快照同采样不续命�
     assert.equal(skewAhead.elements.stations.children[0].children.at(-1).textContent,"已过期");
     assert.equal(skewAhead.elements.forecast.textContent,"");
 
-    // 手机慢 600 秒后系统时间恢复同步（保持同一 iframe）：外壳重新校时传入新 state.now，新采样立即有效而旧采样仍过期。
+    // 手机慢 600 秒后系统时间恢复同步（保持同一 iframe）：即使校时前插有高估时间的 refreshing 推送，新校时后新采样仍立即有效、旧采样仍过期。
     {
       const phoneSynced=card("charger-monitor");
       const pcStart=Date.now()+600000, pcSec=Math.floor(pcStart/1000);
       const oldExpired=make(pcSec,pcSec-360);
       phoneSynced.send(make(pcSec,pcSec),true,{status:"ready",online:true,updatedAt:pcStart,now:pcStart});
       assert.equal(phoneSynced.elements.stations.children[0].children.at(-1).textContent,"0 / 10 空闲");
-      // 模拟手机时间向前跳 600 秒追平电脑（+61 秒后）。
+      // 模拟手机时间向前跳 600 秒追平电脑（+61 秒后），且校时前先收到一条按旧偏差高估 +600s 的 refreshing 推送。
       t.mock.timers.tick(661000);
       const syncedNow=Date.now(), syncedSec=Math.floor(syncedNow/1000);
+      phoneSynced.send(make(pcSec,pcSec),true,{status:"refreshing",online:true,updatedAt:pcStart,now:syncedNow+600000});
+      // 外壳经响应头/心跳重新校时后传入真实 state.now=syncedNow，新采样立即恢复有效而旧采样仍过期。
       phoneSynced.send(make(syncedSec,syncedSec),true,{status:"ready",online:true,updatedAt:syncedNow,now:syncedNow});
       assert.equal(phoneSynced.elements.stations.children[0].children.at(-1).textContent,"0 / 10 空闲");
       assert.match(phoneSynced.elements.forecast.textContent,/预计等候 5–10 分钟/);
