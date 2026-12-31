@@ -40,7 +40,29 @@ function describe(err){
 }
 const waitLimit = 3200;
 function timeoutReason(wait) {
-  return "MAA · "+(wait.scan || wait.reason)+"，复核超时，原授权代次失效";
+  return "MAA · "+(wait.firstScan || wait.reason)+"，复核超时，原授权代次失效";
+}
+// A single-file probe can disprove a grant, never establish one.
+class WatchedConfigChange extends Error {
+  constructor(file,projection,failure) {
+    super("受保护配置变化");
+    this.change={file,projection};
+    this.failure=failure;
+  }
+}
+// A full scan may hit the same final-stat failure as the preceding watch
+// probe. Only merge that edit when it is the sole visible discrepancy.
+function singleConfigChange(error,grant,baseline) {
+  if(error instanceof WatchedConfigChange)return error.change;
+  if(!error.projection || error.readFailure || error.incompleteListing ||
+     !grant || baseline?.digest!==grant || !policy.allows(baseline.maaPolicy,"config"))return;
+  const file=error.relative,projection=error.projection.toString("hex"),prior=baseline.parts;
+  if(!Object.hasOwn(prior||{},file) || prior[file]===projection)return;
+  if(error.parts){
+    if(error.parts[file]!==projection || Object.keys(prior).length!==Object.keys(error.parts).length)return;
+    for(const k of Object.keys(prior))if(k!==file && prior[k]!==error.parts[k])return;
+  }
+  return {file,projection};
 }
 // A decision has no service, scheduling or notification side effects.
 // Only a complete read can return an executable plugin with a digest.
@@ -61,6 +83,14 @@ function review(read, {grant, baseline, wait, busy, version, paused = false, now
         now()-wait.at>=waitLimit) return timeout(300);
     return {plugin:{...plugin, problem:reason(plugin,grant,baseline)}, wait:null};
   } catch (error) {
+    const configChange=singleConfigChange(error,grant,baseline);
+    if (configChange) {
+      const failure=error instanceof WatchedConfigChange ? error.failure : error;
+      const detail=failure instanceof policy.ScanError ? "（"+describe(failure)+"）" : "";
+      const problem="MAA · "+display(configChange.file)+" · 受保护配置变化"+detail+"，原授权代次失效";
+      return {wait:null,plugin:{...blocked,version:"未通过校验",invalid:true,problem,
+        configChange:{...configChange,readFailure:!!detail}}};
+    }
     const data = policy.isRuntimePending(error);
     const config = policy.isConfigPending(error);
     const failure = error.readFailure || error;
@@ -74,18 +104,19 @@ function review(read, {grant, baseline, wait, busy, version, paused = false, now
     if (!paused && ((data && matching) || knownConfig)) {
       const time = now();
       if (wait?.grant !== grant) wait = {at:time, busy, grant, reason:describe(error)};
-      if (scan && !wait.scan) {
-        // An idle runtime probe may briefly race a file rotation. Keep its
-        // evidence for a timeout without filling history on every retry.
-        wait={...wait,scan:describe(failure),idleRead:!!failure.runtimeRule && !wait.busy};
-      }
+      // The first read explains a timeout. New faults and work starting
+      // during the wait can change the audit without moving its deadline.
+      const detail=scan ? describe(failure) : undefined;
+      const active=wait.busy || busy;
+      wait={...wait,busy:active,firstScan:wait.firstScan || detail,
+        scan:active || !failure.runtimeRule ? detail : undefined};
       const left = waitLimit - (time - wait.at);
       if (wait.expired || left<=0) return timeout();
       return {wait, retry:Math.min(300,left), plugin:{
         ...blocked, version:version || "复核中", runtimePending:true, invalid:!!knownConfig,
         verifyingItems:!!(data&&error.online),
         keepReservation:!!knownConfig,
-        ...(wait.scan && {problem:"MAA · "+wait.scan+"，等待复核，保留原授权代次"}),
+        ...(detail && {problem:"MAA · "+detail+"，等待复核，保留原授权代次"}),
       }};
     }
     let problem="MAA · " + describe(failure);
@@ -105,27 +136,38 @@ function review(read, {grant, baseline, wait, busy, version, paused = false, now
   }
 }
 
-function unchanged(plugin,event){
+function unchanged(plugin,event,onFailure){
  if(!plugin||!plugin.parts||plugin.invalid||!event)return false;
+ let k,sig,failure;
  try{
-   const k=rel(event);
+   k=rel(event);
    const type=policy.kind(k);
    if(!type||!policy.allows(plugin.maaPolicy,type))return false;
    // The first frame or daily report is necessarily absent at approval.
    // Always re-scan unknown configuration files and deleted paths.
    if(type==="config"&&!Object.hasOwn(plugin.parts,k))return false;
-   let f=plugin.dir;
+   let f=plugin.dir,relative="",st;
    for(const segment of k.split('/')){
      if(!segment||segment==='.'||segment==='..')return false;
      f=path.join(f,segment);
-     const st=fs.lstatSync(f,{bigint:true});
+     relative=relative?relative+"/"+segment:segment;
+     st=policy.metadata(f,relative);
      if(st.isSymbolicLink())return false;
    }
-   const st=fs.lstatSync(f,{bigint:true});
    if(!st.isFile()||st.nlink!==1n)return false;
-   const sig=policy.validate(f,k,type,st);
-   return sig?sig.toString('hex')===plugin.parts[k]:true;
- }catch{return false}
+   sig=policy.validate(f,k,type,st);
+ }catch(error){
+   failure=error;
+   sig=error.projection;
+ }
+ // A later successful scan of a restored file cannot undo an observed edit.
+ const projection=sig?.toString("hex");
+ if(projection && projection!==plugin.parts[k]){
+   onFailure?.(new WatchedConfigChange(k,projection,failure));
+   return false;
+ }
+ if(failure instanceof policy.ScanError && !failure.transient)onFailure?.(failure);
+ return !failure;
 }
 // enabled.json is the only grant authority. The adjacent undo copy is
 // diagnostic data, never a source of permission to run a plugin.
@@ -243,9 +285,9 @@ function audit(home) {
     }catch{}
   }
   refresh();
-  let last="";
+  let last;
   function observe(a,approved,baseline,busy,at=Date.now()) {
-    if(!approved||!a?.problem){last="";return}
+    if(!approved||!a?.problem){last=undefined;return}
     const diff=[];
     if(!a.invalid&&baseline?.digest===approved&&baseline.parts&&a.parts){
       for(const k of new Set([...Object.keys(baseline.parts),...Object.keys(a.parts)])){
@@ -255,19 +297,35 @@ function audit(home) {
         if(diff.length===32)break;
       }
     }
-    const reason=display(a.problem), signature=JSON.stringify([reason,diff]);
-    if(last===signature)return;
+    if(a.configChange)diff.push({file:a.configChange.file,change:"修改",rule:"受保护配置"});
+    // Coalesce a watched edit and a full scan of the same projection. A
+    // different edit or a second changed file must still produce a record.
+    const config=diff.length===1 && diff[0].rule==="受保护配置" && diff[0].change==="修改";
+    const reason=display(a.problem),signature=JSON.stringify(config
+      ? [approved,diff[0].file,a.configChange?.projection ?? a.parts[diff[0].file]]
+      : [reason,diff,!!(a.runtimePending && busy)]);
+    const duplicate=last?.signature===signature;
+    const readFailure=!!a.configChange?.readFailure;
+    if(duplicate && (!readFailure || last.readFailure))return;
     if(!diff.length){
       const parts=reason.replace(/^MAA · /,"").split(" · ");
       diff.push({file:parts.length>1?parts[0]:"MAA",change:a.runtimePending?"等待复核":"校验失败",rule:parts.at(-1)});
     }
     const prior=refresh();
     if(!prior)return;
-    const next=[{at,busy:!!busy,reason,diff},...prior].slice(0,80);
     try{
+      // The full scan can be the first to encounter a failed post-read
+      // stat. Enrich only the exact row we saved, even if another writer
+      // has since added a newer entry. Preserve its time and task state.
+      const index=duplicate ? prior.findIndex(row=>JSON.stringify(row)===last.record) : -1;
+      const entry=index<0 ? {at,busy:!!busy,reason,diff} : {...prior[index],reason};
+      const next=prior.slice();
+      if(index<0)next.unshift(entry);
+      else next[index]=entry;
+      if(next.length>80)next.length=80;
       fs.writeFileSync(file+".tmp",JSON.stringify(next),{mode:0o600});
       fs.renameSync(file+".tmp",file);
-      seenFile=true;entries=next;last=signature;
+      seenFile=true;entries=next;last={signature,readFailure,record:JSON.stringify(entry)};
     }catch{ /* Recording a failure cannot change an authorization decision. */ }
   }
   function history(){

@@ -349,7 +349,12 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
       notify();
       if (!finishing.reportDone && !sandbox && reports) {
         let authorized = false, paused = false;
-        try { authorized = !!recheck() && digest() === approved; }
+        // Completing a rejected round must not restart exhausted permission
+        // reads. Still register its report for a future, independent recovery.
+        try {
+          authorized = (digest() === approved || pendingApproval() === approved) &&
+            !!recheck() && digest() === approved;
+        }
         catch { /* A failed check can only defer delivery. */ }
         // A fresh grant may restore delivery of an already finished round.
         // It must never admit a job on behalf of a retired queue.
@@ -439,8 +444,10 @@ function createQueue({ layout, remote, reports, initialState, sandbox = false, a
       // in its FIFO slot and never retry a worker or a remote operation.
       // A matching file digest after a disable/enable is a new grant.
       // Retain accepted IDs, but never execute work owned by the old one.
-      const verified = () => !signal.aborted && !writeFault && recheck() &&
-        generation() === job.generation && digest() === approved;
+      // A wake-up can itself announce retirement. Check identity both
+      // before touching disk and after a recheck that may retire the grant.
+      const verified = () => !signal.aborted && !writeFault && generation() === job.generation &&
+        recheck() && generation() === job.generation && digest() === approved;
       let timedOut = false, enteredRunner = false, startRegistered = false, stage;
       // Only expose our own reason labels, never a filesystem or runner error.
       let preflightProblem = reasons.auth;

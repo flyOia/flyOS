@@ -859,6 +859,43 @@ for(const mode of ["intermittent","deadline","exhausted"]){
   });
 }
 
+test("战报授权重试耗尽后重复扫描只结算一次，完整恢复后开始新周期",t=>{
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:Date.now()});
+  const h=fixture(t),read=fs.readFileSync;
+  h.run("clock=>{Date.now=clock}")(()=>Date.now());
+  let reporting=false,blocked=true;
+  t.mock.method(fs,"readFileSync",(file,...args)=>{
+    if(reporting&&blocked&&file===h.grants)throw Object.assign(Error("private-message"),{code:"EBUSY"});
+    return read(file,...args);
+  });
+  h.run("resume=>{maaQueue={busy:()=>true};maaReports={resume}}")(()=>{
+    reporting=true;
+    try{h.run("currentMaaGrant()")}finally{reporting=false}
+  });
+  for(let cycle=1;cycle<=2;cycle++){
+    const start=Date.now(),original=h.run("maaGeneration");
+    blocked=true;
+    h.run("scan()");
+    for(const ms of [80,240,600,1200]){
+      assert.ok(h.run("approvalTimer && !enabled(registry.maa)"));
+      t.mock.timers.tick(ms);
+    }
+    const retired=h.run("maaGeneration");
+    assert.notEqual(retired,original);
+    for(let i=0;i<3;i++)h.run("scan()");
+    const history=h.run("maaAudit.history()");
+    assert.equal(history.length,cycle);
+    assert.match(history[0].reason,/enabled\.json.*重试耗尽.*原授权代次失效/);
+    assert.equal(history[0].at,start);
+    assert.equal(h.run("maaGeneration"),retired);
+    assert.ok(h.run("!approvalTimer && !interruptedGrant && !enabled(registry.maa)"));
+    blocked=false;
+    h.run("scan()");
+    assert.ok(h.run("enabled(registry.maa) && approvalAttempts===0"));
+    assert.equal(h.run("maaGeneration"),retired);
+  }
+});
+
 async function waitingClaim(t,type){
   const h=fixture(t,true);
   const {remote,poll,report,ctx}=mockRemote(h,h.run("currentMaaGrant"));
@@ -888,6 +925,49 @@ async function waitingClaim(t,type){
     }
   }
   return {h,at,remote,lease,poll,verify};
+}
+
+for(const fault of ["目录","截图","目录与截图"])for(const edit of [true,false]){
+  test("授权重试与整包复核交叠时监听配置，核对 LinkStart 领取 · "+fault+(edit?" 命令":" 访问日期"),async t=>{
+    t.mock.timers.enable({apis:["setTimeout"]});
+    const {h,at,poll,verify}=await waitingClaim(t,"LinkStart");
+    const relative="app/config/gui.new.json",config=path.join(h.dir,relative);
+    const original=fs.readFileSync(config,"utf8"),epoch=h.run("maaGeneration");
+    const session=path.join(h.dir,"app/session"),read=fs.readFileSync,list=fs.readdirSync;
+    fs.mkdirSync(session);
+    fs.writeFileSync(h.file,png);
+    let changed,blocked=true;
+    t.mock.method(fs,"watch",(_dir,_options,fn)=>{changed=fn;return {on(){}}});
+    h.run("watchPlugins()");
+    t.mock.method(fs,"readFileSync",(file,...args)=>{
+      if(blocked && (file===h.grants || file===h.file && fault.includes("截图")))
+        throw Object.assign(Error("private-message"),{code:"EBUSY"});
+      return read(file,...args);
+    });
+    t.mock.method(fs,"readdirSync",(dir,...args)=>{
+      if(blocked && dir===session && fault.includes("目录"))
+        throw Object.assign(Error("private-message"),{code:"EPERM"});
+      return list(dir,...args);
+    });
+    assert.equal(h.check(),false);
+    assert.ok(h.run("approvalTimer && interruptedGrant && registry.maa.runtimePending"));
+    assert.ok(!h.run("enabled(registry.maa) || registry.maa.parts || registry.maa.digest || appCache.has(maaKey)"));
+    fs.writeFileSync(config,edit?original.replace("original","private-command"):original.replace("2026/12/22","2026/12/23"));
+    changed("change",path.join("maa",relative));
+    const retired=h.run("maaGeneration")!==epoch;
+    assert.ok(!h.run("enabled(registry.maa)"));
+    at(20);t.mock.timers.tick(20);
+    fs.writeFileSync(config,original);
+    blocked=false;
+    at(80);t.mock.timers.tick(60);
+    assert.ok(h.run("enabled(registry.maa)"));
+    await verify(await poll(),edit?"auth":"allow");
+    assert.equal(retired,edit);
+    const entries=h.run("maaAudit.history()").filter(e=>e.diff[0].file===relative);
+    assert.equal(entries.length,Number(edit));
+    if(edit)assert.match(entries[0].reason,/受保护配置变化.*原授权代次失效/);
+    assert.doesNotMatch(JSON.stringify(entries),/private-|flyos-recheck-/);
+  });
 }
 
 for(const [type,mode,expected] of [

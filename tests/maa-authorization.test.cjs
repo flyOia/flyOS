@@ -171,7 +171,7 @@ test('主进程复核贯穿冷启动、手动和定时队列、战报与再次�
 
 // Keep the real registry, approval, timer entry point and queue. Replace only
 // Electron and the native executor; no installed app or remote command runs.
-function queueFixture(t, run){
+function queueFixture(t, run, reports){
   const vm=require("node:vm");
   const {createRequire}=require("node:module");
   const {home,dir,a}=setup(t);
@@ -184,14 +184,14 @@ function queueFixture(t, run){
   const overrides={
     electron:{protocol:{registerSchemesAsPrivileged(){}},app:{getPath:()=>home,requestSingleInstanceLock:()=>false,quit(){}}},
     "./layout.cjs":{base:home,system:home,plugins,data:()=>home,logs:home},
-    "./maa/queue.cjs":{createQueue:options=>createQueue({...options,remote:{},runner:{run,shutdown:async()=>true}})}
+    "./maa/queue.cjs":{createQueue:options=>createQueue({...options,remote:{},reports,runner:{run,shutdown:async()=>true}})}
   };
-  const ctx=vm.createContext({__dirname:path.dirname(main),process:{env:{}},clearTimeout,setTimeout,console,
+  const ctx=vm.createContext({__dirname:path.dirname(main),process:{env:{}},Date,clearTimeout,setTimeout,console,
     require:key=>overrides[key]??loader(key)});
   const exec=code=>vm.runInContext(code,ctx,{filename:main});
   exec(fs.readFileSync(main,"utf8"));
   const queue=exec("scan();maaQueue=createMaaQueue()");
-  t.after(()=>exec("clearTimeout(maaTimer);clearTimeout(approvalTimer)"));
+  t.after(()=>exec("clearTimeout(maaTimer);clearTimeout(approvalTimer);clearTimeout(pluginScanTimer)"));
   const file=path.join(live,frame);
   fs.mkdirSync(path.dirname(file),{recursive:true});
   async function waiting(){
@@ -387,14 +387,14 @@ function blockFileRead(t,file,step,code,hold=false){
 }
 
 // Pause after the worker takes this round, before it confirms at ADB ready.
-async function claimedDaily(t,source){
+async function claimedDaily(t,source,reports){
   const entered=Promise.withResolvers(),ready=Promise.withResolvers();
   let runs=0,sent=0;
   const h=queueFixture(t,async(_,{claim,confirm})=>{
     runs++;claim();entered.resolve();await ready.promise;
     if(!await confirm())return {state:"failed",stage:"adbReady",reason:"auth"};
     sent++;return {state:"success"};
-  });
+  },reports);
   const generation=h.exec("maaGeneration"),{id}=await h.ctx.runMaa(source);
   await entered.promise;
   async function finish(ok){
@@ -407,6 +407,295 @@ async function claimedDaily(t,source){
     return rows[0];
   }
   return {...h,check:()=>h.exec("recheckMaa()"),config:path.join(h.live,gui),generation,ready,finish};
+}
+
+function watchMaa(t,h){
+  let changed;
+  t.mock.method(fs,"watch",(dir,options,listener)=>{
+    assert.equal(dir,path.dirname(h.live));
+    assert.ok(options.recursive);
+    changed=listener;
+    return {on(){}};
+  });
+  h.exec("watchPlugins()");
+  return name=>changed("change",name && path.join("maa",name));
+}
+
+for(const mode of ["EIO","EBUSY","更新暂停"]){
+  test("无文件名事件后监听读到一次性故障 · "+mode,async t=>{
+    t.mock.timers.enable({apis:["setTimeout"]});
+    const h=await claimedDaily(t,"电脑"),changed=watchMaa(t,h);
+    fs.writeFileSync(h.file,png);
+    changed();
+    assert.ok(h.exec("checkingMaa && !enabled(registry.maa) && allowed.maa"));
+    if(mode==="更新暂停")h.exec('paused.add("maa")');
+    const unlock=blockFileRead(t,h.file,"readFile",mode==="EBUSY"?mode:"EIO");
+    changed(frame);
+    unlock();
+    const retired=h.exec("maaGeneration")!==h.generation;
+    t.mock.timers.tick(500);
+    await h.finish(mode==="EBUSY");
+    assert.equal(retired,mode==="EIO");
+    const entries=auth.audit(h.home).history();
+    assert.equal(entries.length,Number(mode==="EIO"));
+    if(entries.length)assert.match(entries[0].reason,/readFile.*EIO.*原授权代次失效/);
+  });
+}
+
+for(const edit of [true,false]){
+  test("授权重读前监听已完整读出配置变更，20 毫秒后恢复 · "+(edit?"命令":"访问日期"),async t=>{
+    t.mock.timers.enable({apis:["Date","setTimeout"],now:Date.now()});
+    const h=await claimedDaily(t,"定时"),changed=watchMaa(t,h);
+    const release=blockFileRead(t,path.join(h.home,"enabled.json"),"readFile","EBUSY",true);
+    assert.equal(h.check(),false);
+    const original=fs.readFileSync(h.config,"utf8");
+    fs.writeFileSync(h.config,edit?original.replace("original","private-command"):original.replace("2026/12/22","2026/12/23"));
+    changed(gui);
+    const revoked=h.exec("maaGeneration")!==h.generation;
+    t.mock.timers.tick(20);
+    fs.writeFileSync(h.config,original);
+    release();
+    t.mock.timers.tick(60);
+    assert.ok(h.exec("enabled(registry.maa)"));
+    await h.finish(!edit);
+    assert.equal(revoked,edit);
+    const entries=auth.audit(h.home).history();
+    assert.equal(entries.length,Number(edit));
+    if(edit){
+      assert.equal(entries[0].diff[0].file,gui);
+      assert.match(entries[0].reason,/受保护配置变化.*原授权代次失效/);
+      assert.doesNotMatch(entries[0].reason,/lstat|readFile/);
+    }
+  });
+}
+
+for(const failures of [0,1,2]){
+  test("监听与整包复核连续看到同一命令变更只记一次 · 读后占用 "+failures+" 次",async t=>{
+    const h=await claimedDaily(t,"电脑"),changed=watchMaa(t,h);
+    const original=fs.readFileSync(h.config,"utf8"),stat=fs.lstatSync;
+    fs.writeFileSync(h.config,original.replace("original","private-command"));
+    let calls=0,blocked=0;
+    const lock=t.mock.method(fs,"lstatSync",(file,...args)=>{
+      if(file===h.config && ++calls%2===0 && blocked<failures){
+        blocked++;
+        throw Object.assign(Error("private-message"),{code:"EBUSY"});
+      }
+      return stat(file,...args);
+    });
+    changed(gui);
+    lock.mock.restore();
+    assert.equal(blocked,failures);
+    assert.ok(!h.exec("enabled(registry.maa)"));
+    assert.equal(h.check(),false);
+    fs.writeFileSync(h.config,original);
+    assert.ok(h.check());
+    await h.finish(false);
+    const entries=auth.audit(h.home).history();
+    assert.equal(entries.length,1);
+    assert.equal(entries[0].diff[0].file,gui);
+    assert.match(entries[0].reason,/受保护配置变化/);
+    if(failures)assert.match(entries[0].reason,/读取后.*EBUSY/);
+  });
+}
+
+for(const mode of ["撤权","换版","超时"]){
+  test("等待中的监听比较依据不得跨代次复用 · "+mode,async t=>{
+    t.mock.timers.enable({apis:["Date","setTimeout"],now:Date.now()});
+    const h=await claimedDaily(t,"电脑"),changed=watchMaa(t,h);
+    const grants=path.join(h.home,"enabled.json"),original=fs.readFileSync(grants);
+    h.partial();
+    assert.equal(h.check(),false);
+    assert.ok(h.exec("registry.maa.runtimePending && !registry.maa.parts && !registry.maa.digest"));
+    assert.ok(h.exec("maaWatchBaseline && !approved(maaWatchBaseline) && !enabled(registry.maa)"));
+    if(mode==="撤权")fs.writeFileSync(grants,"{}");
+    if(mode==="换版"){
+      h.complete();
+      fs.writeFileSync(h.config,fs.readFileSync(h.config,"utf8").replace("original","private-command"));
+      fs.writeFileSync(grants,JSON.stringify({maa:read(h.live).digest}));
+      h.partial();
+    }
+    if(mode==="超时")h.exec("maaWriteStarted.at-=3200");
+    assert.equal(h.check(),false);
+    assert.notEqual(h.exec("maaGeneration"),h.generation);
+    assert.ok(!h.exec("maaWatchBaseline"));
+    if(mode==="换版"){
+      const epoch=h.exec("maaGeneration");
+      changed(gui);
+      assert.equal(h.exec("maaGeneration"),epoch);
+      assert.ok(h.exec("registry.maa.runtimePending && !enabled(registry.maa)"));
+    }
+    if(mode==="撤权")fs.writeFileSync(grants,original);
+    h.complete();
+    assert.ok(h.check());
+    assert.ok(h.exec("maaWatchBaseline.generation===maaGeneration && maaWatchBaseline.grant===allowed.maa"));
+    await h.finish(false);
+  });
+}
+
+for(const [code,append] of [["EIO",false],["EBUSY",false],["EIO",true]]){
+  test("监听读通后整包复核才首次读后受阻，补入同一条历史 · "+code+(append?" 并发追加":""),async t=>{
+    t.mock.timers.enable({apis:["Date","setTimeout"],now:Date.now()});
+    const h=await claimedDaily(t,"电脑"),changed=watchMaa(t,h);
+    const original=fs.readFileSync(h.config,"utf8"),stat=fs.lstatSync;
+    fs.writeFileSync(h.config,original.replace("original","private-command"));
+    let calls=0,initial;
+    const lock=t.mock.method(fs,"lstatSync",(file,...args)=>{
+      // Both stats of the watch probe succeeded. Only fail the reread.
+      if(file===h.config && ++calls===4){
+        initial=auth.audit(h.home).history();
+        t.mock.timers.tick(10);
+        if(append)auth.audit(h.home).observe({invalid:true,problem:"其他记录"},"other",null,false);
+        throw Object.assign(Error("private-message"),{code,path:"private-path"});
+      }
+      return stat(file,...args);
+    });
+    changed(gui);
+    lock.mock.restore();
+    assert.equal(initial.length,1);
+    assert.doesNotMatch(initial[0].reason,/lstat/);
+    const unlock=blockFileRead(t,h.config,"lstat-after","EINTR");
+    assert.equal(h.check(),false);
+    unlock();
+    assert.equal(h.check(),false);
+    fs.writeFileSync(h.config,original);
+    assert.ok(h.check());
+    await h.finish(false);
+    const entries=auth.audit(h.home).history();
+    assert.equal(entries.length,append?2:1);
+    if(append)assert.equal(entries[0].reason,"其他记录");
+    const entry=entries.at(-1);
+    assert.match(entry.reason,new RegExp("受保护配置变化.*读取后.*lstat.*"+code+".*原授权代次失效"));
+    assert.doesNotMatch(entry.reason,/EINTR|private-/);
+    assert.deepEqual({...entry,reason:initial[0].reason},initial[0]);
+  });
+}
+
+test("监听配置变更合并复核记录时保留另一次编辑和脚本变化",async t=>{
+  const h=await claimedDaily(t,"电脑"),changed=watchMaa(t,h);
+  const script=path.join(h.live,"worker.py"),original=fs.readFileSync(h.config,"utf8");
+  const worker=fs.readFileSync(script);
+  fs.writeFileSync(h.config,original.replace("original","private-command-1"));
+  const unlock=blockFileRead(t,h.config,"lstat-after","EBUSY");
+  changed(gui);
+  unlock();
+  fs.writeFileSync(h.config,original.replace("original","private-command-2"));
+  assert.equal(h.check(),false);
+  fs.appendFileSync(script,"\n# changed");
+  assert.equal(h.check(),false);
+  fs.writeFileSync(h.config,original);
+  fs.writeFileSync(script,worker);
+  assert.ok(h.check());
+  await h.finish(false);
+  const entries=auth.audit(h.home).history();
+  assert.equal(entries.length,3);
+  assert.ok(entries[0].diff.some(d=>d.file==="worker.py"));
+  assert.equal(entries[1].diff[0].file,gui);
+  assert.match(entries[2].reason,/受保护配置变化.*EBUSY/);
+  assert.doesNotMatch(JSON.stringify(entries),/[a-f0-9]{64}/);
+});
+
+for(const [name,step,code] of [
+  [frame,"lstat","EIO"],[frame,"readFile","EIO"],[frame,"lstat-after","EIO"],
+  [frame,"readFile","EBUSY"],[frame,"lstat","ENOENT"],[gui,"readFile","EACCES"],
+]){
+  test("监听回调先读到一次性故障，整包恢复后核对原轮 · "+[name,step,code].join(" "),async t=>{
+    const h=await claimedDaily(t,"电脑");
+    const changed=watchMaa(t,h);
+    if(name===frame)fs.writeFileSync(h.file,png);
+    const unlock=blockFileRead(t,path.join(h.live,name),step,code);
+    changed(name);
+    unlock();
+    assert.ok(h.exec("enabled(registry.maa)"));
+    await h.finish(code!=="EIO");
+    const history=auth.audit(h.home).history();
+    if(code!=="EIO")return assert.equal(history.length,0);
+    assert.equal(history.length,1);
+    const [entry]=history;
+    assert.equal(entry.busy,true);
+    assert.equal(entry.diff[0].file,name);
+    assert.match(entry.reason,step==="readFile"?/运行文件内容 readFile/:step==="lstat-after"?/读取后.*lstat/:/读取文件属性 lstat/);
+    assert.match(entry.reason,/EIO.*原授权代次失效/);
+  });
+}
+
+for(const [name,step,code,mode="扫描"] of [
+  [frame,"readFile","EIO"],[gui,"readFile","EIO"],[frame,"lstat-after","EIO"],
+  [frame,"readFile","EBUSY"],[frame,"readFile","EIO","更新暂停"],[frame,"readFile","EIO","交付前"],
+]){
+  test("授权重试期间监听先报错，恢复后核对原代次 · "+[name,step,code,mode].join(" "),async t=>{
+    t.mock.timers.enable({apis:["setTimeout"]});
+    const h=await claimedDaily(t,"定时"),changed=watchMaa(t,h);
+    const release=blockFileRead(t,path.join(h.home,"enabled.json"),"readFile","EBUSY",true);
+    const paused=mode==="更新暂停";
+    assert.equal(mode==="交付前"?h.exec("currentMaaGrant()"):h.check(),false);
+    assert.ok(h.exec("!allowed.maa && approvalTimer && interruptedGrant"));
+    if(paused)h.exec('paused.add("maa")');
+    if(name===frame)fs.writeFileSync(h.file,png);
+    const unlock=blockFileRead(t,path.join(h.live,name),step,code);
+    changed(name);
+    unlock();
+    const retired=h.exec("maaGeneration")!==h.generation;
+    const pending=h.exec("!!(interruptedGrant || maaWriteStarted)");
+    assert.ok(!h.exec("enabled(registry.maa)"));
+    release();
+    if(paused)h.exec("scan()");
+    assert.equal(h.check(),!paused);
+    await h.finish(code!=="EIO");
+    const rejected=code==="EIO"&&!paused;
+    assert.equal(retired,rejected);
+    assert.equal(pending,!rejected);
+    const entries=auth.audit(h.home).history();
+    assert.equal(entries.length,Number(rejected));
+    if(rejected){
+      assert.equal(entries[0].diff[0].file,name);
+      assert.equal(entries[0].busy,true);
+      assert.match(entries[0].reason,/EIO.*原授权代次失效/);
+    }
+  });
+}
+
+for(const parent of ["app","app/debug","app/debug/oper"])for(const code of ["EIO","EBUSY"]){
+  test("监听截图时中间目录的属性读取故障 · "+parent+" "+code,async t=>{
+    const h=await claimedDaily(t,"电脑"),changed=watchMaa(t,h);
+    fs.writeFileSync(h.file,png);
+    const unlock=blockFileRead(t,path.join(h.live,parent),"lstat",code);
+    changed(frame);
+    unlock();
+    assert.ok(h.exec("enabled(registry.maa)"));
+    await h.finish(code==="EBUSY");
+    const entries=auth.audit(h.home).history();
+    if(code==="EBUSY")return assert.equal(entries.length,0);
+    assert.equal(entries.length,1);
+    assert.equal(entries[0].diff[0].file,parent);
+    assert.match(entries[0].reason,/lstat.*EIO.*原授权代次失效/);
+  });
+}
+
+for(const [edit,code] of [[true,"EBUSY"],[true,"ENOENT"],[false,"EBUSY"]]){
+  test("监听配置读后复查时恢复原件 · "+(edit?"命令":"访问日期")+" "+code,async t=>{
+    const h=await claimedDaily(t,"电脑"),changed=watchMaa(t,h);
+    const original=fs.readFileSync(h.config,"utf8"),stat=fs.lstatSync;
+    fs.writeFileSync(h.config,edit?original.replace("original","private-command"):original.replace("2026/12/22","2026/12/23"));
+    let calls=0;
+    const fault=t.mock.method(fs,"lstatSync",(file,...args)=>{
+      if(file===h.config && ++calls===2){
+        fs.writeFileSync(file,original);
+        throw Object.assign(Error("private-message"),{code,path:"private-path"});
+      }
+      return stat(file,...args);
+    });
+    changed(gui);
+    fault.mock.restore();
+    assert.ok(calls>=2);
+    assert.ok(h.exec("enabled(registry.maa)"));
+    await h.finish(!edit);
+    const entries=auth.audit(h.home).history();
+    if(!edit)return assert.equal(entries.length,0);
+    assert.equal(entries.length,1);
+    assert.equal(entries[0].diff[0].file,gui);
+    assert.match(entries[0].reason,/受保护配置变化/);
+    assert.match(entries[0].reason,new RegExp("读取后.*lstat.*"+code+".*原授权代次失效"));
+  });
 }
 
 const notice="app/cache/announcement.md",report="app/data/DailyReport/2026-12-29.json";
@@ -474,7 +763,11 @@ for(const [mode,step,code] of [
       assert.equal(h.check(),false);
       second();
       assert.equal(h.exec("maaWriteStarted.at"),first);
-      assert.equal(h.exec("maaAudit.history().length"),1);
+      const entries=auth.audit(h.home).history();
+      assert.equal(entries.length,2);
+      assert.match(entries[0].reason,/lstat.*EINTR.*等待复核/);
+      assert.match(entries[1].reason,/readFile.*EPERM.*等待复核/);
+      assert.ok(entries.every(entry=>entry.at===first));
       h.exec("maaWriteStarted.at-=3200");
       assert.equal(h.check(),false);
       assert.match(h.exec("maaAudit.history()[0].reason"),/readFile.*EPERM.*复核超时.*原授权代次失效/);
@@ -498,6 +791,29 @@ test("空闲时运行文件读取受阻，复核超时才保存诊断",t=>{
   const [entry]=auth.audit(h.home).history();
   assert.equal(entry.busy,false);
   assert.match(entry.reason,/readFile.*EBUSY.*复核超时.*代次失效/);
+});
+
+test("复核时分别识别新错误码、操作和路径，同一故障不重复记录",async t=>{
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:Date.now()});
+  const h=await claimedDaily(t,"电脑"),start=Date.now();
+  fs.writeFileSync(h.file,png);
+  for(const [file,op,code] of [[h.config,"readFile","EACCES"],[h.config,"readFile","EBUSY"],
+      [h.config,"lstat","EBUSY"],[h.file,"lstat","EBUSY"]]){
+    const unlock=blockFileRead(t,file,op,code,true);
+    assert.equal(h.check(),false);
+    assert.equal(h.check(),false);
+    unlock();
+    assert.equal(h.exec("maaWriteStarted.at"),start);
+    t.mock.timers.tick(100);
+  }
+  assert.ok(h.check());
+  await h.finish(true);
+  const entries=auth.audit(h.home).history().reverse();
+  assert.deepEqual(entries.map(entry=>entry.diff[0].file),[gui,gui,gui,frame]);
+  assert.match(entries[0].reason,/readFile.*EACCES/);
+  assert.match(entries[1].reason,/readFile.*EBUSY/);
+  assert.match(entries[2].reason,/lstat.*EBUSY/);
+  assert.ok(entries.every(entry=>entry.busy && entry.at===start));
 });
 
 test("多处受保护文件变化时，审计保留首项变化和读取故障",t=>{
@@ -782,6 +1098,239 @@ function blockDirectory(t,dir,code){
     return list(current,...args);
   });
   return ()=>fault.mock.restore();
+}
+
+test("授权文件重试耗尽时结束目录复核，恢复后旧轮仍不得下发",async t=>{
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:Date.now()});
+  const h=await claimedDaily(t,"电脑");
+  const dir=path.join(h.live,"app","session");
+  fs.mkdirSync(dir);
+  const unlockDir=blockDirectory(t,dir,"EPERM");
+  const unlockGrant=blockFileRead(t,path.join(h.home,"enabled.json"),"readFile","EBUSY",true);
+  assert.equal(h.check(),false);
+  const start=h.exec("maaWriteStarted.at");
+  for(const [index,ms] of [80,240,600,1200].entries()){
+    assert.equal(h.exec("approvalAttempts"),index+1);
+    assert.ok(h.exec("approvalTimer && !allowed.maa && !enabled(registry.maa)"));
+    assert.equal(h.exec("maaGeneration"),h.generation);
+    t.mock.timers.tick(ms);
+  }
+  assert.ok(Date.now()-start<auth.waitLimit);
+  assert.ok(h.exec("!approvalTimer && approvalState==='unknown' && !enabled(registry.maa)"));
+  assert.notEqual(h.exec("maaGeneration"),h.generation);
+  assert.equal(h.check(),false);
+  assert.ok(!h.exec("approvalTimer"));
+  unlockGrant();
+  unlockDir();
+  assert.ok(h.check());
+  const row=await h.finish(false);
+  assert.match(row.detail,/ADB 就绪后复核.*授权已变化/);
+  assert.doesNotMatch(row.detail,/复核超时/);
+  const entries=auth.audit(h.home).history();
+  assert.equal(entries.length,2);
+  const [last,first]=entries;
+  assert.match(first.reason,/readdir.*EPERM.*等待复核.*保留原授权代次/);
+  assert.equal(last.busy,true);
+  assert.equal(last.at,start);
+  assert.equal(last.diff[0].file,"app/session");
+  assert.match(last.reason,/readdir.*EPERM.*enabled\.json.*重试耗尽.*4 次.*原授权代次失效/);
+});
+
+function countBlockedGrants(t,h){
+  const grants=path.join(h.home,"enabled.json"),read=fs.readFileSync;
+  let reads=0;
+  const fault=t.mock.method(fs,"readFileSync",(file,...args)=>{
+    if(file===grants){
+      reads++;
+      throw Object.assign(Error("private-message"),{code:"EBUSY"});
+    }
+    return read(file,...args);
+  });
+  return {reads:()=>reads,release:()=>fault.mock.restore()};
+}
+
+for(const mode of ["仅授权","持续目录","末次目录错误","立即取消","等待后取消","始终空闲"]){
+  test("授权重试从空闲开始，耗尽保留定时轮等待状态 · "+mode,async t=>{
+    t.mock.timers.enable({apis:["Date","setTimeout"],now:Date.now()});
+    const h=queueFixture(t,()=>assert.fail("授权未恢复不得下发"));
+    const start=Date.now(),grants=countBlockedGrants(t,h),dir=path.join(h.live,"app/session");
+    fs.mkdirSync(dir);
+    const list=fs.readdirSync;
+    let code=mode.includes("目录")?"EPERM":null;
+    t.mock.method(fs,"readdirSync",(name,...args)=>{
+      if(code && name===dir)throw Object.assign(Error("private-message"),{code});
+      return list(name,...args);
+    });
+    assert.equal(h.exec("recheckMaa()"),false);
+    assert.ok(h.exec("approvalTimer && interruptedGrant && !maaQueue.busy()"));
+    const scheduled=mode!=="始终空闲";
+    const result=scheduled && assert.rejects(h.ctx.runMaa("定时"),/授权未能恢复|正在停用/);
+    assert.equal(h.queue.busy(),scheduled);
+    if(mode==="立即取消")await h.queue.stop("now");
+    t.mock.timers.tick(80);
+    if(mode==="等待后取消"){
+      await h.queue.stop("now");
+      assert.equal(h.queue.busy(),false);
+    }
+    for(const ms of [240,600])t.mock.timers.tick(ms);
+    if(mode==="末次目录错误")code="EIO";
+    t.mock.timers.tick(1200);
+    if(result)await result;
+    grants.release();
+    code=null;
+    assert.ok(h.exec("recheckMaa()"));
+    const entries=auth.audit(h.home).history();
+    assert.match(entries[0].reason,/重试耗尽.*原授权代次失效/);
+    assert.equal(entries[0].busy,scheduled);
+    assert.equal(entries[0].at,start);
+    if(mode==="末次目录错误")assert.ok(entries.some(e=>e.reason.includes("EIO")));
+    assert.equal(h.queue.snapshot().history.length,0);
+  });
+}
+
+test("授权耗尽唤醒确认后，战报交接不得再次自动读取授权",async t=>{
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:Date.now()});
+  const reports=[];
+  const h=await claimedDaily(t,"定时",{round:async(row,authorized)=>{reports.push(authorized);return "等待授权后发送"}});
+  const grants=countBlockedGrants(t,h);
+  assert.equal(h.check(),false);
+  h.ready.resolve();
+  await new Promise(setImmediate);
+  for(const ms of [80,240,600,1200])t.mock.timers.tick(ms);
+  assert.ok(h.exec("!approvalTimer && !enabled(registry.maa)"));
+  const count=grants.reads();
+  await h.finish(false);
+  grants.release();
+  assert.deepEqual(reports,[false]);
+  assert.equal(grants.reads(),count);
+});
+
+for(const confirming of [false,true])for(const watching of [false,true]){
+  test("授权耗尽后目录仍被占用，真实计时器不再读取授权或切换代次 · "+
+      (confirming?"确认等待":"已领取")+(watching?" + 监听":""),{timeout:15000},async t=>{
+    const h=await claimedDaily(t,"定时"),settled=Promise.withResolvers();
+    const dir=path.join(h.live,"app","session");
+    fs.mkdirSync(dir);
+    const unlockDir=blockDirectory(t,dir,"EPERM");
+    const grants=countBlockedGrants(t,h),complete=h.queue.approvalSettled;
+    t.mock.method(h.queue,"approvalSettled",ok=>{
+      // Capture before the awakened worker's microtask can reread enabled.json.
+      if(!ok)settled.resolve({count:grants.reads(),retired:h.exec("maaGeneration")});
+      complete(ok);
+    });
+    assert.equal(h.check(),false);
+    let watched=false;
+    if(watching){
+      const changed=watchMaa(t,h);
+      const timer=setTimeout(()=>{watched=true;changed()},1870);
+      t.after(()=>clearTimeout(timer));
+    }
+    if(confirming){
+      h.ready.resolve();
+      await new Promise(setImmediate);
+      assert.match(h.queue.snapshot().current.step,/等待重新读取插件授权/);
+    }
+    const {count,retired}=await settled.promise;
+    assert.equal(watched,watching);
+    assert.equal(h.exec("approvalAttempts"),4);
+    assert.notEqual(retired,h.generation);
+    // Cover all three ordinary MAA retries (300, 850 and 1800 ms) after the
+    // final approval callback, even if the four approval timers fired late.
+    await new Promise(resolve=>setTimeout(resolve,3650));
+    grants.release();
+    unlockDir();
+    const extra=grants.reads()-count;
+    assert.ok(h.check());
+    await h.finish(false);
+    assert.deepEqual([extra,h.exec("maaGeneration")===retired],[0,true]);
+    assert.equal(auth.audit(h.home).history().length,2);
+  });
+}
+
+for(const first of [gui,frame])for(const recover of [false,true]){
+  test("授权首次受阻的故障不遮挡末次目录错误 · "+first+(recover?" 恢复":" 耗尽"),async t=>{
+    t.mock.timers.enable({apis:["Date","setTimeout"],now:Date.now()});
+    const h=await claimedDaily(t,"定时"),dir=path.join(h.live,"app","session");
+    fs.mkdirSync(dir);
+    if(first===frame)fs.writeFileSync(h.file,png);
+    const start=Date.now(),release=blockFileRead(t,path.join(h.home,"enabled.json"),"readFile","EBUSY",true);
+    const unlockFirst=blockFileRead(t,path.join(h.live,first),"readFile",first===gui?"EACCES":"EBUSY");
+    assert.equal(h.check(),false);
+    unlockFirst();
+    for(const ms of [80,240,600])t.mock.timers.tick(ms);
+    if(recover)release();
+    const unlock=blockDirectory(t,dir,"EPERM");
+    t.mock.timers.tick(1200);
+    unlock();
+    if(!recover)release();
+    assert.ok(h.check());
+    await h.finish(recover);
+    const entries=auth.audit(h.home).history();
+    assert.equal(entries.at(-1).diff[0].file,first);
+    assert.ok(entries.some(entry=>entry.diff[0].file==="app/session" && /readdir.*EPERM.*等待复核/.test(entry.reason)));
+    assert.equal(entries.filter(entry=>entry.reason.includes("重试耗尽")).length,Number(!recover));
+    assert.ok(entries.every(entry=>entry.busy && entry.at===start));
+  });
+}
+
+for(const at of [0,1,2,3,4]){
+  test("授权重试间目录永久错误作废旧轮，耗尽仍记首次时间 · "+at,async t=>{
+    t.mock.timers.enable({apis:["Date","setTimeout"],now:Date.now()});
+    const h=await claimedDaily(t,"电脑"),dir=path.join(h.live,"app","session");
+    fs.mkdirSync(dir);
+    const start=Date.now(),release=blockFileRead(t,path.join(h.home,"enabled.json"),"readFile","EBUSY",true);
+    let retired;
+    for(const [i,ms] of [0,80,240,600,1200].entries()){
+      const unlock=i===at&&blockDirectory(t,dir,"EIO");
+      if(!i)assert.equal(h.check(),false);
+      else t.mock.timers.tick(ms);
+      if(unlock)unlock();
+      assert.equal(h.exec("maaGeneration")===h.generation,i<at);
+      if(i===at)retired=h.exec("maaGeneration");
+      if(i>=at){
+        assert.equal(h.exec("maaGeneration"),retired);
+        assert.ok(!h.exec("interruptedGrant || enabled(registry.maa)"));
+      }
+    }
+    release();
+    assert.ok(h.check());
+    await h.finish(false);
+    const entries=auth.audit(h.home).history();
+    assert.equal(entries.length,2);
+    assert.match(entries[1].reason,/readdir.*EIO.*原授权代次失效/);
+    assert.match(entries[0].reason,/enabled\.json.*重试耗尽.*原授权代次失效/);
+    assert.equal(entries[0].at,start);
+    assert.equal(entries[0].busy,true);
+  });
+}
+
+for(const [recover,code] of [[false,"EPERM"],[true,"EPERM"],[false,"EIO"]]){
+  test("最后一次授权重试才遇到目录故障 · "+(recover?"授权恢复":"耗尽")+" "+code,async t=>{
+    t.mock.timers.enable({apis:["Date","setTimeout"],now:Date.now()});
+    const h=await claimedDaily(t,"电脑"),dir=path.join(h.live,"app","session");
+    fs.mkdirSync(dir);
+    const release=blockFileRead(t,path.join(h.home,"enabled.json"),"readFile","EBUSY",true);
+    assert.equal(h.check(),false);
+    for(const ms of [80,240,600])t.mock.timers.tick(ms);
+    assert.equal(h.exec("approvalAttempts"),4);
+    assert.ok(h.exec("approvalTimer && interruptedGrant"));
+    assert.equal(h.exec("maaAudit.history().length"),0);
+    if(recover)release();
+    const unlock=blockDirectory(t,dir,code);
+    t.mock.timers.tick(1200);
+    unlock();
+    if(!recover)release();
+    assert.ok(h.exec("!enabled(registry.maa) && !approvalTimer && !interruptedGrant"));
+    assert.equal(h.exec("!!(registry.maa.runtimePending || maaWriteStarted)"),recover);
+    assert.equal(h.exec("maaGeneration")===h.generation,recover);
+    assert.ok(h.check());
+    await h.finish(recover);
+    const entries=auth.audit(h.home).history();
+    const fault=entries.find(entry=>entry.diff[0].file==="app/session");
+    assert.match(fault.reason,new RegExp("readdir.*"+code));
+    assert.equal(entries[0].busy,true);
+    assert.match(entries[0].reason,recover?/等待复核.*保留原授权代次/:/重试耗尽.*原授权代次失效/);
+  });
 }
 
 for(const mode of ["恢复","超时","目录读取失败","撤权后重新启用"]){

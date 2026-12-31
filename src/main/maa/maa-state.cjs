@@ -188,7 +188,10 @@ class ScanError extends Error {
     // the loader must also check the selected rule and protected digest.
     const rule=fileReads.has(operation) ? kind(relative) : "";
     if(runtimeData(rule))this.runtimeRule=rule;
-    this.retryable=transientIO.has(this.code) &&
+    // A transient watch probe may request a full scan. Only the narrower
+    // retryable set below can keep a package review pending.
+    this.transient=transientIO.has(this.code);
+    this.retryable=this.transient &&
       (operation==="readdir" ? relative.startsWith("app/") : !!this.runtimeRule);
   }
 }
@@ -205,7 +208,7 @@ function isConfigPending(err){
  // runtime-data exceptions have different rules for a missing path.
  return err instanceof ConfigWrite || (err instanceof ScanError &&
    fileReads.has(err.operation) &&
-   err.code!=="ENOENT" && transientIO.has(err.code) && kind(err.relative)==="config");
+   err.code!=="ENOENT" && err.transient && kind(err.relative)==="config");
 }
 const pngHeader=Buffer.from("89504e470d0a1a0a0000000d49484452","hex");
 function incomplete(type,raw){

@@ -247,6 +247,118 @@ for(const mode of ["host","verified"]){
 const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64");
 const frame="app/debug/oper/2026.12.23-12.12.16.357_raw.png";
 
+for(const [next,operation,code] of [
+  ["app/session","readdir","EPERM"],["app/config/gui.new.json","readFile","EACCES"],[],
+]){
+  test("空闲截图短暂占用不掩盖后续读取故障 · "+(next||"仅截图"),t=>{
+    t.mock.timers.enable({apis:["Date"],now:Date.now()});
+    const h=host(t,{prepare:({live})=>{
+      write(live,"app/config/gui.new.json",{Current:"Default",Gui:{},Configurations:{Default:{TaskQueue:[]}}});
+      fs.mkdirSync(path.join(live,"app","session"),{recursive:true});
+    }});
+    function blocked(file,op,code){
+      const method=op+"Sync",read=fs[method];
+      const lock=t.mock.method(fs,method,(name,...args)=>{
+        if(name===file)throw Object.assign(Error("private-message"),{code});
+        return read(name,...args);
+      });
+      assert.equal(h.run("recheckMaa()"),false);
+      lock.mock.restore();
+      assert.ok(h.run("registry.maa.runtimePending && !enabled(registry.maa)"));
+    }
+    const generation=h.run("maaGeneration");
+    blocked(write(h.live,frame,png),"readFile","EBUSY");
+    assert.match(h.run("registry.maa.problem"),/readFile.*EBUSY/);
+    assert.equal(h.run("maaAudit.history().length"),0);
+    const start=h.run("maaWriteStarted.at");
+    if(next){
+      t.mock.timers.tick(500);
+      blocked(path.join(h.live,next),operation,code);
+      assert.equal(h.run("maaWriteStarted.at"),start);
+    }
+    assert.ok(h.run("recheckMaa()"));
+    assert.equal(h.run("maaGeneration"),generation);
+    assert.equal(h.calls.length,0);
+    const entries=require("../src/main/maa/maa-auth.cjs").audit(h.layout.system).history();
+    if(!next)return assert.equal(entries.length,0);
+    assert.equal(entries.length,1);
+    assert.equal(entries[0].busy,false);
+    assert.equal(entries[0].diff[0].file,next);
+    assert.match(entries[0].reason,new RegExp(operation+".*"+code+".*保留原授权代次"));
+    assert.doesNotMatch(entries[0].reason,/private-|EBUSY/);
+  });
+}
+
+test("空闲截图持续占用到定时轮开始，沿用首次时限并保留忙碌记录",async t=>{
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const h=host(t),file=write(h.live,frame,png),read=fs.readFileSync;
+  const lock=t.mock.method(fs,"readFileSync",(name,...args)=>{
+    if(name===file)throw Object.assign(Error("private-message"),{code:"EBUSY"});
+    return read(name,...args);
+  });
+  const generation=h.run("maaGeneration"),queue=h.run("maaQueue");
+  assert.equal(h.run("recheckMaa()"),false);
+  const start=h.run("maaWriteStarted.at");
+  assert.equal(h.run("maaAudit.history().length"),0);
+  t.mock.timers.tick(500);
+  const {id}=await h.ctx.runMaa("定时");
+  assert.match(queue.snapshot().current.step,/等待 MAA/);
+  assert.equal(h.calls.length,0);
+  assert.equal(h.run("maaWriteStarted.at"),start);
+  assert.ok(h.run("maaWriteStarted.busy && maaWriteStarted.scan"));
+  assert.equal(h.run("recheckMaa()"),false);
+  lock.mock.restore();
+  assert.ok(h.run("recheckMaa()"));
+  await queue.stop("drain");
+  assert.equal(h.run("maaGeneration"),generation);
+  assert.equal(h.calls.length,1);
+  assert.equal(queue.snapshot().history[0].id,id);
+  const entries=require("../src/main/maa/maa-auth.cjs").audit(h.layout.system).history();
+  assert.equal(entries.length,1);
+  assert.equal(entries[0].busy,true);
+  assert.equal(entries[0].at,start);
+  assert.equal(entries[0].diff[0].file,frame);
+  assert.match(entries[0].reason,/readFile.*EBUSY.*保留原授权代次/);
+});
+
+for(const persistent of [false,true]){
+  test("空闲截图叠加目录故障后仍须记录任务期间的复核 · "+(persistent?"同一目录":"截图"),async t=>{
+    t.mock.timers.enable({apis:["Date"],now:Date.now()});
+    const h=host(t),file=write(h.live,frame,png),dir=path.join(h.live,"app/session");
+    fs.mkdirSync(dir);
+    const read=fs.readFileSync,list=fs.readdirSync,queue=h.run("maaQueue");
+    const screenshot=t.mock.method(fs,"readFileSync",(name,...args)=>{
+      if(name===file)throw Object.assign(Error("private-message"),{code:"EBUSY"});
+      return read(name,...args);
+    });
+    const start=Date.now();
+    assert.equal(h.run("recheckMaa()"),false);
+    assert.equal(h.run("maaAudit.history().length"),0);
+    const directory=t.mock.method(fs,"readdirSync",(name,...args)=>{
+      if(name===dir)throw Object.assign(Error("private-message"),{code:"EPERM"});
+      return list(name,...args);
+    });
+    t.mock.timers.tick(200);
+    assert.equal(h.run("recheckMaa()"),false);
+    if(!persistent)directory.mock.restore();
+    t.mock.timers.tick(300);
+    await h.ctx.runMaa("定时");
+    assert.match(queue.snapshot().current.step,/等待 MAA/);
+    assert.equal(h.run("maaWriteStarted.at"),start);
+    assert.equal(h.run("recheckMaa()"),false);
+    screenshot.mock.restore();
+    if(persistent)directory.mock.restore();
+    assert.ok(h.run("recheckMaa()"));
+    await queue.stop("drain");
+    assert.equal(h.calls.length,1);
+    const entries=require("../src/main/maa/maa-auth.cjs").audit(h.layout.system).history();
+    assert.equal(entries.length,2);
+    assert.deepEqual(entries.map(e=>[e.at,e.busy]),[[start,true],[start,false]]);
+    assert.match(entries[1].reason,/readdir.*EPERM/);
+    assert.match(entries[0].reason,persistent?/readdir.*EPERM/:/readFile.*EBUSY/);
+  });
+}
+
 // Inject the original metadata fault at the real scheduler/queue boundary.
 for(const mode of ["normal","readFileSync","lstatSync","script","revoke"]){
   test("到点时截图属性或内容暂不可读，按原授权核对实际执行次数 · "+mode,async t=>{
