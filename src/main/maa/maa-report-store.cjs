@@ -20,6 +20,10 @@ const readImage = "图片已被读取";
 const closedImage = "Bark 已接收 · 取图链接已关闭";
 const expiredImage = "取图链接已过期 · 未检测到下载";
 const finalImage = status => status === readImage || status === closedImage || status === expiredImage;
+const sameLink=(a,b)=>!!a?.claimToken && a.claimToken===b?.claimToken && !!a.linkId && a.linkId===b.linkId;
+function linkOwner({claimToken,linkId,publisherPid,linkExpiresAt}) {
+  return {claimToken,linkId,publisherPid,linkExpiresAt};
+}
 
 // History can lag a delivery while the queue is executing a later round.
 // Never downgrade an accepted message to an ambiguous claim.
@@ -56,7 +60,7 @@ function validate(s) {
   for (const [key,valid] of [
     ["roundIds", id => typeof id === "string"],
     ["pendingRounds", row => typeof row?.id === "string"],
-    ["roundResults", pair], ["roundClaims", pair],
+    ["roundResults", pair], ["roundClaims", pair], ["roundConflicts", pair],
   ]) {
     if (s[key] !== undefined && (!Array.isArray(s[key]) || !s[key].every(valid))) throw Error();
   }
@@ -71,26 +75,57 @@ function validate(s) {
     }
     s.roundClaims=[...claims];
   }
+  if (s.roundConflicts) {
+    const claims=new Map(s.roundClaims),seen=new Set();
+    if (s.roundConflicts.length>3000) throw Error("战报冲突记录过多");
+    const conflicts=s.roundConflicts.filter(([id,token])=>{
+      if (seen.has(id)||!/^[a-f0-9]{32}$/.test(token)) throw Error("战报冲突记录无效");
+      seen.add(id);
+      return claims.get(id)===token;
+    });
+    s.roundConflicts=conflicts.length?conflicts:undefined;
+  }
+  if (s.roundLinks!==undefined) {
+    if (!Array.isArray(s.roundLinks)||s.roundLinks.length>3000) throw Error("取图记录无效");
+    const results=new Map(s.roundResults),seen=new Set();
+    s.roundLinks=s.roundLinks.filter(pair=>{
+      if (!Array.isArray(pair)||pair.length!==2) throw Error("取图记录无效");
+      const [id,owner]=pair;
+      if (typeof id!=="string" || seen.has(id) || !/^[a-f0-9]{32}$/.test(owner?.claimToken) ||
+          !/^[a-f0-9]{32}$/.test(owner?.linkId) || !Number.isSafeInteger(owner.publisherPid) ||
+          owner.publisherPid<=0 || owner.publisherPid>2147483647 || !Number.isSafeInteger(owner.linkExpiresAt))
+        throw Error("取图归属无效");
+      seen.add(id);
+      return results.get(id)===waitingImage;
+    });
+    if (!s.roundLinks.length) s.roundLinks=undefined;
+  }
   return s;
 }
 
 function createReportStore(home) {
   const file = reportFile(home);
-  let policy, results = new Map();
+  let policy, results = new Map(), links = new Map();
   const registering = new Map(), sending = new Map(), completed = new Map(), held = new Map();
   const uncertain = new Set();
   function block(id) {
     uncertain.add(id);
-    try { file.block(id); } catch { /* Retain the in-process block even on a read-only volume. */ }
+    file.block(id);
   }
   function blocked(id) {
-    if (!uncertain.has(id) && file.blocked(id)) uncertain.add(id);
+    if (file.blocked(id)) uncertain.add(id);
     return uncertain.has(id);
   }
 
   function remember(state) {
     policy = {auto:state.auto, cycle:state.autoCycle};
     results = new Map(state.roundResults || []);
+    links = new Map(state.roundLinks);
+    const last=state.last,owner=links.get(last?.roundId);
+    // A different receipt with the same round ID cannot inherit a live GET.
+    if (owner && !sameLink(owner,last)) links.set(last.roundId,null);
+    else if (!owner && last?.roundId && last.publisherPid && last.status===waitingImage)
+      links.set(last.roundId,linkOwner(last));
     for (const row of state.pendingRounds || []) {
       if (results.has(row.id)) continue;
       if (row.requireVerifiedRun || held.has(row.id)) results.set(row.id,conflicting);
@@ -116,6 +151,7 @@ function createReportStore(home) {
   let latest;
   function saveLast(entry) {
     const id=entry.roundId,token=sending.get(id);
+    if (token) entry.claimToken=token;
     let original;
     return retryStorage(()=>{
       const s=load(), prior=JSON.stringify(s.last ?? null);
@@ -128,7 +164,6 @@ function createReportStore(home) {
       // that live entry may replace the original observed on the first try.
       if (prior!==original && prior!==JSON.stringify(latest)) throw Error("最近一次推送记录已更改");
       // Read the live status on each attempt, including a GET during backoff.
-      if (token) entry.claimToken=token;
       save({last:entry},s);
       latest=entry;
     });
@@ -236,8 +271,13 @@ function createReportStore(home) {
     // Queue recovery can supply the same result before the token-bearing
     // last receipt is read. Only the latter can repair an outstanding claim.
     const prior=token&&!sending.has(id)?results.get(id):receipt(id);
-    if ((prior===unknown && typeof status==="string" && (/^(Bark 已接收|已发纯文字)/.test(status)||finalImage(status))) ||
-        (prior===waitingImage && finalImage(status))) completed.set(id,{status,token:prior===unknown?token:undefined});
+    if (prior===unknown && typeof status==="string" && (/^(Bark 已接收|已发纯文字)/.test(status)||finalImage(status)))
+      completed.set(id,{status,token});
+    else if (prior===waitingImage && finalImage(status)) {
+      const owner=links.get(id);
+      if (owner===null || (owner && owner.claimToken!==token && owner.publisherPid!==process.pid)) return;
+      completed.set(id,{status,link:owner});
+    }
   }
   function restore(row,ticket) {
     // A queue receipt can outlive a failed registration. Restore only the
@@ -275,7 +315,7 @@ function createReportStore(home) {
   }
   async function flush() {
     for (const entry of [...registering.values()]) await register(entry.row,entry.ticket);
-    for (const [id,{status,token}] of [...completed]) await finish(id,status,token);
+    for (const [id,{status,token,link}] of [...completed]) await finish(id,status,token,link);
   }
   // A read failure is a pending status, never a claim or a delivery receipt.
   function waitForLog(s,id) {
@@ -293,35 +333,43 @@ function createReportStore(home) {
   }
   // One transaction before any unrelated recovery I/O. On failure the
   // next pass retries the whole batch, even after the log has rotated.
-  function holdConflicts(ids) {
-    for (const id of ids) noteConflict(id);
+  function holdConflicts(ids,single) {
+    for (const id of ids) noteConflict(id,single?.ticket);
     if (!held.size) return;
-    const batch=new Map(held);
+    const batch=single?new Map([[single.id,single.ticket]]):new Map(held);
     return retryStorage(()=>{
       const s=load(),done=new Set(s.roundIds);
+      const flags=new Map(s.roundConflicts),outcomes=new Map(s.roundResults);
       let changed=false;
+      // A second service may see the contradiction after the pending row
+      // has moved to a claim. Bind the evidence to that exact attempt.
+      for (const [id,token] of s.roundClaims||[]) {
+        if (batch.has(id) && done.has(id) && outcomes.get(id)===unknown && s.last?.roundId!==id &&
+            !flags.has(id) && !blocked(id)) {
+          flags.set(id,token);
+          changed=true;
+        }
+      }
+      if (single && !done.has(single.id)) {
+        const {id,ticket}=single,row=s.pendingRounds?.find(item=>item.id===id);
+        if (!row) return unregistered;
+        if (blocked(id)) return unknown;
+        if (!eligible(s,ticket??policy,row)) return close(s,id,cancelled);
+      }
       const pendingRounds=(s.pendingRounds||[]).map(row=>{
         if (!batch.has(row.id) || row.requireVerifiedRun || done.has(row.id) ||
             !eligible(s,batch.get(row.id)??policy,row) || blocked(row.id)) return row;
         changed=true;
         return {...row,requireVerifiedRun:true};
       });
-      if (changed) save({pendingRounds},s);
+      if (changed) save({pendingRounds,roundConflicts:flags.size?[...flags]:undefined},s);
       for (const id of batch.keys()) held.delete(id);
+      if (single) return done.has(single.id)?receipt(single.id)||unknown:conflicting;
     });
   }
   async function holdConflict(id,ticket) {
-    noteConflict(id,ticket);
     try {
-      const status=await retryStorage(()=>{
-        const s=load(),row=s.pendingRounds?.find(item=>item.id===id);
-        if (!row || s.roundIds?.includes(id)) return receipt(id)===conflicting?unregistered:receipt(id);
-        if (blocked(id)) return unknown;
-        if (!eligible(s,ticket??policy,row)) return close(s,id,cancelled);
-        if (!row.requireVerifiedRun)
-          save({pendingRounds:s.pendingRounds.map(item=>item===row?{...row,requireVerifiedRun:true}:item)},s);
-        return conflicting;
-      });
+      const status=await holdConflicts([id],{id,ticket});
       held.delete(id);
       return status;
     } catch { return conflicting; }
@@ -346,14 +394,28 @@ function createReportStore(home) {
     held.delete(id);
     const token=claimed.roundClaims[0][1];
     sending.set(id,token);
-    function verify() {
-      let current;
+    const conflict=current=>held.has(id)||current.roundConflicts?.some(([key,value])=>key===id&&value===token);
+    function verify(check) {
+      let current,reason;
       try {
-        current=load();
-        if (owns(current,id,token)) return current;
-      } catch { /* Never send on an unverified claim. */ }
-      sending.delete(id);
-      if (!current?.roundIds?.includes(id)) block(id);
+        reason=file.verify(()=>{
+          current=load();
+          if (!owns(current,id,token)) return unknown;
+          const decision=check(current,conflict(current));
+          return decision || (conflict(current)?conflicting:undefined);
+        });
+      } catch (error) {
+        // A live writer can finish first. Only the original owner can
+        // restore this unsent row. An unreadable snapshot stays fenced.
+        if (error.lockBusy) return stop("战报准备失败，等待重试",true);
+        reason=unknown;
+      }
+      if (reason===unknown) {
+        sending.delete(id);
+        if (!current?.roundIds?.includes(id)) block(id);
+        return unknown;
+      }
+      if (reason) return stop(reason,reason!==cancelled&&reason!==unconfigured);
     }
     // Only the caller that has not yet entered POST may cancel or
     // release this claim. Recheck ownership on every local write attempt.
@@ -372,11 +434,14 @@ function createReportStore(home) {
             const now=results.get(key);
             return [key,status===waitingImage && finalImage(now)?now:status];
           });
-          const expected={...claimed,last:current.last,roundResults:settled(claimed.roundResults)};
+          const expected=validate({...claimed,last:current.last,roundResults:settled(claimed.roundResults),
+            roundConflicts:current.roundConflicts});
           if (JSON.stringify(current)!==JSON.stringify(expected)) throw Error("战报认领记录已变化");
           // Restore the bounded histories, including any displaced last item.
-          save({pendingRounds:s.pendingRounds,roundIds:s.roundIds,
-            roundResults:settled(s.roundResults),roundClaims:s.roundClaims,depotWindows:s.depotWindows},current);
+          const pendingRounds=conflict(current)?s.pendingRounds.map(row=>
+            row.id===id?{...row,requireVerifiedRun:true}:row):s.pendingRounds;
+          save({pendingRounds,roundIds:s.roundIds,roundResults:settled(s.roundResults),
+            roundClaims:s.roundClaims,roundLinks:s.roundLinks,depotWindows:s.depotWindows},current);
         });
         if (restorePending && heldTicket) held.set(id,heldTicket);
         return reason;
@@ -386,11 +451,11 @@ function createReportStore(home) {
         return unknown;
       } finally { sending.delete(id); }
     }
-    return {verify,release:reason=>stop(reason,true),cancel:reason=>stop(reason,false)};
+    return {verify};
   }
-  async function finish(id,status,token=sending.get(id)??completed.get(id)?.token) {
+  async function finish(id,status,token=sending.get(id)??completed.get(id)?.token,link=completed.get(id)?.link) {
     sending.delete(id);
-    const entry={status,token};
+    const entry={status,token,link};
     completed.set(id,entry);
     try {
       await retryStorage(()=>{
@@ -406,11 +471,22 @@ function createReportStore(home) {
         // A delayed download updates an existing round in place. It must
         // not displace the newest POST or reorder the bounded history.
         const prior=results.get(id);
+        if (!token && finalImage(status) && (link || links.has(id))) {
+          if (prior!==waitingImage || !sameLink(links.get(id),link)) return;
+          if (s.last?.roundId===id && (s.last.status!==waitingImage || !sameLink(s.last,link))) return;
+        }
         if (finalImage(prior) && prior!==status) return;
         const patch={roundResults:finalImage(status)&&prior===waitingImage
           ? s.roundResults.map(pair=>pair[0]===id?[id,status]:pair)
           : outcomes(s,id,status)};
         if (s.roundClaims) patch.roundClaims=withoutClaim(s,id);
+        if (token && status===waitingImage) {
+          const source=link??s.last;
+          if (source?.linkId && source.claimToken===token) {
+            const earlier=(s.roundLinks||[]).filter(([key])=>key!==id);
+            patch.roundLinks=[[id,linkOwner(source)],...earlier].slice(0,3000);
+          }
+        }
         if (finalImage(status) && s.last?.roundId===id && s.last.status===waitingImage)
           patch.last={...s.last,status};
         save(patch,s);
@@ -432,13 +508,19 @@ function createReportStore(home) {
     return receipt(id) ?? status;
   }
   async function scan(run) {
+    file.flushBlocks();
     const budget={remaining:backoff.reduce((sum,ms)=>sum+ms,0)};
     try { return await scanBudget.run(budget,run); }
     finally { budget.remaining=Infinity; } // Later image reads have their own retries.
   }
   return {load,save,saveLast,settleLast,capture,eligible,retireInactive,setAutomatic,register,restore,restoreReceipt,
-    scan,flush,close,waitForLog,holdConflict,holdConflicts,claim,finish,receipt,blocked};
+    scan,flush,close,waitForLog,holdConflict,holdConflicts,claim,finish,receipt,blocked,imageOwner:id=>links.get(id)};
 }
 
-module.exports={createReportStore,unknown,cancelled,unconfigured,unregistered,staged,registered,conflicting,logUnavailable,
+// Rollback must apply the same structural checks as a running report service.
+function readReportSnapshot(home) {
+  return validate(reportFile(home).load());
+}
+
+module.exports={createReportStore,readReportSnapshot,unknown,cancelled,unconfigured,unregistered,staged,registered,conflicting,logUnavailable,
   waitingImage,readImage,closedImage,expiredImage,reportStatus};

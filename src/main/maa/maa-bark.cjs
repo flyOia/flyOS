@@ -2,6 +2,7 @@ const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),
 const {randomBytes,createHash}=require('node:crypto')
 const {parse}=require('./maa-state.cjs')
 const {spawn}=require('node:child_process')
+const runtime=require('node:process')
 const {isDeepStrictEqual}=require('node:util')
 const {createReportStore,unknown,cancelled,unconfigured,unregistered,conflicting,logUnavailable,waitingImage,readImage,closedImage,expiredImage,reportStatus}=require('./maa-report-store.cjs')
 const {summary,harvest,reconcileDepot,roundLoot,legacyRun,withinRound}=require('./maa-records.cjs')
@@ -111,11 +112,20 @@ function service(layout,remote,deps={}){
  function saveLast(entry){
    return store.saveLast(entry).catch(()=>log("最近一次推送记录未保存"))
  }
+ function otherPublisher(owner){
+   const pid=owner?.publisherPid
+   if(!Number.isSafeInteger(pid)||pid<=0||pid===runtime.pid)return false
+   if(Date.now()>=owner.linkExpiresAt)return false
+   try{runtime.kill(pid,0);return true}catch(error){return error.code!=="ESRCH"}
+ }
  function receipt(id){
    const status=store.receipt(id)
    if(status!==waitingImage)return status
-   // Image servers are process-local. A restart cannot restore a link.
-   const share=[...shares.values()].find(s=>s.entry.roundId===id)
+   const owner=store.imageOwner(id)
+   // Do not retire another live process's link, or a receipt whose owner
+   // has changed. A restarted local service cannot recover old servers.
+   if(owner===null||otherPublisher(owner))return waitingImage
+   const share=[...shares.values()].find(s=>s.entry.roundId===id&&(!owner||s.entry.linkId===owner.linkId))
    if(!share)return closedImage
    return Date.now()>=share.until?expiredImage:status
  }
@@ -139,7 +149,7 @@ function service(layout,remote,deps={}){
    // this entry and will commit its current status, not an earlier copy.
    if(entry.roundId&&(!entry.accepted||store.receipt(entry.roundId)!==waitingImage))return
    imageWrites++
-   const write=entry.roundId?store.finish(entry.roundId,status):store.settleLast(entry)
+   const write=entry.roundId?store.finish(entry.roundId,status,undefined,entry):store.settleLast(entry)
    void write.catch(()=>log("取图记录未保存")).finally(()=>{
      imageWrites--
      if(!entry.roundId)return
@@ -173,11 +183,17 @@ function service(layout,remote,deps={}){
  }
  const prefs=()=>{
    const s=load(),last=s.last
-   if(last){last.status=lastStatus(last);delete last.claimToken}
+   if(last)last.status=lastStatus(last)
    if(last?.status===waitingImage){
      if(last.roundId)last.status=reportStatus({id:last.roundId,report:last.status},receipt)
      else if(Date.now()-last.at>=(last.lifetime||600000))last.status=expiredImage
-     else if(![...shares.values()].some(v=>v.entry.at===last.at&&v.entry.id===last.id))last.status=closedImage
+     else if(!otherPublisher(last)&&![...shares.values()].some(v=>v.entry.linkId===last.linkId))last.status=closedImage
+   }
+   if(last){
+     delete last.claimToken
+     delete last.linkId
+     delete last.publisherPid
+     delete last.linkExpiresAt
    }
    return {auto:s.auto===true,recruitScan:s.recruitScan===true,hasKey:fs.existsSync(keyfile),last,busy}
  }
@@ -257,11 +273,14 @@ function service(layout,remote,deps={}){
      })
      // A GET, expiry or revocation during POST is provisional until acceptance.
      entry.status=waitingImage
+     entry.linkId=randomBytes(16).toString("hex")
+     entry.publisherPid=runtime.pid
+     entry.linkExpiresAt=Date.now()+lifetime
      const timer=setTimeout(()=>{
        shares.delete(link)
        settleImage(entry,expiredImage)
      },lifetime).unref()
-     shares.set(link,{entry,until:Date.now()+lifetime,timer})
+     shares.set(link,{entry,until:entry.linkExpiresAt,timer})
     }
    }catch{fallback='图片服务不可用'}
    if(screen&&!link)throw Error(fallback+'，未发送截图')
@@ -358,8 +377,9 @@ function service(layout,remote,deps={}){
        const fresh=legacy?legacyRecord(row,false):dailyRecord(row,false)
        // Retain a conflict even if authorization was revoked during this read.
        const changed=fresh!==logUnavailable&&(fresh===conflicting||(prepared&&!sameExecution(fresh,prepared)))
+       if(!legacy&&changed)return store.holdConflict(row.id,ticket)
        current=load()
-       const stop=check(current,!legacy&&changed,!prepared)
+       const stop=check(current,false,!prepared)
        if(stop)return stop
        if(fresh===logUnavailable||changed)return store.waitForLog(current,row.id)
        // Evidence appeared while preparing text. Rebuild from it on the next scan.
@@ -367,23 +387,23 @@ function service(layout,remote,deps={}){
      }
      const bounds=prepared?.depotStatus&&prepared.window
      const claim=store.claim(current,row.id,bounds&&{logId:prepared.id,started:bounds.started,ended:bounds.ended})
-     // Grant checks may re-enter the service or let another process commit.
-     // Check the decrypted snapshot and re-read the claim after those calls.
-     const allowed=permitted(preparing)
-     let configured=keyConfigured(digest)
-     let latest=claim.verify()
-     if(!latest)return unknown
-     // Either file can change while the other is being read. Confirm the
-     // ciphertext across the policy read, then finish with the claim and marker.
-     if(digest&&configured){
-       configured=keyConfigured(digest)
-       latest=claim.verify()
-       if(!latest)return unknown
-     }
-     if(!store.eligible(latest,ticket,row))return claim.cancel(cancelled)
-     if(configured===false)return claim.cancel(unconfigured)
-     if(!allowed||preparing!==generation)return claim.release("等待授权后发送")
-     if(!configured)return claim.release("战报准备失败，等待重试")
+     // Let any re-entrant work finish before the single locked decision.
+     const allowed=permitted(preparing),configured=keyConfigured(digest)
+     const stop=claim.verify((latest,conflict)=>{
+       if(!store.eligible(latest,ticket,row))return cancelled
+       const granted=allowed&&permitted(preparing)
+       // Credentials and independent markers do not share the policy lock.
+       // Recheck them after the final (potentially re-entrant) grant callback.
+       if(store.blocked(row.id))return unknown
+       const available=configured&&keyConfigured(digest)
+       if(!store.eligible(latest,ticket,row))return cancelled
+       if(available===false)return unconfigured
+       if(conflict)return conflicting
+       if(!granted||preparing!==generation)return "等待授权后发送"
+       if(!available)return "战报准备失败，等待重试"
+     })
+     if(stop)return stop
+     // The claim lock is released. Neither path yields before invoking POST.
      submitted=true
    }
    let result
@@ -421,7 +441,7 @@ function service(layout,remote,deps={}){
      }
      return store.finish(row.id,unknown)
    }
-   return submitted?store.finish(row.id,result.status):result
+   return submitted?store.finish(row.id,result.status,undefined,result):result
  }
  async function deliver(row,r,beforePost){
    if(r)return send({op:"report",id:r.id,roundId:row.id,record:r,automatic:true,beforePost:digest=>beforePost(r,digest)})

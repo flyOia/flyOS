@@ -7,6 +7,7 @@ const {read} = require("../plugins.cjs");
 const {localFile,releaseSeal,checkRelease,runtimeSeal,checkRuntime,fileSeal,pendingUpdate,verifyRestoredMaa}=require("../plugin-update.cjs");
 const {updateData} = require("../profile.cjs");
 const {verifyState:verifyQueue} = require("../maa/queue-state.cjs");
+const {readReportSnapshot} = require("../maa/maa-report-store.cjs");
 const {readMobile} = require("../../../packages/flyos-mobile/services/manifest.cjs");
 const {copyCode, safePackage, sources} = require("./fixtures.cjs");
 
@@ -68,6 +69,21 @@ function tree(dir,copy,{skip,omitCopy}={}){
 const maaData=(layout,id,name)=>layout.managed&&id==="maa"&&name==="data";
 const lockFile=name=>/\.lock$/i.test(name);
 const reportMarker=name=>/^reports\.json\.[a-f0-9]{64}\.unconfirmed$/i.test(name);
+const reportSeal=dir=>fileSeal(p.join(dir,"reports.json"),true);
+
+// A real report writer transfers each pending ID to a decision, including
+// when turning automatic delivery off. A migration that reset the entire
+// file to defaults has no such evidence and must still be rolled back.
+function keepReports(dir,saved,baseline,current){
+  if(current===null)return false;
+  if(current===baseline)return true;
+  const next=readReportSnapshot(dir);
+  if(baseline===null)return true;
+  const before=readReportSnapshot(saved);
+  const pending=new Set(next.pendingRounds?.map(row=>row.id));
+  return !!next.roundIds?.length || !!next.last || (next.autoCycle && next.autoCycle!==before.autoCycle) ||
+    (before.pendingRounds||[]).every(row=>pending.has(row.id));
+}
 
 // Back up only the paths owned by this service. A null seal records an
 // absent path, so a failed migration cannot leave newly created state behind.
@@ -84,7 +100,9 @@ function backupData(layout,id,dir) {
       seal=tree(file,dest,{skip:maaData(layout,id,name)?lockFile:undefined});
       check(tree(dest)===seal,"备份不完整，已停止切换");
     }
-    entries.push({name,seal});
+    const entry={name,seal};
+    if(maaData(layout,id,name))entry.reportSeal=reportSeal(p.join(saved,name));
+    entries.push(entry);
   }
   return entries;
 }
@@ -108,18 +126,19 @@ function restoreData(layout,transaction,dir) {
   check(Array.isArray(entries)&&entries.length===(legacy?1:owned.size)&&
     new Set(entries.map(e=>e.name)).size===entries.length,"待恢复数据清单异常");
   const changes=[],checks=[];
-  for(const {name,seal} of entries){
+  for(const {name,seal,reportSeal:baseline} of entries){
     const file=owned.get(name);
     check(file&&(seal===null||/^[0-9a-f]{64}$/.test(seal)),"待恢复数据路径无效");
     const saved=legacy?p.join(dir,"data"):p.join(dir,"state",name);
     const exists=!!fs.lstatSync(file,{throwIfNoEntry:false});
-    const skip=maaData(layout,id,name)?
-      key=>lockFile(key)||(reportMarker(key)&&(!seal||!fs.existsSync(p.join(saved,key)))):undefined;
-    const item={name,file,seal,saved,exists,skip,expected:seal};
+    const item={name,file,seal,saved,exists,expected:seal};
+    const skip=maaData(layout,id,name)?key=>lockFile(key)||(item.keepReport&&key==="reports.json")||
+      (reportMarker(key)&&(!seal||!fs.existsSync(p.join(saved,key)))):undefined;
     const matches=()=>{
       const st=fs.lstatSync(file,{throwIfNoEntry:false});
       if(!st)return item.expected===null;
       if(skip)check(st.isDirectory(),"插件数据目录异常");
+      if(item.keepReport)check(reportSeal(file)===item.liveReport,"恢复期间战报已变化");
       const current=tree(file,undefined,{skip});
       return item.expected===null?skip&&fs.readdirSync(file).every(skip):current===item.expected;
     };
@@ -128,16 +147,18 @@ function restoreData(layout,transaction,dir) {
     if(matches())continue;
     if(seal!==null){
       check(tree(saved)===seal,"数据备份校验失败，已停止恢复");
-      // Older backups may still contain locks. Verify their original seal
-      // before computing the lock-free projection for staging and recovery.
-      if(skip){
-        item.expected=tree(saved,undefined,{skip:lockFile});
-        if(item.expected!==seal&&matches())continue;
-      }
     }
-    changes.push(item);
+    if(skip){
+      const original=seal===null?null:reportSeal(saved);
+      check(baseline===undefined||baseline===original,"战报备份校验失败，已停止恢复");
+      item.liveReport=reportSeal(file);
+      item.keepReport=keepReports(file,saved,original,item.liveReport);
+      if(seal!==null)item.expected=tree(saved,undefined,{skip});
+      if(matches())continue;
+    }
+    changes.push({...item,skip});
   }
-  for(const {name,file,seal,saved,exists,skip,expected} of changes){
+  for(const {name,file,seal,saved,exists,skip,expected,liveReport} of changes){
     // The Electron user-data folder and the plugin installation may reside
     // on different drives. Stage alongside the target before renaming it.
     const parent=p.dirname(file);
@@ -145,14 +166,16 @@ function restoreData(layout,transaction,dir) {
     const work=fs.mkdtempSync(p.join(parent,".flyos-restore-"));
     const staged=p.join(work,"restored"),failed=p.join(work,"failed");
     // The source must still match its full seal, including any legacy lock.
-    if(seal!==null)check(tree(saved,staged,{omitCopy:skip?lockFile:undefined})===seal&&tree(staged)===expected,"数据恢复副本不完整");
+    if(seal!==null)check(tree(saved,staged,{omitCopy:skip})===seal&&tree(staged)===expected,"数据恢复副本不完整");
     if(skip){
       // Never move live barriers out of the data directory, even briefly.
       // This also keeps a second recovery safe if the first is interrupted.
       if(exists){
         fs.mkdirSync(failed);
         for(const key of fs.readdirSync(file)){
-          if(!lockFile(key)&&!reportMarker(key))fs.renameSync(p.join(file,key),p.join(failed,key));
+          if(skip(key)||reportMarker(key))continue;
+          if(key==="reports.json")check(reportSeal(file)===liveReport,"恢复期间战报已变化");
+          fs.renameSync(p.join(file,key),p.join(failed,key));
         }
       }
       if(seal!==null){
@@ -160,7 +183,10 @@ function restoreData(layout,transaction,dir) {
         for(const key of fs.readdirSync(staged)){
           const src=p.join(staged,key),dest=p.join(file,key);
           if(reportMarker(key)&&fs.existsSync(dest))fs.unlinkSync(src);
-          else fs.renameSync(src,dest);
+          else if(key==="reports.json"){
+            fs.copyFileSync(src,dest,fs.constants.COPYFILE_EXCL);
+            fs.unlinkSync(src);
+          }else fs.renameSync(src,dest);
         }
         fs.rmdirSync(staged);
       }else if(!fs.readdirSync(file).length)fs.rmdirSync(file);

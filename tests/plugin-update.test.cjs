@@ -21,8 +21,10 @@ function setup(t){
   return {home,root,live,src};
 }
 
-for(const interrupted of [false,true])for(const mode of ["marker","lock","active-lock"]){
-  test("R7 托管 MAA 回滚合并防重标记且不恢复旧锁 · "+mode+(interrupted?" 重启":" 即时"),async t=>{
+const externalWrites=["accepted","timeout","switch","external-marker"];
+for(const interrupted of [false,true])for(const mode of ["marker","lock","active-lock",...externalWrites]){
+  const external=externalWrites.includes(mode);
+  test((external?"B4 托管 MAA 回滚保留外部进程的战报决定":"R7 托管 MAA 回滚合并防重标记且不恢复旧锁")+" · "+mode+(interrupted?" 重启":" 即时"),async t=>{
     const {initialize,paths}=require("../src/main/profile.cjs");
     const {createVersions}=require("../src/main/devkit/versions.cjs");
     const {reportFile}=require("../src/main/maa/maa-report-file.cjs");
@@ -41,13 +43,34 @@ for(const interrupted of [false,true])for(const mode of ["marker","lock","active
     fs.appendFileSync(path.join(src,"worker.py"),"\n# candidate\n");
     const old=plugins.read(live).digest;
     const meta=createVersions({layout:lab,root:lab.plugins}).publish("maa",src,plugins.read(src).digest,[],"测试");
-    let digest=old,changed=false;
+    let digest=old,changed=false,expected=original,posts=0;
     const hooks={layout,root:layout.plugins,busy:()=>false,enabled:a=>a.digest===digest,
       activate:(_,a)=>{digest=a.digest},resume:async()=>{},confirm:async()=>true,
       pause:async()=>{if(changed&&interrupted)throw Error("模拟中断")},
       verify:async(_,a)=>{
         if(a.digest===old)return {maa:{checked:[]}};
         changed=true;
+        if(external){
+          const script=`
+            const [base,dir,mode]=process.argv.slice(1);
+            const load=name=>require(require("node:path").join(base,name));
+            let count=0;
+            (async()=>{
+              if(mode==="switch")load("maa-report-store.cjs").createReportStore(dir).setAutomatic(false);
+              else if(mode==="external-marker")load("maa-report-file.cjs").reportFile(dir).block("pending");
+              else await load("maa-bark.cjs").service({data:()=>dir,logs:dir,plugins:dir},null,{
+                key:async()=>"mock",post:async()=>{count++;if(mode==="timeout")throw Error("mock timeout")}
+              }).resume();
+              process.stdout.write(String(count));
+            })();
+          `;
+          posts=Number(require("node:child_process").execFileSync(process.execPath,["-e",script,
+            path.dirname(require.resolve("../src/main/maa/maa-bark.cjs")),dir,mode],
+            {encoding:"utf8",env:{PATH:process.env.PATH},timeout:5000,windowsHide:true}));
+          expected=fs.readFileSync(report,"utf8");
+          write(path.join(dir,"failed-migration.json"),{failed:true});
+          throw Error("模拟验证失败");
+        }
         if(mode==="lock")fs.unlinkSync(lock);
         if(mode==="active-lock"){
           fs.unlinkSync(path.join(dir,previous));
@@ -61,12 +84,21 @@ for(const interrupted of [false,true])for(const mode of ["marker","lock","active
     await assert.rejects(versions.change(meta),interrupted?/保留备份/:/模拟验证失败/);
     if(interrupted)await createVersions({...hooks,pause:async()=>{}}).recover();
     assert.ok(changed);
-    assert.equal(fs.readFileSync(report,"utf8"),original);
+    const restored=fs.readFileSync(report,"utf8");
     if(mode==="active-lock")assert.equal(fs.readFileSync(lock,"utf8"),"active");
     else assert.equal(fs.existsSync(lock),false);
-    let posts=0;
     const reports=service(layout,null,{key:async()=>"mock",post:async()=>posts++});
     await reports.resume();
+    if(external){
+      assert.equal(posts,Number(mode==="accepted"||mode==="timeout"));
+      assert.equal(restored,expected);
+      assert.equal(fs.existsSync(path.join(dir,"failed-migration.json")),false);
+      assert.ok(flags.blocked("before"));
+      assert.equal(JSON.parse(restored).auto,mode!=="switch");
+      assert.equal(reports.receipt(row.id),mode==="accepted"?"Bark 已接收":mode==="switch"?"未自动推送":"战报未确认送达");
+      return;
+    }
+    assert.equal(restored,original);
     assert.equal(posts,0);
     assert.ok(flags.blocked(row.id)&&flags.blocked("before"));
     assert.equal(reports.receipt(row.id),"战报未确认送达");
