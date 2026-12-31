@@ -567,8 +567,9 @@ function reportStateAdvanced(before,next) {
   }
   const last=next.last,priorLast=before.last;
   if (priorLast && (!last || last.at<priorLast.at)) return false;
-  if (priorLast && last.roundId===priorLast.roundId && last.id===priorLast.id &&
-      last.status!==priorLast.status && !advanced(priorLast.status,last.status)) return false;
+  const sameReceipt=priorLast && last && last.roundId===priorLast.roundId && last.id===priorLast.id &&
+    (!!last.roundId || (last.at===priorLast.at && (!last.linkId || !priorLast.linkId || last.linkId===priorLast.linkId)));
+  if (sameReceipt && last.status!==priorLast.status && !advanced(priorLast.status,last.status)) return false;
 
   if (added || conflictAdded || (before.auto && !next.auto)) return true;
   for (const [id,status] of results) {
@@ -576,8 +577,7 @@ function reportStateAdvanced(before,next) {
   }
   if (!last?.status || (!last.roundId && !last.id)) return false;
   if (!priorLast) return true;
-  return last.roundId!==priorLast.roundId || last.id!==priorLast.id ||
-    (!last.roundId && last.at>priorLast.at) || advanced(priorLast.status,last.status);
+  return !sameReceipt || advanced(priorLast.status,last.status);
 }
 
 // Rollback must apply the same structural checks as a running report service.

@@ -224,6 +224,24 @@ for(const interrupted of [false,true])for(const mode of ["pending-conflict","cla
   });
 }
 
+for(const interrupted of [false,true])for(const mode of ["switch","conflict"]){
+  test("签收 B4 同一截图二次手动推送不误判为回执倒退 · "+mode+(interrupted?" 重启":" 即时"),async t=>{
+    const row={id:"r1",source:"定时",title:"模拟",status:"成功",daily:true,started:Date.now()-1000,ended:Date.now()};
+    const first={id:"shot-1",kind:"模拟器截图",at:1000,linkId:"1".repeat(32),status:"图片已被读取"};
+    const resent={id:"shot-1",kind:"模拟器截图",at:2000,linkId:"2".repeat(32),status:"Bark 已接收 · 等待取图"};
+    const before={auto:true,pendingRounds:[row],last:first};
+    const candidate=mode==="switch"
+      ? {auto:false,autoCycle:"closed",roundIds:[row.id],roundResults:[[row.id,"未自动推送"]],pendingRounds:[],last:resent}
+      : {auto:true,pendingRounds:[{...row,requireVerifiedRun:true}],last:resent};
+    const {layout,file}=await rollbackReports(t,before,candidate,interrupted);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)),candidate);
+    let posts=0;
+    const reports=require("../src/main/maa/maa-bark.cjs").service(layout,null,{key:async()=>"mock",post:async()=>posts++});
+    await reports.resume();
+    assert.equal(posts,0);
+  });
+}
+
 for(const damaged of [false,true]){
   test("R7 旧托管备份含锁时先核验原摘要，恢复只带回数据 · "+(damaged?"受损":"完整"),t=>{
     const {initialize,paths}=require("../src/main/profile.cjs");
