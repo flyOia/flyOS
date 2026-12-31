@@ -45,10 +45,11 @@ async function retryStorage(operation) {
 
 function validate(s) {
   if (typeof s.auto !== "boolean" || (s.autoCycle !== undefined && typeof s.autoCycle !== "string")) throw Error();
+  const pair = entry => Array.isArray(entry) && entry.length===2 && entry.every(v=>typeof v==="string");
   for (const [key,valid] of [
     ["roundIds", id => typeof id === "string"],
     ["pendingRounds", row => typeof row?.id === "string"],
-    ["roundResults", pair => Array.isArray(pair) && pair.length === 2 && pair.every(v => typeof v === "string")],
+    ["roundResults", pair], ["roundClaims", pair],
   ]) {
     if (s[key] !== undefined && (!Array.isArray(s[key]) || !s[key].every(valid))) throw Error();
   }
@@ -58,7 +59,16 @@ function validate(s) {
 function createReportStore(home) {
   const file = reportFile(home);
   let policy, results = new Map();
-  const registering = new Map(), sending = new Set(), completed = new Map(), held = new Set();
+  const registering = new Map(), sending = new Set(), completed = new Map(), held = new Map();
+  const uncertain = new Set();
+  function block(id) {
+    uncertain.add(id);
+    try { file.block(id); } catch { /* Retain the in-process block even on a read-only volume. */ }
+  }
+  function blocked(id) {
+    if (!uncertain.has(id) && file.blocked(id)) uncertain.add(id);
+    return uncertain.has(id);
+  }
 
   function remember(state) {
     policy = {auto:state.auto, cycle:state.autoCycle};
@@ -167,6 +177,12 @@ function createReportStore(home) {
     const patch={roundIds:[id,...(s.roundIds||[])].slice(0,3000),
       pendingRounds:(s.pendingRounds||[]).filter(row=>row.id!==id),
       roundResults:outcomes(s,id,status)};
+    if (status===unknown) {
+      // A round ID alone cannot distinguish a competing claim for the same row.
+      const kept=new Set(patch.roundIds);
+      patch.roundClaims=[[id,randomBytes(16).toString("hex")],
+        ...(s.roundClaims||[]).filter(([key])=>key!==id && kept.has(key))];
+    }
     if (depotWindow) {
       // Keep the 30 most recent scan windows with the claim that removes
       // the pending row. Older reports may be delivered out of order.
@@ -185,7 +201,7 @@ function createReportStore(home) {
     // A crash after the durable claim is ambiguous. While this process is
     // still awaiting the actual response, do not publish that fallback.
     if (sending.has(id)) return undefined;
-    return completed.get(id) ?? results.get(id) ?? (held.has(id)?conflicting:undefined);
+    return completed.get(id) ?? results.get(id) ?? (uncertain.has(id)?unknown:held.has(id)?conflicting:undefined);
   }
   // Only repair an existing claim. A queue receipt cannot authorize a send.
   function restoreReceipt(id,status) {
@@ -207,6 +223,7 @@ function createReportStore(home) {
     entry.work = retryStorage(()=>{
       const s = load();
       if (s.roundIds?.includes(row.id)) return receipt(row.id) || "此轮已处理";
+      if (blocked(row.id)) return unknown;
       if (!eligible(s,entry.ticket,entry.row)) return close(s,row.id,cancelled);
       if (entry.ticket.noKey===true) return close(s,row.id,unconfigured);
       const pending = s.pendingRounds || [];
@@ -226,7 +243,7 @@ function createReportStore(home) {
     return entry.work;
   }
   async function flush() {
-    for (const id of [...held]) await holdConflict(id);
+    for (const [id,ticket] of [...held]) await holdConflict(id,ticket);
     for (const entry of [...registering.values()]) await register(entry.row,entry.ticket);
     for (const [id,status] of completed) await finish(id,status);
   }
@@ -239,12 +256,14 @@ function createReportStore(home) {
     save({pendingRounds:s.pendingRounds.map(item=>item===row?{...row,report:logUnavailable}:item)},s);
     return logUnavailable;
   }
-  async function holdConflict(id) {
-    held.add(id);
+  async function holdConflict(id,ticket) {
+    held.set(id,ticket);
     try {
       const status=await retryStorage(()=>{
         const s=load(),row=s.pendingRounds?.find(item=>item.id===id);
-        if (!row) return receipt(id)===conflicting?unregistered:receipt(id);
+        if (!row || s.roundIds?.includes(id)) return receipt(id)===conflicting?unregistered:receipt(id);
+        if (blocked(id)) return unknown;
+        if (!eligible(s,ticket??policy,row)) return close(s,id,cancelled);
         if (!row.requireVerifiedRun)
           save({pendingRounds:s.pendingRounds.map(item=>item===row?{...row,requireVerifiedRun:true}:item)},s);
         return conflicting;
@@ -253,16 +272,43 @@ function createReportStore(home) {
       return status;
     } catch { return conflicting; }
   }
+  function withoutClaim(s,id) {
+    const remaining=s.roundClaims?.filter(([key])=>key!==id);
+    return remaining?.length?remaining:undefined;
+  }
   function claim(s,id,depotWindow) {
     const claimed=writeDecision(s,id,unknown,depotWindow);
-    const wasHeld=held.delete(id);
+    const heldTicket=held.get(id);
+    held.delete(id);
     sending.add(id);
-    // Only the caller that has not yet entered POST may undo this claim.
-    // Restore the bounded histories too, including any displaced last item.
-    return async function release() {
+    const token=claimed.roundClaims[0][1];
+    function owns(current) {
+      const sole=pairs=>{
+        const matches=pairs?.filter(([key])=>key===id);
+        return matches?.length===1?matches[0][1]:undefined;
+      };
+      return current?.roundIds?.filter(key=>key===id).length===1 &&
+        sole(current.roundClaims)===token && sole(current.roundResults)===unknown &&
+        !current.pendingRounds?.some(row=>row.id===id) && current.pending?.id!==id && current.last?.roundId!==id;
+    }
+    function verify() {
+      let current;
+      try { current=load(); } catch { /* Never send on an unverified claim. */ }
+      if (owns(current)) return current;
+      sending.delete(id);
+      if (!current?.roundIds?.includes(id)) block(id);
+    }
+    // Only the caller that has not yet entered POST may cancel or
+    // release this claim. Recheck ownership on every local write attempt.
+    async function stop(reason,restorePending) {
       try {
         await retryStorage(()=>{
           const current=load();
+          if (!owns(current)) throw Error("战报认领记录已变化");
+          if (!restorePending) {
+            save({roundResults:outcomes(current,id,reason),roundClaims:withoutClaim(current,id)},current);
+            return;
+          }
           // Revoking the grant can also settle earlier image links. Keep
           // those receipts, but never roll back a replaced claim or policy.
           const settled=pairs=>pairs?.map(([key,status])=>{
@@ -270,18 +316,20 @@ function createReportStore(home) {
             return [key,status===waitingImage && finalImage(now)?now:status];
           });
           const expected={...claimed,last:current.last,roundResults:settled(claimed.roundResults)};
-          if (current.last?.roundId===id || JSON.stringify(current)!==JSON.stringify(expected))
-            throw Error("战报认领记录已变化");
+          if (JSON.stringify(current)!==JSON.stringify(expected)) throw Error("战报认领记录已变化");
+          // Restore the bounded histories, including any displaced last item.
           save({pendingRounds:s.pendingRounds,roundIds:s.roundIds,
-            roundResults:settled(s.roundResults),depotWindows:s.depotWindows},current);
+            roundResults:settled(s.roundResults),roundClaims:s.roundClaims,depotWindows:s.depotWindows},current);
         });
-        if (wasHeld) held.add(id);
-        return "等待授权后发送";
+        if (restorePending && heldTicket) held.set(id,heldTicket);
+        return reason;
       } catch {
         // A different or unreadable file cannot prove the claim is ours.
+        block(id);
         return unknown;
       } finally { sending.delete(id); }
-    };
+    }
+    return {verify,release:reason=>stop(reason,true),cancel:reason=>stop(reason,false)};
   }
   async function finish(id,status) {
     sending.delete(id);
@@ -299,6 +347,7 @@ function createReportStore(home) {
         const patch={roundResults:finalImage(status)&&prior===waitingImage
           ? s.roundResults.map(pair=>pair[0]===id?[id,status]:pair)
           : outcomes(s,id,status)};
+        if (s.roundClaims) patch.roundClaims=withoutClaim(s,id);
         if (finalImage(status) && s.last?.roundId===id && s.last.status===waitingImage)
           patch.last={...s.last,status};
         save(patch,s);
@@ -308,7 +357,7 @@ function createReportStore(home) {
     return receipt(id) ?? status;
   }
   return {load,save,saveLast,settleLast,capture,eligible,retireExpiredDaily,setAutomatic,register,restore,restoreReceipt,
-    flush,close,waitForLog,holdConflict,claim,finish,receipt};
+    flush,close,waitForLog,holdConflict,claim,finish,receipt,blocked};
 }
 
 module.exports={createReportStore,unknown,cancelled,unconfigured,unregistered,staged,registered,conflicting,logUnavailable,

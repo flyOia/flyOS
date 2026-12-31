@@ -270,8 +270,7 @@ function reportDate(r){
  return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())
 }
 
-function withinRound(run,round){
- const start=Date.parse(run.id)
+function withinRound(run,round,start=Date.parse(run.id)){
  return start>=Math.floor(round.started/1000)*1000&&start+run.seconds*1000<=round.ended
 }
 // A GUI report spans the game day, whereas a notification describes one
@@ -335,14 +334,31 @@ function sameOutcome(run,row){
 }
 // A receipt can survive expiry or cancellation of push notifications. Recover
 // only an independently verified, unique daily run. A newer scan always wins.
-function reconcileDepot(layout){
- const dir=folder(layout)
- if(!dir)return
+function reconcileDepot(layout,conflicts=new Set()){
  const runs=recoveryRuns(layout)
- if(!runs.some(scanned))return
- const days=openLedger(layout).value??{}
+ // Collect evidence before any scan filters or ledger I/O. A newer depot
+ // entry, a stopped task or a missing scan cannot resolve a report conflict.
+ const owners=new Map()
  let history
- const matches=(run,row)=>!run.roundId&&withinRound(run,row)
+ for(const run of runs){
+   if(run.roundId||!run.verified||run.state==="未确认")continue
+   if(!history){
+     try{
+       history=require("./queue-state.cjs").readState(path.join(layout.data("maa"),"maa-queue.json"))
+         ?.history.filter(row=>row.daily&&Number.isFinite(row.started)&&Number.isFinite(row.ended))
+     }catch{ /* Standalone runs have their own verifiable receipts. */ }
+     if(!history?.length)break
+   }
+   const start=Date.parse(run.id)
+   const candidates=history.filter(row=>withinRound(run,row,start))
+   if(candidates.length!==1)continue
+   const [row]=candidates
+   if(sameOutcome(run,row))owners.set(run,row)
+   else if(["成功","失败"].includes(row.status))conflicts.add(row.id)
+ }
+ const dir=folder(layout)
+ if(!dir||!runs.some(scanned))return
+ const days=openLedger(layout).value??{}
  for(const source of runs){
    if(!scanned(source)||!source.verified||!["已完成","有报错"].includes(source.state))continue
    const r={...source,day:reportDate(source)}
@@ -356,13 +372,8 @@ function reconcileDepot(layout){
      if(!Number.isFinite(start)||Math.abs(Date.parse(r.id)-start)>330000||
         runs.filter(other=>other.roundId===r.roundId).length!==1)continue
    }else{
-     if(!history)history=require("./queue-state.cjs").readState(path.join(layout.data("maa"),"maa-queue.json"))
-       ?.history.filter(row=>row.daily&&Number.isFinite(row.started)&&Number.isFinite(row.ended))||[]
-     const candidates=history.filter(row=>matches(r,row))
-     if(candidates.length!==1)continue
-     const [row]=candidates
-     if(!sameOutcome(r,row)||
-        runs.filter(run=>matches(run,row)).length!==1)continue
+     const row=owners.get(source)
+     if(!row||runs.filter(run=>!run.roundId&&withinRound(run,row)).length!==1)continue
      r.window=row
      r.closed=row.closed
    }

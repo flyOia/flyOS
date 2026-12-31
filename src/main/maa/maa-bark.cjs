@@ -325,9 +325,10 @@ function service(layout,remote,deps={}){
    let submitted=false
    function check(s,conflict=false){
      if(s.roundIds?.includes(row.id))return store.receipt(row.id)||"此轮已处理"
+     if(store.blocked(row.id))return unknown
      if(!store.eligible(s,ticket,row))return store.close(s,row.id,cancelled)
      if(!s.pendingRounds?.some(item=>item.id===row.id))return unregistered
-     if(conflict)return store.holdConflict(row.id)
+     if(conflict)return store.holdConflict(row.id,ticket)
      const configured=keyConfigured()
      if(ticket.noKey===true||configured===false)return store.close(s,row.id,unconfigured)
      if(deps.authorized?.()===false)return "等待授权后发送"
@@ -350,21 +351,34 @@ function service(layout,remote,deps={}){
        if(!prepared&&(fresh||legacy))return store.waitForLog(current,row.id)
      }
      const bounds=prepared?.depotStatus&&prepared.window
-     const release=store.claim(current,row.id,bounds&&{logId:prepared.id,started:bounds.started,ended:bounds.ended})
-     // The atomic replacement and the grant check can both take time.
-     // Both delivery paths enter POST synchronously once this returns.
-     const allowed=permitted(preparing)
-     if(!store.eligible(current,ticket,row))return store.finish(row.id,cancelled)
-     if(!allowed||preparing!==generation)return release()
+     const claim=store.claim(current,row.id,bounds&&{logId:prepared.id,started:bounds.started,ended:bounds.ended})
+     // Re-read ownership and policy after the replacement. Do not undo a
+     // foreign decision. Both delivery paths enter POST synchronously below.
+     const latest=claim.verify()
+     if(!latest)return unknown
+     const configured=keyConfigured(),allowed=permitted(preparing)
+     if(!store.eligible(latest,ticket,row))return claim.cancel(cancelled)
+     if(configured===false)return claim.cancel(unconfigured)
+     if(!allowed||preparing!==generation)return claim.release("等待授权后发送")
+     if(!configured)return claim.release("战报准备失败，等待重试")
      submitted=true
    }
    let result
    try{
-     const s=load(),skip=check(s,record===conflicting)
+     let current=load()
+     const skip=check(current,record===conflicting)
      if(skip)return skip
      const prepared=record||(legacy?legacyRecord(row):dailyRecord(row))
+     if(!record&&(legacy||row.daily)){
+       // A slow preparation read can cross the deadline even on a conflict
+       // or a missing legacy log, where delivery will never reach beforePost.
+       current=load()
+       const stop=check(current,prepared===conflicting)
+       if(stop)return stop
+     }
      if(legacy&&!prepared)return
-     if(prepared===logUnavailable)return store.waitForLog(s,row.id)
+     if(prepared===logUnavailable)return store.waitForLog(current,row.id)
+     if(!prepared&&store.receipt(row.id)===conflicting)return store.holdConflict(row.id,ticket)
      result=await deliver(row,prepared,beforePost)
    }catch(error){
      if(!submitted){
@@ -387,8 +401,6 @@ function service(layout,remote,deps={}){
    return submitted?store.finish(row.id,result.status):result
  }
  async function deliver(row,r,beforePost){
-   // Keep the original pending ticket until the two outcomes agree.
-   if(r===conflicting||(!r&&store.receipt(row.id)===conflicting))return store.holdConflict(row.id)
    if(r)return send({op:"report",id:r.id,roundId:row.id,record:r,automatic:true,beforePost:()=>beforePost(r)})
    busy=true
    const entry={id:row.id,roundId:row.id,kind:"队列战报",at:Date.now()}
@@ -504,8 +516,9 @@ function service(layout,remote,deps={}){
    // Only that event requests another pass. Ordinary scans share the work.
    if(resuming)return recovered?resuming.then(()=>recovered()?this.resume():undefined):resuming
    const run=async()=>{
+    const conflicts=new Set()
     try{
-     if(ready)reconcileDepot(layout)
+     if(ready)reconcileDepot(layout,conflicts)
     }catch{log("本次仓库记录不可用")}
     try{
      store.retireExpiredDaily()
@@ -517,6 +530,11 @@ function service(layout,remote,deps={}){
      try{reconcileImages(current)}catch{log("取图链接状态未保存")}
      pending=current.pending
      const ticket={auto:current.auto,cycle:current.autoCycle}
+     // A withdrawal during reconciliation must not erase observed conflicts.
+     for(const row of current.pendingRounds||[]){
+       if(conflicts.has(row.id)&&!current.roundIds?.includes(row.id)&&store.eligible(current,ticket,row))
+         await store.holdConflict(row.id,ticket)
+     }
      for(const row of current.pendingRounds||[]){
        if(row.id.startsWith("daily:"))await enqueueRound(row,null,row.ticket)
        else if(!handingOff.has(row.id))await enqueueRound(row,null,ticket)
