@@ -859,6 +859,43 @@ for(const mode of ["intermittent","deadline","exhausted"]){
   });
 }
 
+test("战报授权重试耗尽后重复扫描只结算一次，完整恢复后开始新周期",t=>{
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:Date.now()});
+  const h=fixture(t),read=fs.readFileSync;
+  h.run("clock=>{Date.now=clock}")(()=>Date.now());
+  let reporting=false,blocked=true;
+  t.mock.method(fs,"readFileSync",(file,...args)=>{
+    if(reporting&&blocked&&file===h.grants)throw Object.assign(Error("private-message"),{code:"EBUSY"});
+    return read(file,...args);
+  });
+  h.run("resume=>{maaQueue={busy:()=>true};maaReports={resume}}")(()=>{
+    reporting=true;
+    try{h.run("currentMaaGrant()")}finally{reporting=false}
+  });
+  for(let cycle=1;cycle<=2;cycle++){
+    const start=Date.now(),original=h.run("maaGeneration");
+    blocked=true;
+    h.run("scan()");
+    for(const ms of [80,240,600,1200]){
+      assert.ok(h.run("approvalTimer && !enabled(registry.maa)"));
+      t.mock.timers.tick(ms);
+    }
+    const retired=h.run("maaGeneration");
+    assert.notEqual(retired,original);
+    for(let i=0;i<3;i++)h.run("scan()");
+    const history=h.run("maaAudit.history()");
+    assert.equal(history.length,cycle);
+    assert.match(history[0].reason,/enabled\.json.*重试耗尽.*原授权代次失效/);
+    assert.equal(history[0].at,start);
+    assert.equal(h.run("maaGeneration"),retired);
+    assert.ok(h.run("!approvalTimer && !interruptedGrant && !enabled(registry.maa)"));
+    blocked=false;
+    h.run("scan()");
+    assert.ok(h.run("enabled(registry.maa) && approvalAttempts===0"));
+    assert.equal(h.run("maaGeneration"),retired);
+  }
+});
+
 async function waitingClaim(t,type){
   const h=fixture(t,true);
   const {remote,poll,report,ctx}=mockRemote(h,h.run("currentMaaGrant"));

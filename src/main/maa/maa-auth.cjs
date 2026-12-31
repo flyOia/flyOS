@@ -40,7 +40,29 @@ function describe(err){
 }
 const waitLimit = 3200;
 function timeoutReason(wait) {
-  return "MAA · "+(wait.scan || wait.idleScan || wait.reason)+"，复核超时，原授权代次失效";
+  return "MAA · "+(wait.firstScan || wait.reason)+"，复核超时，原授权代次失效";
+}
+// A single-file probe can disprove a grant, never establish one.
+class WatchedConfigChange extends Error {
+  constructor(file,projection,failure) {
+    super("受保护配置变化");
+    this.change={file,projection};
+    this.failure=failure;
+  }
+}
+// A full scan may hit the same final-stat failure as the preceding watch
+// probe. Only merge that edit when it is the sole visible discrepancy.
+function singleConfigChange(error,grant,baseline) {
+  if(error instanceof WatchedConfigChange)return error.change;
+  if(!error.projection || error.readFailure || error.incompleteListing ||
+     !grant || baseline?.digest!==grant || !policy.allows(baseline.maaPolicy,"config"))return;
+  const file=error.relative,projection=error.projection.toString("hex"),prior=baseline.parts;
+  if(!Object.hasOwn(prior||{},file) || prior[file]===projection)return;
+  if(error.parts){
+    if(error.parts[file]!==projection || Object.keys(prior).length!==Object.keys(error.parts).length)return;
+    for(const k of Object.keys(prior))if(k!==file && prior[k]!==error.parts[k])return;
+  }
+  return {file,projection};
 }
 // A decision has no service, scheduling or notification side effects.
 // Only a complete read can return an executable plugin with a digest.
@@ -61,6 +83,13 @@ function review(read, {grant, baseline, wait, busy, version, paused = false, now
         now()-wait.at>=waitLimit) return timeout(300);
     return {plugin:{...plugin, problem:reason(plugin,grant,baseline)}, wait:null};
   } catch (error) {
+    const configChange=singleConfigChange(error,grant,baseline);
+    if (configChange) {
+      const failure=error instanceof WatchedConfigChange ? error.failure : error;
+      const detail=failure instanceof policy.ScanError ? "（"+describe(failure)+"）" : "";
+      const problem="MAA · "+display(configChange.file)+" · 受保护配置变化"+detail+"，原授权代次失效";
+      return {wait:null,plugin:{...blocked,version:"未通过校验",invalid:true,problem,configChange}};
+    }
     const data = policy.isRuntimePending(error);
     const config = policy.isConfigPending(error);
     const failure = error.readFailure || error;
@@ -74,15 +103,14 @@ function review(read, {grant, baseline, wait, busy, version, paused = false, now
     if (!paused && ((data && matching) || knownConfig)) {
       const time = now();
       if (wait?.grant !== grant) wait = {at:time, busy, grant, reason:describe(error)};
-      if (scan && !wait.scan) {
-        // Keep idle file rotation as fallback evidence. A subsequent directory,
-        // configuration, or busy-task fault has its own diagnostic and the same deadline.
-        if (wait.busy || busy || !failure.runtimeRule) wait={...wait,busy:wait.busy||busy,scan:describe(failure)};
-        else if (!wait.idleScan) wait={...wait,idleScan:describe(failure)};
-      }
+      // The first read explains a timeout. New faults and work starting
+      // during the wait can change the audit without moving its deadline.
+      const detail=scan ? describe(failure) : undefined;
+      const active=wait.busy || busy;
+      wait={...wait,busy:active,firstScan:wait.firstScan || detail,
+        scan:active || !failure.runtimeRule ? detail : undefined};
       const left = waitLimit - (time - wait.at);
       if (wait.expired || left<=0) return timeout();
-      const detail=wait.scan || wait.idleScan;
       return {wait, retry:Math.min(300,left), plugin:{
         ...blocked, version:version || "复核中", runtimePending:true, invalid:!!knownConfig,
         verifyingItems:!!(data&&error.online),
@@ -107,10 +135,11 @@ function review(read, {grant, baseline, wait, busy, version, paused = false, now
   }
 }
 
-function unchanged(plugin,event,onReadFailure){
+function unchanged(plugin,event,onFailure){
  if(!plugin||!plugin.parts||plugin.invalid||!event)return false;
+ let k,sig,failure;
  try{
-   const k=rel(event);
+   k=rel(event);
    const type=policy.kind(k);
    if(!type||!policy.allows(plugin.maaPolicy,type))return false;
    // The first frame or daily report is necessarily absent at approval.
@@ -125,21 +154,19 @@ function unchanged(plugin,event,onReadFailure){
      if(st.isSymbolicLink())return false;
    }
    if(!st.isFile()||st.nlink!==1n)return false;
-   const sig=policy.validate(f,k,type,st);
-   return sig?sig.toString('hex')===plugin.parts[k]:true;
+   sig=policy.validate(f,k,type,st);
  }catch(error){
-   // A failed final stat cannot undo a protected edit already read. Report
-   // only this file, without claiming that the rest of the package was seen.
-   const projection=error.projection?.toString("hex");
-   if(projection && projection!==plugin.parts[error.relative]){
-     error.parts={[error.relative]:projection};
-     error.incompleteListing=true;
-     onReadFailure?.(error);
-   }else if(error instanceof policy.ScanError && !error.transient){
-     onReadFailure?.(error);
-   }
+   failure=error;
+   sig=error.projection;
+ }
+ // A later successful scan of a restored file cannot undo an observed edit.
+ const projection=sig?.toString("hex");
+ if(projection && projection!==plugin.parts[k]){
+   onFailure?.(new WatchedConfigChange(k,projection,failure));
    return false;
  }
+ if(failure instanceof policy.ScanError && !failure.transient)onFailure?.(failure);
+ return !failure;
 }
 // enabled.json is the only grant authority. The adjacent undo copy is
 // diagnostic data, never a source of permission to run a plugin.
@@ -269,7 +296,13 @@ function audit(home) {
         if(diff.length===32)break;
       }
     }
-    const reason=display(a.problem), signature=JSON.stringify([reason,diff]);
+    if(a.configChange)diff.push({file:a.configChange.file,change:"修改",rule:"受保护配置"});
+    // Coalesce a watched edit and a full scan of the same projection. A
+    // different edit or a second changed file must still produce a record.
+    const config=diff.length===1 && diff[0].rule==="受保护配置" && diff[0].change==="修改";
+    const reason=display(a.problem),signature=JSON.stringify(config
+      ? [approved,diff[0].file,a.configChange?.projection ?? a.parts[diff[0].file]]
+      : [reason,diff,!!(a.runtimePending && busy)]);
     if(last===signature)return;
     if(!diff.length){
       const parts=reason.replace(/^MAA · /,"").split(" · ");

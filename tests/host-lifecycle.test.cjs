@@ -321,6 +321,44 @@ test("空闲截图持续占用到定时轮开始，沿用首次时限并保留�
   assert.match(entries[0].reason,/readFile.*EBUSY.*保留原授权代次/);
 });
 
+for(const persistent of [false,true]){
+  test("空闲截图叠加目录故障后仍须记录任务期间的复核 · "+(persistent?"同一目录":"截图"),async t=>{
+    t.mock.timers.enable({apis:["Date"],now:Date.now()});
+    const h=host(t),file=write(h.live,frame,png),dir=path.join(h.live,"app/session");
+    fs.mkdirSync(dir);
+    const read=fs.readFileSync,list=fs.readdirSync,queue=h.run("maaQueue");
+    const screenshot=t.mock.method(fs,"readFileSync",(name,...args)=>{
+      if(name===file)throw Object.assign(Error("private-message"),{code:"EBUSY"});
+      return read(name,...args);
+    });
+    const start=Date.now();
+    assert.equal(h.run("recheckMaa()"),false);
+    assert.equal(h.run("maaAudit.history().length"),0);
+    const directory=t.mock.method(fs,"readdirSync",(name,...args)=>{
+      if(name===dir)throw Object.assign(Error("private-message"),{code:"EPERM"});
+      return list(name,...args);
+    });
+    t.mock.timers.tick(200);
+    assert.equal(h.run("recheckMaa()"),false);
+    if(!persistent)directory.mock.restore();
+    t.mock.timers.tick(300);
+    await h.ctx.runMaa("定时");
+    assert.match(queue.snapshot().current.step,/等待 MAA/);
+    assert.equal(h.run("maaWriteStarted.at"),start);
+    assert.equal(h.run("recheckMaa()"),false);
+    screenshot.mock.restore();
+    if(persistent)directory.mock.restore();
+    assert.ok(h.run("recheckMaa()"));
+    await queue.stop("drain");
+    assert.equal(h.calls.length,1);
+    const entries=require("../src/main/maa/maa-auth.cjs").audit(h.layout.system).history();
+    assert.equal(entries.length,2);
+    assert.deepEqual(entries.map(e=>[e.at,e.busy]),[[start,true],[start,false]]);
+    assert.match(entries[1].reason,/readdir.*EPERM/);
+    assert.match(entries[0].reason,persistent?/readdir.*EPERM/:/readFile.*EBUSY/);
+  });
+}
+
 // Inject the original metadata fault at the real scheduler/queue boundary.
 for(const mode of ["normal","readFileSync","lstatSync","script","revoke"]){
   test("到点时截图属性或内容暂不可读，按原授权核对实际执行次数 · "+mode,async t=>{
